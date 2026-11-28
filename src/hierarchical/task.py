@@ -23,13 +23,16 @@ class HierarchicalTask:
         self.distribution = self.composition.get('distribution', 'categorical')
         self.action_contract = composition_spec(self.composition)
         self.categorical = self.action_contract.categorical
+        self.backend = self.action_contract.backend
         self.temperature = float(self.composition.get('temperature', 1.))
         if not np.isfinite(self.temperature) or self.temperature <= 0:
             raise ValueError('Composition temperature must be finite and positive')
         self.influence_every = self.composition.get('influence_every', 0)
         if type(self.influence_every) is not int or self.influence_every < 0:
             raise ValueError('Composition influence_every must be a nonnegative macro decision count')
-        self.executor = (SkillExecutor if self.categorical else CompositionExecutor)(bank, config.get('interval', 5))
+        interval = config.get('interval', 5)
+        self.executor = (SkillExecutor(bank, interval) if self.categorical else
+                         CompositionExecutor(bank, interval, spec=self.action_contract))
         self.gamma = float(config.get('gamma', .99))
         if not 0 < self.gamma <= 1:
             raise ValueError('LL gamma must be in (0, 1]')
@@ -87,7 +90,10 @@ class HierarchicalTask:
         if not self.categorical:
             contract['extensions'][0] = 'previous_composition_coefficients'
             contract['composition_distribution'] = self.distribution
-            contract['residual_layers'] = self.bank.layer_contract
+            if self.backend == 'shared_residual':
+                contract['residual_layers'] = self.bank.layer_contract
+            else:
+                contract['composition_backend'] = self.backend
             contract['reset'] = {'composition': 'all_zero', 'since_dominant_change': 0, 'previous_action': 0}
         space = self.action_space(self.aid)
         return replace(original, observation_dims={self.aid: self.dim},
@@ -369,6 +375,12 @@ class HierarchicalTask:
             for reason, count in self.fallback_counts.items():
                 metrics[f'hierarchical/geometry_fallback_count/{reason}'] = count
         metrics['hierarchical/bank_tensor_storage_bytes'] = self.bank.accounting()['tensor_bytes']
+        if self.backend == 'action_mixture':
+            decisions = max(self.episode_ll, 1)
+            metrics['hierarchical/ll_policy_forward_passes_per_decision'] = self.executor.forward_passes / decisions
+            if not self.action_contract.convex:
+                metrics['composition/action_clipping_fraction'] = self.executor.clipped_decisions / decisions
+                metrics['composition/mean_pre_clipping_action_excess'] = self.executor.action_excess / decisions
         for entry in self.bank.manifest:
             i, name = entry['id'], entry['name']
             metrics[f'hierarchical/selection_count/{name}'] = int(self.selection_counts[i])
@@ -396,9 +408,10 @@ class HierarchicalTask:
                 'composition/total_absolute_residual_weight': float(self.composition_abs_sum[1:].sum() / n),
                 'composition/mean_l1_change': self.composition_change / max(n - 1, 1),
                 'composition/dominant_transitions': state.switches})
-            metrics['composition/influence_samples'] = self.influence_count
-            for name, value in self.influence_sums.items():
-                metrics[f'composition/influence/{name}'] = value / self.influence_count
+            if self.backend == 'shared_residual':
+                metrics['composition/influence_samples'] = self.influence_count
+                for name, value in self.influence_sums.items():
+                    metrics[f'composition/influence/{name}'] = value / self.influence_count
             for i, entry in enumerate(self.bank.manifest):
                 name = entry['name']
                 metrics.update({f'composition/mean/{name}': float(mean[i]),

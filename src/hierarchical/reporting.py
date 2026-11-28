@@ -39,6 +39,8 @@ def _evaluation_identity(report, record, hierarchy, path, protocol_key, bank):
     fields = dict(
         label=report.get('method') or str(Path(path).parent), routing_method=routing,
         distribution=actor.get('distribution') or hierarchy.get('distribution'),
+        backend=actor.get('backend') or hierarchy.get('backend') or (
+            'shared_residual' if composition else 'categorical_bank' if hierarchy else None),
         interval=actor.get('interval', hierarchy.get('interval')),
         inference_strategy=inference.get('inference_strategy'), inference_samples=inference.get('inference_samples'),
         inference_top_k=inference.get('inference_top_k'), inference_temperature=inference.get('inference_temperature'),
@@ -63,6 +65,7 @@ def _inference_comparison(groups, configurations):
             ('coefficient_l1_change', 'mean_coefficient_l1_change'),
             ('hl_inference_seconds', 'mean_hl_inference_seconds'),
             ('ll_inference_seconds', 'mean_ll_inference_seconds'),
+            ('bank_tensor_storage_bytes', 'bank_tensor_storage_bytes'),
         )
         summary = {target: statistics.fmean(values) for source, target in fields
                    if (values := [row[source] for row in rows if row.get(source) is not None])}
@@ -77,6 +80,12 @@ def _inference_comparison(groups, configurations):
             if samples:
                 seconds, decisions = zip(*samples)
                 summary[f'{level}_inference_seconds_per_decision'] = sum(seconds) / sum(decisions)
+        for key in ('ll_policy_forward_passes_per_decision', 'action_clipping_fraction',
+                    'mean_pre_clipping_action_excess'):
+            samples = [(row[key], row['ll_decisions']) for row in rows if key in row and row['ll_decisions']]
+            if samples:
+                values, decisions = zip(*samples)
+                summary[key] = statistics.fmean(values, decisions)
         yield {'method': method, 'map': map_id, 'episodes': len(rows), **configurations[method], **summary}
 
 
@@ -188,9 +197,10 @@ def _weighted(rows, key, weight=lambda metrics: metrics.get('hierarchical/hl_dec
         return statistics.fmean(values, weights)
 
 
-def _composition_summaries(groups, tables):
+def _composition_summaries(groups, tables, configurations):
     for (scope, method, map_id, domain, distribution), rows in groups.items():
-        context = dict(scope=scope, method=method, map=map_id, domain=domain, distribution=distribution)
+        context = dict(scope=scope, method=method, map=map_id, domain=domain, distribution=distribution,
+                       backend=configurations[method]['backend'])
         names = list(dict.fromkeys(entry['name'] for _, h in rows for entry in h.get('skills', [])))
         stability = {}
         for key in ('effective_residual_adapters', 'zero_residual_fraction', 'active_residual_adapters',
@@ -293,6 +303,7 @@ def summarize(paths):
             map_id = record['map_id']
             row = {'method': method, 'map': map_id,
                 'seed': record['seed'], 'bank': '|'.join(bank),
+                'backend': fields['backend'],
                 'clean_completion': int(record['strict_clean_finish']),
                 'duration_s': record['duration_s'],
                 'clean_finish_time_s': record.get('mean_clean_finish_time_s'), 'progress': record['mean_net_progress_laps'],
@@ -308,6 +319,10 @@ def summarize(paths):
                 ll_inference_seconds=metrics.get('hierarchical/ll_inference_seconds_episode'),
                 effective_residual_adapters=metrics.get('composition/effective_residual_adapters'),
                 coefficient_l1_change=metrics.get('composition/mean_l1_change'))
+            for key in ('hierarchical/bank_tensor_storage_bytes', 'hierarchical/ll_policy_forward_passes_per_decision',
+                        'composition/action_clipping_fraction', 'composition/mean_pre_clipping_action_excess'):
+                if key in metrics:
+                    row[key.split('/', 1)[1]] = metrics[key]
             matrix.append(row)
             comparisons[method, None].append(row)
             if map_id is not None:
@@ -315,7 +330,7 @@ def summarize(paths):
             if composition:
                 domain, distribution = _map_domain(report, record), hierarchy.get('distribution')
                 row.update(routing_type='composition', domain=domain, distribution=distribution)
-                context = {key: row[key] for key in ('method', 'map', 'seed', 'domain', 'distribution')}
+                context = {key: row[key] for key in ('method', 'map', 'seed', 'domain', 'distribution', 'backend')}
                 context['episode'] = record.get('environment_episode')
                 names = [entry['name'] for entry in hierarchy.get('skills', [])]
                 if names:
@@ -360,11 +375,12 @@ def summarize(paths):
                     'mean_abs_lateral_error': statistics.mean(abs(row['lateral_error']) for row in rows),
                     'mean_command_change': statistics.mean(row['command_jump'] for row in rows),
                     'partial_visit': rows is visits[0][1] or rows is visits[-1][1]})
-    _composition_summaries(groups, tables)
+    _composition_summaries(groups, tables, configurations)
     for (method, distribution, label), sums in geometry.items():
         n = geometry_counts[method, distribution, label]
         for name, (mean, magnitude, active) in zip(skill_order[method, distribution], sums.T / n):
             tables['composition_geometry'].append(dict(method=method, distribution=distribution,
+                backend=configurations[method]['backend'],
                 geometry=label, adapter=name, ll_decisions=n, mean_coefficient=mean,
                 mean_absolute_coefficient=magnitude, active_fraction=active, active_threshold=ACTIVE_THRESHOLD))
     for (method, distribution, domain), races in domains.items():
@@ -372,6 +388,7 @@ def summarize(paths):
                  for key in ('clean_completion', 'crash', 'progress', 'duration_s')
                  if any(r[key] is not None for r in races)}
         tables['composition_domains'].append(dict(method=method, distribution=distribution, domain=domain,
+            backend=configurations[method]['backend'],
             episodes=len(races), **{f'mean_{key}': value for key, value in means.items()}))
     return {'matrix': matrix, 'segments': segments, 'switches': switches,
         'utilization': [dict(method=m, geometry=g, skill=s, ll_decisions=n) for (m,g,s),n in usage.items()],
@@ -424,7 +441,8 @@ def _composition_svgs(hierarchy, output, suffix):
     end = macros[-1]['end_forward_centerline_progress_m']
     axis_end = end if end > 0 else 1.
     scale = 620 / axis_end
-    lines = ['<text x="60" y="21">Execution coefficient by forward track progress</text>',
+    backend = escape(hierarchy.get('backend') or 'shared_residual')
+    lines = [f'<text x="60" y="21">Execution coefficient by forward track progress · {backend}</text>',
              '<path d="M54,40 V250 H674" fill="none" stroke="#555"/>',
              '<text x="315" y="298">Forward centerline progress (m)</text>',
              f'<text x="53" y="270">0</text><text x="674" y="270">{axis_end:.2g}</text>']
@@ -448,7 +466,7 @@ def _composition_svgs(hierarchy, output, suffix):
     if not trace:
         return
     points = _track_points(trace, 240)
-    lines = ['<text x="12" y="18">Track coefficients · red −1 · neutral 0 · blue +1</text>']
+    lines = [f'<text x="12" y="18">Track coefficients · {backend} · red −1 · neutral 0 · blue +1</text>']
     for i, name in enumerate(names):
         lines.append(f'<g transform="translate({i % 3 * 240},{22 + i // 3 * 240})">'
                      f'<text x="12" y="15">{escape(name)}</text>')
@@ -604,6 +622,7 @@ def write_multi_seed_reports(paths, output):
 
     runs, values, totals = [], [], []
     groups, seeds = defaultdict(dict), defaultdict(set)
+    backends = {}
     for source, (status, seed) in candidates.items():
         path = source if isinstance(source, Path) else None
         run = {'path': str(path or source), 'training_seed': seed}
@@ -638,11 +657,18 @@ def write_multi_seed_reports(paths, output):
         config.pop('_configuration', None)
         config.pop('wandb', None)
         config.get('checkpoint', {}).pop('resume', None)
-        group = f'{experiment.get("name", "experiment")} [{_fingerprint((config, revision))[:16]}]'
+        hierarchy = config.get('hierarchical') or {}
+        backend = report.get('hierarchical_backend')
+        if backend is None and hierarchy.get('enabled', False):
+            from hierarchical.composition import composition_spec
+
+            backend = composition_spec(hierarchy.get('composition', {})).backend
+        group = f'{experiment.get("name", "experiment")} [{_fingerprint((config, revision, backend))[:16]}]'
         if training_seed in seeds[group]:
             raise ValueError(f'{group}: multiple completed runs for training seed {training_seed}')
         seeds[group].add(training_seed)
-        run.update(group=group, status='completed')
+        run.update(group=group, backend=backend, status='completed')
+        backends[group] = backend
         for metric, value in _continual_values(report).items():
             values.append({**run, 'metric': metric, 'value': value})
             samples = groups[group].setdefault(metric, [])
@@ -650,16 +676,16 @@ def write_multi_seed_reports(paths, output):
                 samples.append(value)
     for group, metrics in groups.items():
         for metric, samples in metrics.items():
-            totals.append(dict(group=group, metric=metric, training_seeds=len(seeds[group]),
+            totals.append(dict(group=group, backend=backends[group], metric=metric, training_seeds=len(seeds[group]),
                 observed_seeds=len(samples), mean=statistics.fmean(samples) if samples else None,
                 sample_std=statistics.stdev(samples) if len(samples) > 1 else None))
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     tables = dict(multi_seed_runs=runs, multi_seed_values=values, multi_seed_summary=totals)
-    run_fields = ('path', 'training_seed', 'group', 'status')
+    run_fields = ('path', 'training_seed', 'group', 'backend', 'status')
     _write_csvs(tables, output, columns=dict(multi_seed_runs=run_fields,
         multi_seed_values=(*run_fields, 'metric', 'value'),
-        multi_seed_summary=('group', 'metric', 'training_seeds', 'observed_seeds', 'mean', 'sample_std')))
+        multi_seed_summary=('group', 'backend', 'metric', 'training_seeds', 'observed_seeds', 'mean', 'sample_std')))
     return tables
 
 

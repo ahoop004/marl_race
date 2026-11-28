@@ -731,6 +731,9 @@ def test_training_seed_override_namespaces_the_experiment(tmp_path, monkeypatch,
     monkeypatch.setattr(sys, "argv", argv)
     adapter.main()
     assert "EXPERIMENT_ID=hierarchical-composition-b\n" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", argv + ["--action-mixture", "--training-seeds", "42,43,44"])
+    adapter.main()
+    assert "EXPERIMENT_ID=hierarchical-action-mixture-b-seeds-42-43-44" in capsys.readouterr().out
     spec = sweeps.read_spec(path, adapter.REPO)
     assert spec["seeds"] == [42]
     spec["seeds"] = [20043]  # Inside the expanded per-map held-out seed range.

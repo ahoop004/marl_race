@@ -161,6 +161,7 @@ class RaceTrainingReports:
             metrics["race_record"]["hierarchical"] = {
                 "metrics": hierarchy_metrics,
                 "routing_type": "categorical" if getattr(self.task, "categorical", True) else "composition",
+                "backend": self.task.backend,
             }
         if (t.algorithm == "ppo" and self.episode_stride == 1
                 and getattr(t.env, "environment_id", None) is None):

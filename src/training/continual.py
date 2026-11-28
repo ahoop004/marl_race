@@ -160,6 +160,11 @@ class ContinualHook(TrainingHook):
         if scenario.get("evaluation", {}).get("enabled"):
             raise ValueError("ContinualHook owns evaluation; set evaluation.enabled=false")
         hierarchical = scenario.get("hierarchical", {}).get("enabled", False)
+        self.backend = None
+        if hierarchical:
+            from hierarchical.composition import composition_spec
+
+            self.backend = composition_spec(scenario["hierarchical"].get("composition", {})).backend
         if scenario["adaptation"]["mode"] not in ({"scratch"} if hierarchical else {"full_finetune", "lora"}):
             raise ValueError("Continual PPO requires a fresh hierarchical selector or pretrained conventional PPO")
         self.scores = HIERARCHICAL_SCORES if hierarchical else SCORES
@@ -423,6 +428,7 @@ class ContinualHook(TrainingHook):
             transitions = [[sum(row["transition_counts"][i][j] for row in hierarchy)
                             for j in range(len(names))] for i in range(len(names))]
             summary["hierarchical_diagnostics"] = dict(selection_counts=counts,
+                backend=hierarchy[0]["backend"],
                 selection_proportions=proportions,
                 selection_entropy=-sum(p * math.log(p) for p in proportions.values() if p),
                 transitions=transitions, skill_order=names,
@@ -437,6 +443,19 @@ class ContinualHook(TrainingHook):
                 summary['hierarchical_diagnostics']['dominant_option_counts'] = summary['hierarchical_diagnostics'].pop('selection_counts')
                 summary['hierarchical_diagnostics']['dominant_option_proportions'] = summary['hierarchical_diagnostics'].pop('selection_proportions')
                 summary['hierarchical_diagnostics']['dominant_option_entropy'] = summary['hierarchical_diagnostics'].pop('selection_entropy')
+                if hierarchy[0]["backend"] == "action_mixture":
+                    rows = [row["metrics"] for row in hierarchy]
+                    ll = sum(row["hierarchical/ll_decisions"] for row in rows)
+                    diagnostics = summary["hierarchical_diagnostics"]
+                    diagnostics["ll_inference_seconds_per_decision"] = sum(
+                        row["hierarchical/ll_inference_seconds_episode"] for row in rows) / max(ll, 1)
+                    diagnostics["bank_tensor_storage_bytes"] = rows[0]["hierarchical/bank_tensor_storage_bytes"]
+                    for key in ("hierarchical/ll_policy_forward_passes_per_decision",
+                                "composition/action_clipping_fraction", "composition/mean_pre_clipping_action_excess"):
+                        if key in rows[0]:
+                            _, name_key = key.split("/", 1)
+                            target = diagnostics if key.startswith("hierarchical/") else summary["composition_diagnostics"]
+                            target[name_key] = sum(row[key] * row["hierarchical/ll_decisions"] for row in rows) / max(ll, 1)
             else:
                 summary['hierarchical_diagnostics']['mean_switches'] = sum(
                     row['metrics']['hierarchical/switches'] for row in hierarchy) / len(hierarchy)
@@ -518,6 +537,8 @@ class ContinualHook(TrainingHook):
                 adaptation="first observed evaluation crossing; null means not observed, not an imputed budget",
                 indexing="row 0 is initial policy; task columns follow the configured order; interim BWT/forgetting use completed tasks",
                 recovery="partial episodes discarded; per-family map/spawn/friction schedules restart at seed"))
+        if self.backend:
+            results["hierarchical_backend"] = self.backend
         if self.explicit_tasks:
             domains = sorted({task["domain"] for task in self.tasks})
             results["domain_transitions"] = [dict(after_task=i, source=self.tasks[i - 1]["domain"],

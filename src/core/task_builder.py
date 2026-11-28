@@ -64,8 +64,8 @@ def create_race_task(scenario, *, scenario_dir=None, mode="train", render_mode=N
             from hierarchical.composition import composition_spec
             from hierarchical.task import HierarchicalTask
             config = scenario["hierarchical"]
-            distribution = composition_spec(config.get("composition", {}))
-            bank_factory = shared_adapter_bank if distribution.categorical else shared_residual_bank
+            backend = composition_spec(config.get("composition", {})).backend
+            bank_factory = shared_residual_bank if backend == "shared_residual" else shared_adapter_bank
             bank = bank_factory(config["bank"], spec=task.spec, device="cpu")
             from training.algorithms import resolve_training_params
             from utils.torch_io import validate_checkpoint_compatibility

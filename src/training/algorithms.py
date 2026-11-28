@@ -56,6 +56,8 @@ def learner_params(scenario, spec, algorithm):
             "skills": [entry["name"] for entry in scenario["hierarchical"]["bank"]["skills"]]}
         if not distribution.categorical:
             params["_action_contract"].update(distribution=composition["distribution"], sampled_action=distribution.sampled_action)
+        if distribution.backend == "action_mixture":
+            params["_action_contract"].update(type="action_mixture_v1", backend=distribution.backend)
     params["_agent_ids"] = list(spec.agent_ids)
     params["_observation_contract"] = spec.observation_contracts[focal]
     if algorithm == "mappo":

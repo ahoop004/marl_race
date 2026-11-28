@@ -1,11 +1,11 @@
-"""Action distributions and coefficient transforms for residual composition.
+"""Action distributions and coefficient transforms for hierarchical composition.
 
 Gaussian PPO actions are latent vectors and use joint latent Normal likelihoods
 and entropy. The logistic-normal reference logit is the last skill, so its five
 learned logits correspond to skills 0 through 4 in manifest order.
 """
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
@@ -70,6 +70,10 @@ def composition_spec(config):
     if not isinstance(kind, str) or kind not in _DISTRIBUTIONS:
         raise ValueError(f'Unknown hierarchical action distribution: {kind!r}')
     spec = _DISTRIBUTIONS[kind]
+    if not spec.categorical and config.get('backend') == 'action_mixture':
+        spec = replace(spec, backend='action_mixture')
+        if config.get('influence_every', 0) != 0:
+            raise ValueError('Layer influence sampling requires the shared_residual backend')
     if any(config.get(key) not in (None, value) for key, value in spec.contract.items()):
         raise ValueError('Composition distribution, action, constraint, entropy and backend contract disagree')
     return spec

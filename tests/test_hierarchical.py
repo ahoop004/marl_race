@@ -60,6 +60,155 @@ def test_residual_bank_materializes_only_base_and_preserves_one_hot_actions(bank
     assert residual.accounting()['tensor_bytes'] < bank.accounting()['tensor_bytes']
 
 
+@pytest.mark.parametrize('constraint', ['convex', 'independent_positive', 'signed'])
+def test_action_mixture_matches_individual_policies(bank, monkeypatch, constraint):
+    obs = torch.randn(8, bank.obs_dim, generator=torch.Generator().manual_seed(42))
+    individual = torch.stack([bank(obs, torch.full((len(obs),), skill)) for skill in range(6)], dim=1)
+    weights = torch.cat((torch.eye(6), torch.tensor([[.2, .3, 0., .5, 0., 0.],
+                                                    [0., 1e-8, 0., 0., 0., 1.]])))
+    if constraint == 'convex':
+        weights[-1, -1] -= weights[-1, 1]
+        raw = (weights[..., None] * individual).sum(dim=1)
+        active = weights != 0
+    else:
+        weights[:, 0] = 0
+        weights[-2, 2] = .9
+        if constraint == 'signed':
+            weights[-2, 3] = -.8
+        base = individual[:, 0]
+        raw = base + (weights[:, 1:, None] * (individual[:, 1:] - base[:, None])).sum(dim=1)
+        active = weights != 0
+        active[:, 0] = True
+    calls = []
+
+    def track(actor, skill):
+        get_action = actor.get_action
+
+        def deterministic(observations, *, deterministic):
+            assert deterministic
+            calls.append((skill, len(observations)))
+            return get_action(observations, deterministic=True)
+
+        return deterministic
+
+    for skill, actor in enumerate(bank.actors):
+        monkeypatch.setattr(actor, 'get_action', track(actor, skill))
+    actions, passes, clipped, excess = bank.compose_actions(obs, weights, constraint=constraint)
+    torch.testing.assert_close(actions, raw.clamp(-1., 1.))
+    torch.testing.assert_close(actions[:6], individual[torch.arange(6), torch.arange(6)], atol=1e-6, rtol=1e-6)
+    assert calls == [(skill, int(active[:, skill].sum())) for skill in range(6)]
+    assert passes == int(active.sum())
+    if constraint != 'convex':
+        expected_excess = (raw.abs() - 1).clamp_min(0).amax(dim=1)
+        assert clipped == int(expected_excess.count_nonzero())
+        assert excess == pytest.approx(float(expected_excess.sum()), abs=1e-6)
+
+
+@pytest.mark.parametrize('constraint,weight', [('independent_positive', 1.), ('signed', -1.)])
+def test_action_mixture_clips_both_controls(bank, monkeypatch, constraint, weight):
+    for actor, commands in zip(bank.actors, ((0., 0.), (-.75, .75), (-.75, .75))):
+        monkeypatch.setattr(actor, 'get_action',
+                            lambda obs, *, deterministic, commands=commands: (obs.new_tensor(commands).expand(len(obs), -1),))
+    weights = [[0., weight, weight, 0., 0., 0.], [0., weight, 0., 0., 0., 0.]]
+    action, passes, clipped, excess = bank.compose_actions(torch.zeros(2, bank.obs_dim), weights, constraint=constraint)
+    torch.testing.assert_close(action, torch.tensor([[-weight, weight], [-.75 * weight, .75 * weight]]))
+    assert (passes, clipped, excess) == (5, 1, .5)
+
+
+@pytest.mark.parametrize('kind', ['dirichlet', 'logistic_normal', 'positive_gaussian', 'signed_gaussian'])
+def test_action_mixture_cpu_update_and_checkpoint_contract(tmp_path, kind):
+    import numpy as np
+    from adapters.native_torchrl import NativeRaceTorchRLEnv
+    from core.scenario import load_and_expand_scenario
+    from core.task_builder import create_race_task
+    from training.algorithms import create_learner, learner_params
+    from training.evaluation import run_evaluation_episode
+
+    torch.set_num_threads(1)
+    source = 'scenarios/ppo_hierarchical_composition.yaml'
+    h2 = load_and_expand_scenario(source, overrides=[f'composition_distribution={kind}'])
+    h3 = load_and_expand_scenario(source, overrides=[
+        f'composition_distribution={kind}', 'hierarchical.composition.backend=action_mixture'])
+    checkpoints = {}
+    policies = {}
+    for scenario, backend in ((h2, 'shared_residual'), (h3, 'action_mixture')):
+        scenario['environment']['max_steps'] = scenario['evaluation']['max_steps'] = 8
+        task = create_race_task(scenario)
+        env = NativeRaceTorchRLEnv(task)
+        try:
+            spec = task.spec
+            params = {**learner_params(scenario, spec, 'ppo'), 'device': 'cpu', 'n_epochs': 1,
+                      'batch_size': 4, 'n_steps': 4, 'frames_per_batch': 4}
+            agent = create_learner('ppo', spec, params)
+            assert task.backend == backend
+            if backend == 'action_mixture':
+                assert isinstance(task.bank, AdapterBank)
+                assert spec.observation_contracts[task.aid]['composition_backend'] == backend
+                assert 'residual_layers' not in spec.observation_contracts[task.aid]
+                assert params['_action_contract']['backend'] == backend
+                with torch.no_grad():
+                    rollout = env.rollout(4, agent.collection_policy, break_when_any_done=False)
+                metrics = agent.update(rollout)
+                assert metrics and all(torch.isfinite(torch.tensor(v)) for v in metrics.values())
+                assert all(p.grad is None for p in task.bank.parameters())
+            checkpoint_path = tmp_path / f'{backend}.pt'
+            agent.save_checkpoint(checkpoint_path)
+            checkpoints[backend] = read_checkpoint(checkpoint_path)
+            contract = checkpoints[backend]['metadata']['structure']['hierarchy']
+            assert contract['composition']['backend'] == backend
+            assert ('residual_layers' in contract) == (backend == 'shared_residual')
+            policy = policies[backend] = create_learner('ppo', spec, params, training=False)
+            policy.load_for_evaluation(checkpoint_path)
+            if backend == 'action_mixture':
+                scenario['hierarchical']['record_trajectory'] = True
+                if kind == 'logistic_normal':
+                    policy.composition_inference.update(strategy='monte_carlo', samples=8, top_k=2, temperature=.5)
+                evaluation = create_race_task(scenario, mode='eval')
+                try:
+                    assert evaluation.bank is task.bank
+                    episode = run_evaluation_episode(evaluation, policy.evaluation_actions, episode=0, seed=42,
+                                                     inference_policy=policy)
+                    report = episode.record['hierarchical']
+                    assert report['backend'] == backend
+                    convex = task.action_contract.convex
+                    macros = report['composition_trajectory']
+                    assert [macro['duration_ll_decisions'] for macro in macros] == [5, 3]
+                    expected_passes = sum(
+                        macro['duration_ll_decisions'] * (np.count_nonzero(macro['coefficients']) + int(not convex))
+                        for macro in macros)
+                    assert report['metrics']['hierarchical/ll_policy_forward_passes_per_decision'] == expected_passes / 8
+                    assert report['metrics']['hierarchical/bank_tensor_storage_bytes'] > 0
+                    assert report['metrics']['hierarchical/ll_inference_seconds_episode'] > 0
+                    assert 'composition/influence_samples' not in report['metrics']
+                    assert ('composition/action_clipping_fraction' in report['metrics']) == (not task.action_contract.convex)
+                finally:
+                    evaluation.close()
+        finally:
+            env.close()
+    for backend, other in (('shared_residual', 'action_mixture'), ('action_mixture', 'shared_residual')):
+        with pytest.raises(ValueError, match='Incompatible checkpoint field structure.hierarchy'):
+            policies[backend].load_for_evaluation(checkpoints[other])
+
+
+def test_action_mixture_backend_configuration():
+    from hierarchical.composition import composition_spec
+
+    assert composition_spec({}).backend == 'categorical_bank'
+    expected = composition_spec({'distribution': 'dirichlet'})
+    assert expected.backend == 'shared_residual'
+    for kind in ('dirichlet', 'logistic_normal', 'positive_gaussian', 'signed_gaussian'):
+        default = composition_spec({'distribution': kind})
+        mixture = composition_spec({'distribution': kind, 'backend': 'action_mixture'})
+        assert {**default.contract, 'backend': 'action_mixture'} == mixture.contract
+        assert mixture.action_dim == default.action_dim
+    for kind, backend in (('categorical', 'action_mixture'), ('categorical', 'shared_residual'),
+                          ('dirichlet', 'categorical_bank'), ('signed_gaussian', 'unknown')):
+        with pytest.raises(ValueError, match='backend contract disagree'):
+            composition_spec({'distribution': kind, 'backend': backend})
+    with pytest.raises(ValueError, match='Layer influence sampling'):
+        composition_spec({'distribution': 'dirichlet', 'backend': 'action_mixture', 'influence_every': 1})
+
+
 def test_dirichlet_native_spec_and_deterministic_sampling(tmp_path):
     import numpy as np
     from adapters.native_torchrl import NativeRaceTorchRLEnv
@@ -300,6 +449,7 @@ def test_inference_comparison_separates_checkpoint_seed_interval_and_strategy(tm
                     {'race_record': race, 'mean_valid_lap_time_s': 10., 'valid_laps': 1},
                     {'race_record': {**race, 'seed': 20043}, 'mean_valid_lap_time_s': 12., 'valid_laps': 3}])
     updates = ({}, {'training_seed': 43}, {'checkpoint_sha256': 'checkpoint-b'},
+               {'actor_identity': {**base['actor_identity'], 'backend': 'action_mixture'}},
                {'actor_identity': {**base['actor_identity'], 'interval': 20}},
                {'composition_inference': {'inference_strategy': 'monte_carlo', 'inference_samples': 8}},
                {'protocol': 'selection'})
@@ -310,6 +460,7 @@ def test_inference_comparison_separates_checkpoint_seed_interval_and_strategy(tm
         paths.append(path)
     comparison = [row for row in summarize(paths)['evaluation_comparison'] if row['map'] is None]
     assert len(comparison) == len(updates)
+    assert {row['backend'] for row in comparison} == {'shared_residual', 'action_mixture'}
     assert all(row['episodes'] == 2 and row['hl_inference_seconds_per_decision'] == .025 for row in comparison)
     assert all(row['mean_valid_lap_time_s'] == 11.5 for row in comparison)
 
@@ -323,7 +474,8 @@ def test_multi_seed_reports_exclude_unsuccessful_trials(tmp_path):
                                           (44, 1., 'error', True), (45, 1., 'completed', False)):
         folder = tmp_path / 'trial_runs' / str(seed)
         folder.mkdir(parents=True)
-        config = {'experiment': {'seed': seed, 'name': 'H2', 'total_steps': 20}, 'hierarchical': {'interval': 5}}
+        config = {'experiment': {'seed': seed, 'name': 'H2', 'total_steps': 20},
+                  'hierarchical': {'enabled': True, 'interval': 5, 'composition': {'distribution': 'dirichlet'}}}
         (folder / 'config_snapshot.json').write_text(json.dumps({'config': config}))
         report = dict(complete=complete, families=['a', 'b'], completed_stages=[{}, {'global_steps': 20}],
                       matrices={'clean_completion_rate': [[0., 0.], [.1, .1], [final, final]]},
@@ -356,6 +508,18 @@ def test_multi_seed_reports_exclude_unsuccessful_trials(tmp_path):
     assert direct['multi_seed_runs'][0]['status'] == 'failed_or_incomplete'
     assert not direct['multi_seed_summary']
     assert len((tmp_path / 'aggregate' / 'multi_seed_summary.csv').read_text().splitlines()) == 1
+    h2_run = tmp_path / 'trial_runs' / '42' / 'continual_results.json'
+    h3_folder = tmp_path / 'h3'
+    h3_folder.mkdir()
+    h3_config = json.loads(h2_run.with_name('config_snapshot.json').read_text())['config']
+    h3_config['hierarchical']['composition']['backend'] = 'action_mixture'
+    (h3_folder / 'config_snapshot.json').write_text(json.dumps({'config': h3_config}))
+    h3_run = h3_folder / h2_run.name
+    h3_run.write_text(json.dumps({**json.loads(h2_run.read_text()), 'hierarchical_backend': 'action_mixture'}))
+    combined = write_multi_seed_reports([manifest, h3_run], tmp_path / 'aggregate')
+    means = {row['backend']: row['mean'] for row in combined['multi_seed_summary']
+             if row['metric'] == 'final/clean_completion_rate'}
+    assert means == pytest.approx({'shared_residual': .4, 'action_mixture': .2})
 
 
 def test_composition_baseline_coefficients_and_private_rng():
@@ -412,7 +576,8 @@ def test_composition_baseline_coefficients_and_private_rng():
     assert (after[0], *after[2:]) == (global_state[0], *global_state[2:])
 
 
-def test_standalone_composition_baseline_matches_categorical_evaluation_protocol(tmp_path, monkeypatch):
+@pytest.mark.parametrize('backend', ['shared_residual', 'action_mixture'])
+def test_standalone_composition_baseline_matches_categorical_evaluation_protocol(tmp_path, monkeypatch, backend):
     import json
     from types import SimpleNamespace
     from application.evaluate import run_evaluation
@@ -423,7 +588,8 @@ def test_standalone_composition_baseline_matches_categorical_evaluation_protocol
 
     monkeypatch.setattr('application.evaluate.create_learner', lambda *a, **kw: pytest.fail('unexpected HL learner'))
     scenarios = (
-        ('ppo_hierarchical_composition', ['composition_schedule=k20', 'hierarchical.selector.type=random_composition']),
+        ('ppo_hierarchical_composition', ['composition_schedule=k20', 'hierarchical.selector.type=random_composition',
+                                          f'hierarchical.composition.backend={backend}']),
         ('ppo_hierarchical_continual_k20', ['hierarchical.selector.type=fixed']),
     )
     reports, protocols = [], []
@@ -435,7 +601,8 @@ def test_standalone_composition_baseline_matches_categorical_evaluation_protocol
         config['evaluation'].update(episodes=1, max_steps=2)
         config['evaluation']['final_test'].update(episodes=1, max_steps=2)
         config['hierarchical']['record_trajectory'] = True
-        config['hierarchical']['composition']['influence_every'] = 1
+        if number == 0 and backend == 'shared_residual':
+            config['hierarchical']['composition']['influence_every'] = 1
         protocols.append(resolve_evaluation_protocol(config, 'selection'))
         checkpoint = str(PROJECT_ROOT / config['hierarchical']['bank']['skills'][0]['checkpoint']) if number else None
         if checkpoint is None:
@@ -459,13 +626,18 @@ def test_standalone_composition_baseline_matches_categorical_evaluation_protocol
         assert 'training_total_steps' not in report['evaluation_provenance']
     assert comp['hierarchical']['skills'] == cat['hierarchical']['skills']
     assert comp['hierarchical']['routing_type'] == 'composition' and cat['hierarchical']['routing_type'] == 'categorical'
+    assert composition['actor_identity']['backend'] == comp['hierarchical']['backend'] == backend
     assert cat['hierarchical']['trajectory'][0]['skill'] == 0
     diagnostic = comp['hierarchical']
     from hierarchical.selectors import make_selector
     selector = make_selector({'type': 'random_composition'}, diagnostic['skills'], diagnostic['selector_seed'],
                              composition={'distribution': 'dirichlet'})
     assert diagnostic['composition_trajectory'][0]['coefficients'] == selector.select().coefficients.tolist()
-    assert diagnostic['metrics']['composition/influence_samples'] == 1
+    if backend == 'shared_residual':
+        assert diagnostic['metrics']['composition/influence_samples'] == 1
+    else:
+        assert diagnostic['metrics']['hierarchical/ll_policy_forward_passes_per_decision'] == 6
+        assert 'composition/influence_samples' not in diagnostic['metrics']
 
 
 def test_selectors_and_independent_execution(bank):

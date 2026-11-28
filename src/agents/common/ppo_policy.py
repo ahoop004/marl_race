@@ -103,7 +103,8 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                 self.hierarchy_contract["sampled_action"] = distribution.sampled_action
                 self.hierarchy_contract["initialization"] = self.actor.initialization
                 self.hierarchy_contract["entropy_convention"] = distribution.entropy_convention
-                self.hierarchy_contract["residual_layers"] = self.observation_contract["residual_layers"]
+                if distribution.backend == "shared_residual":
+                    self.hierarchy_contract["residual_layers"] = self.observation_contract["residual_layers"]
         else:
             self.actor = build_actor(
                 obs_dim, self.action_dim, self.network_config,

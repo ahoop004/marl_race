@@ -182,6 +182,8 @@ def _run_evaluation(
             if not task.categorical:
                 actor_identity.update(distribution=task.distribution,
                                       coefficient_constraint=task.action_contract.coefficient_constraint)
+    if hierarchical:
+        actor_identity["backend"] = task.backend
     mismatches = []
     if isinstance(stored_provenance, dict):
         current_provenance = build_run_provenance(

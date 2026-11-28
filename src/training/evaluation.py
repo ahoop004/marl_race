@@ -106,6 +106,7 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
                 metrics['hierarchical/hl_inference_seconds_per_decision'] = hl_seconds / task.episode_hl
         record['hierarchical'] = {'metrics': metrics, 'skills': task.bank.manifest,
             'routing_type': 'categorical' if categorical else 'composition',
+            'backend': task.backend,
             'interval': task.executor.interval,
             'transition_counts': task.transitions.tolist(),
             'dwell_ll_decisions': task.dwell_times + [task.executor.state.since_change],

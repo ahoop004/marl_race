@@ -113,6 +113,51 @@ Pass Ray `results.json` files to include trial outcomes in the report, or pass
 native `continual_results.json` files directly. The summary uses one observation
 per completed training seed and keeps the individual seed values in a separate CSV.
 
+### H3 action-space composition
+
+Use `--action-mixture` with an existing H2 sweep to run its matched H3 arm.
+H3 gets its own `hierarchical-action-mixture-*` experiment IDs, output directories,
+and W&B group. Repeat the flag and any `--training-seeds` when restoring.
+
+| Distribution | K5 sweep suffix | K20 sweep suffix |
+| --- | --- | --- |
+| Dirichlet | `a` (H3-A) | `b` (H3-B) |
+| Logistic-normal | `c` (H3-C) | `d` (H3-D) |
+| Positive Gaussian | `e` (H3-E) | `f` (H3-F) |
+| Signed Gaussian | `g` (H3-G) | `h` (H3-H) |
+
+```bash
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_a.yaml \
+  --action-mixture --trial-timeout 0
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_b.yaml \
+  --action-mixture --trial-timeout 0 --training-seeds 42,43,44
+```
+
+For checkpoint or baseline evaluation, add `--set hierarchical.composition.backend=action_mixture`
+to the corresponding command above and choose an H3 output directory. For a
+checkpoint, match its distribution and interval. The following examples
+evaluate a learned logistic-normal K20 checkpoint and a Dirichlet K5 baseline.
+
+```bash
+python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
+  --eval --eval-protocol selection --checkpoint "$H3_CHECKPOINT" \
+  --output-dir outputs/h3_logistic_k20_selection --set composition_schedule=k20 \
+  --set composition_distribution=logistic_normal --set hierarchical.composition.backend=action_mixture
+python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
+  --eval --eval-protocol selection --output-dir outputs/h3_uniform_k5_selection \
+  --set composition_schedule=k5 --set hierarchical.composition.backend=action_mixture \
+  --set hierarchical.selector.type=uniform_all
+```
+
+H3 evaluates each active policy at the current LL observation. Dense convex
+or residual coefficients typically require six policy evaluations per LL
+decision. Convex composition evaluates only policies with nonzero coefficients.
+Residual action composition evaluates the base plus specialists with nonzero
+coefficients. The individual policies use more bank tensor storage than H2's
+shared base and LoRA factors. Clipping fraction counts LL decisions where either
+control is clipped. Mean pre-clipping excess averages the largest component
+overshoot per decision, including zeros. Layer influence sampling requires H2.
+
 ## Circle PPO pretraining for 20,000 episodes on HPC
 
 `scenarios/ppo_circle_pretrain_20k.yaml` keeps the usual circle-track task,

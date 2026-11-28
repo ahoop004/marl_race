@@ -1,4 +1,4 @@
-"""Preloaded frozen driving skills for hard selection and residual composition."""
+"""Preloaded frozen driving skills for hard selection and continuous composition."""
 from itertools import accumulate
 import json
 from pathlib import Path
@@ -101,6 +101,45 @@ class AdapterBank(_FrozenBank):
             if rows.numel():
                 actions[rows] = actor.get_action(obs[rows], deterministic=True)[0]
         return actions
+
+    @torch.no_grad()
+    def compose_actions(self, observations, coefficients, *, constraint):
+        """Mix bounded policy actions and count policy evaluations per batch row."""
+        obs = torch.as_tensor(observations, dtype=torch.float32, device=self.device)
+        weights = torch.as_tensor(coefficients, dtype=torch.float32, device=self.device)
+        if obs.ndim != 2 or obs.shape[1] != self.obs_dim or weights.shape != (len(obs), len(self.actors)):
+            raise ValueError('Expected LL observations and one coefficient per skill and batch row')
+        if not torch.isfinite(weights).all() or (weights.abs() > 1).any():
+            raise ValueError('Action mixture coefficients must be finite and within [-1, 1]')
+        convex = constraint == 'convex'
+        if convex:
+            if (weights < 0).any() or not torch.isclose(weights.sum(dim=1), weights.new_tensor(1.), atol=1e-5).all():
+                raise ValueError('Convex action mixture coefficients must lie on the simplex')
+            actions = obs.new_zeros((len(obs), self.action_dim))
+            passes = 0
+            first_skill = 0
+        else:
+            if (constraint not in ('independent_positive', 'signed') or (weights[:, 0] != 0).any()
+                    or (constraint == 'independent_positive' and (weights < 0).any())):
+                raise ValueError('Invalid residual action mixture coefficients')
+            base = self.actors[0].get_action(obs, deterministic=True)[0]
+            actions = base.clone()
+            passes = len(obs)
+            first_skill = 1
+        for skill in range(first_skill, len(self.actors)):
+            rows = torch.where(weights[:, skill] != 0)[0]
+            if rows.numel():
+                output = self.actors[skill].get_action(obs[rows], deterministic=True)[0]
+                if not convex:
+                    output = output - base[rows]
+                actions[rows] += weights[rows, skill, None] * output
+                passes += rows.numel()
+        # RaceTask accepts normalized controls in [-1, 1].
+        bounded = actions.clamp(-1., 1.)
+        if convex:
+            return bounded, passes, 0, 0.
+        excess = (actions - bounded).abs().amax(dim=1)
+        return bounded, passes, int(excess.count_nonzero()), float(excess.sum())
 
     def accounting(self):
         return dict(parameters=sum(p.numel() for p in self.parameters()),

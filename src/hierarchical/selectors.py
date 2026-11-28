@@ -218,23 +218,36 @@ class SkillExecutor:
 
 
 class CompositionExecutor:
-    """Per-environment macro state; the shared residual bank remains immutable."""
-    def __init__(self, bank, interval=5):
+    """Per-environment macro state; the shared bank remains immutable."""
+    def __init__(self, bank, interval=5, *, spec):
         if type(interval) is not int or interval < 1:
             raise ValueError('selection interval must be a positive LL decision count')
         self.bank, self.interval = bank, interval
+        self.spec = spec
         self.reset()
 
     def reset(self):
         self.state = SkillState()
         self.coefficients = np.zeros(len(self.bank.manifest), dtype=np.float32)
         self.last_action = np.zeros(self.bank.action_dim, dtype=np.float32)
+        self.forward_passes = self.clipped_decisions = 0
+        self.action_excess = 0.
 
     def action(self, observation, *, collect_influence=False):
         if self.state.active < 0:
             raise RuntimeError('Select composition before driving')
-        result = self.bank(np.asarray(observation)[None], self.coefficients[None, 1:], collect_influence=collect_influence)
-        action, self.last_influence = result if collect_influence else (result, None)
+        obs = np.asarray(observation)[None]
+        if self.spec.backend == 'action_mixture':
+            if collect_influence:
+                raise ValueError('Layer influence sampling requires the shared_residual backend')
+            action, passes, clipped, excess = self.bank.compose_actions(
+                obs, self.coefficients[None], constraint=self.spec.coefficient_constraint)
+            self.forward_passes += passes
+            self.clipped_decisions += clipped
+            self.action_excess += excess
+        else:
+            result = self.bank(obs, self.coefficients[None, 1:], collect_influence=collect_influence)
+            action, self.last_influence = result if collect_influence else (result, None)
         self.last_action = action[0].cpu().numpy()
         self.state.advance()
         return self.last_action.copy()
