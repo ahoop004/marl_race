@@ -223,6 +223,116 @@ def test_episode_hook_forwards_composition_metrics():
     assert logged[0]['episode/environment_steps'] == 15
 
 
+def test_composition_baseline_coefficients_and_private_rng():
+    import numpy as np
+    from hierarchical.composition import coefficient_transform, composition_spec
+    from hierarchical.selectors import make_selector
+
+    names = ['base', 'straight', 'sweeper', 'hairpin', 'chicane', 's_curve']
+    skills = [{'name': name, 'id': i} for i, name in enumerate(names)]
+    convex = {'distribution': 'dirichlet'}
+    for method, expected in (('uniform_all', [1/6]*6), ('uniform_specialists', [0, *([1/5]*5)])):
+        selector = make_selector({'type': method}, skills, composition=convex)
+        np.testing.assert_allclose(selector.select().coefficients, expected)
+    fixed = dict.fromkeys(reversed(names), 0.)
+    for distribution, coefficients in (
+        ('dirichlet', {**fixed, 'base': 1.}), ('logistic_normal', {**fixed, 'straight': 1.}),
+        ('positive_gaussian', {**fixed, 'straight': .9, 'sweeper': .9}),
+        ('signed_gaussian', {**fixed, 'straight': -.5, 'hairpin': 1.}),
+    ):
+        selector = make_selector({'type': 'fixed_composition', 'coefficients': coefficients}, skills,
+                                 composition={'distribution': distribution})
+        np.testing.assert_allclose(selector.select().coefficients, [coefficients[name] for name in names])
+    for distribution, coefficients, match in (
+        ('dirichlet', {'base': 1.}, 'named coefficient'),
+        ('dirichlet', {**fixed, 'base': .5}, 'simplex'),
+        ('dirichlet', {**fixed, 'base': float('nan')}, 'Invalid evaluation'),
+        ('positive_gaussian', {**fixed, 'straight': -.5}, 'independent residual'),
+        ('signed_gaussian', {**fixed, 'straight': -1.1}, 'Invalid evaluation'),
+        ('signed_gaussian', {**fixed, 'base': 1.}, 'independent residual'),
+    ):
+        with pytest.raises(ValueError, match=match):
+            make_selector({'type': 'fixed_composition', 'coefficients': coefficients}, skills,
+                          composition={'distribution': distribution})
+
+    global_state = np.random.get_state()
+    defaults = {'dirichlet': (.3,), 'logistic_normal': (0., 1.),
+                'positive_gaussian': (-1., .5), 'signed_gaussian': (0., .5)}
+    for distribution, parameters in defaults.items():
+        config = {'distribution': distribution}
+        spec = composition_spec(config)
+        selector = make_selector({'type': 'random_composition'}, skills, seed=42, composition=config)
+        reference = np.random.default_rng(42)
+        for _ in range(2):
+            if spec.simplex:
+                expected = reference.dirichlet(np.full(6, parameters[0])).astype(np.float32)
+            else:
+                latent = reference.normal(*parameters, size=5).astype(np.float32)
+                expected = coefficient_transform(latent, spec)
+                if not spec.convex:
+                    expected = np.r_[0., expected]
+            np.testing.assert_array_equal(selector.select().coefficients, expected)
+    after = np.random.get_state()
+    np.testing.assert_array_equal(after[1], global_state[1])
+    assert (after[0], *after[2:]) == (global_state[0], *global_state[2:])
+
+
+def test_standalone_composition_baseline_matches_categorical_evaluation_protocol(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from application.evaluate import run_evaluation
+    from core.scenario import load_and_expand_scenario
+    from core.task_builder import create_race_task
+    from loggers.console import ConsoleLogger
+    from training.evaluation_config import resolve_evaluation_protocol
+
+    monkeypatch.setattr('application.evaluate.create_learner', lambda *a, **kw: pytest.fail('unexpected HL learner'))
+    scenarios = (
+        ('ppo_hierarchical_composition', ['composition_schedule=k20', 'hierarchical.selector.type=random_composition']),
+        ('ppo_hierarchical_continual_k20', ['hierarchical.selector.type=fixed']),
+    )
+    reports, protocols = [], []
+    for number, (name, overrides) in enumerate(scenarios):
+        source = PROJECT_ROOT / 'scenarios' / f'{name}.yaml'
+        config = load_and_expand_scenario(str(source), overrides=overrides)
+        config['maps']['selection'] = config['maps']['selection'][:1]
+        config['maps']['final_test'] = config['maps']['final_test'][:1]
+        config['evaluation'].update(episodes=1, max_steps=2)
+        config['evaluation']['final_test'].update(episodes=1, max_steps=2)
+        config['hierarchical']['record_trajectory'] = True
+        config['hierarchical']['composition']['influence_every'] = 1
+        protocols.append(resolve_evaluation_protocol(config, 'selection'))
+        checkpoint = str(PROJECT_ROOT / config['hierarchical']['bank']['skills'][0]['checkpoint']) if number else None
+        if checkpoint is None:
+            with pytest.raises(ValueError, match='evaluation-only'):
+                create_race_task(config)
+        output = tmp_path / name
+        args = SimpleNamespace(checkpoint=checkpoint, eval_episodes=None, eval_protocol='final',
+                               run_id=name, output_dir=str(output), scenario=str(source))
+        run_evaluation(config, args, ConsoleLogger(verbose=False), source.parent)
+        reports.append(json.loads((output / 'evaluation_report.json').read_text()))
+
+    composition, categorical = reports
+    assert protocols[0] == protocols[1]
+    assert composition['seeds'] == categorical['seeds'] and composition['max_steps'] == categorical['max_steps'] == 2
+    comp, cat = (report['episode_results'][0]['race_record'] for report in reports)
+    assert comp['map_id'] == cat['map_id'] and comp['spawn_configuration'] == cat['spawn_configuration']
+    assert composition['checkpoint'] is composition['checkpoint_sha256'] is None
+    for report, method in zip(reports, ('random_composition', 'categorical_fixed')):
+        assert report['actor_identity']['method'] == method and report['actor_identity']['interval'] == 20
+        assert report['environment_steps'] is report['checkpoint_provenance'] is None
+        assert 'training_total_steps' not in report['evaluation_provenance']
+    assert comp['hierarchical']['skills'] == cat['hierarchical']['skills']
+    assert comp['hierarchical']['routing_type'] == 'composition' and cat['hierarchical']['routing_type'] == 'categorical'
+    assert cat['hierarchical']['trajectory'][0]['skill'] == 0
+    diagnostic = comp['hierarchical']
+    from hierarchical.selectors import make_selector
+    selector = make_selector({'type': 'random_composition'}, diagnostic['skills'], diagnostic['selector_seed'],
+                             composition={'distribution': 'dirichlet'})
+    assert diagnostic['composition_trajectory'][0]['coefficients'] == selector.select().coefficients.tolist()
+    assert diagnostic['metrics']['composition/influence_samples'] == 1
+
+
 def test_selectors_and_independent_execution(bank):
     from hierarchical.selectors import SkillExecutor, FixedSelector, RandomSelector, GeometrySelector
     a, b = SkillExecutor(bank), SkillExecutor(bank)

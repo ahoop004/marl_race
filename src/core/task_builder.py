@@ -20,6 +20,16 @@ def create_race_task(scenario, *, scenario_dir=None, mode="train", render_mode=N
         if scenario_dir is None:
             scenario_dir = path.parent
     scenario = deepcopy(scenario)
+    hierarchy = scenario.get("hierarchical", {})
+    evaluation = mode in ("eval", "evaluation", "test")
+    if hierarchy.get("enabled", False):
+        from hierarchical.selectors import COMPOSITION_BASELINES
+
+        if hierarchy.get("selector", {}).get("type") in COMPOSITION_BASELINES:
+            if not evaluation:
+                raise ValueError("Composition baselines are evaluation-only")
+            if any(not entry.get("sha256") for entry in hierarchy["bank"]["skills"]):
+                raise ValueError("Composition baselines require a pinned hash for every skill checkpoint")
     if scenario_dir is None:
         source = scenario.get("_configuration", {}).get("source")
         scenario_dir = Path(source).parent if source else Path.cwd()
@@ -49,7 +59,7 @@ def create_race_task(scenario, *, scenario_dir=None, mode="train", render_mode=N
             env, policy_agents=ids, fixed_controllers=controllers, obs_composers=obs,
             reward_composers=rewards, action_composers=actions, action_repeat=repeat,
         )
-        if scenario.get("hierarchical", {}).get("enabled", False):
+        if hierarchy.get("enabled", False):
             from hierarchical.bank import shared_adapter_bank, shared_residual_bank
             from hierarchical.composition import composition_spec
             from hierarchical.task import HierarchicalTask
@@ -64,7 +74,7 @@ def create_race_task(scenario, *, scenario_dir=None, mode="train", render_mode=N
                 "physics": ll_params["_physics_contract"]})
             validate_checkpoint_compatibility(bank.metadata["contracts"]["actions"], {
                 "contract": ll_params["_action_contract"]})
-            task = HierarchicalTask(task, bank, config)
+            task = HierarchicalTask(task, bank, config, evaluation=evaluation)
         return task
     except BaseException:
         env.close()

@@ -7,13 +7,14 @@ import numpy as np
 from env.spaces import SpaceSpec
 from tasks.contracts import TaskStep
 from hierarchical.selectors import SkillExecutor, CompositionExecutor, make_selector, geometry_annotation
-from hierarchical.composition import CompositionExecution, coefficient_transform, composition_spec
+from hierarchical.composition import (CompositionExecution, coefficient_transform, composition_spec,
+                                      validate_execution_coefficients)
 
 
 class HierarchicalTask:
     hierarchical = True
 
-    def __init__(self, task, bank, config):
+    def __init__(self, task, bank, config, *, evaluation=False):
         if len(task.possible_agents) != 1 or task.fixed_policy_agents:
             raise ValueError('Initial hierarchical task requires one solo racer')
         self.task, self.bank, self.config = task, bank, config
@@ -51,9 +52,9 @@ class HierarchicalTask:
             self.preview['samples'] = count
         self.n_skills = len(bank.manifest)
         self.action_dim = self.action_contract.action_dim
-        self.selector = make_selector(config.get('selector', {}), bank.manifest)
-        if not self.categorical and self.selector is not None:
-            raise ValueError('Composition requires the learned selector')
+        self.selector = self._make_selector()
+        if not self.categorical and self.selector is not None and not evaluation:
+            raise ValueError('Composition baselines are evaluation-only')
         self.dim = bank.obs_dim + self.n_skills + 1 + bank.action_dim + (2 * self.preview['samples'] if self.preview.get('enabled', False) else 0)
         self.selector_rng = np.random.default_rng(np.random.SeedSequence([int(task.env.seed), 0x48524c]))
         self.dwell_seconds = 0.
@@ -65,6 +66,10 @@ class HierarchicalTask:
         self.transitions = np.zeros((self.n_skills, self.n_skills), dtype=np.int64)
         self.annotations = None
         self.ll_inference_seconds = 0.
+
+    def _make_selector(self, seed=0):
+        return make_selector(self.config.get('selector', {}), self.bank.manifest, seed,
+                             composition=None if self.categorical else self.composition)
 
     def __getattr__(self, name):
         if name == 'task':
@@ -153,10 +158,10 @@ class HierarchicalTask:
         self.episodes += 1
         if seed is not None:
             self.selector_rng = np.random.default_rng(np.random.SeedSequence([int(seed), 0x48524c]))
-        selector_seed = int(self.selector_rng.integers(0, 2**63))
-        self.selector = make_selector(self.config.get('selector', {}), self.bank.manifest, selector_seed)
+        self.selector_seed = int(self.selector_rng.integers(0, 2**63))
+        self.selector = self._make_selector(self.selector_seed)
         self.annotations = None
-        if self.selector is not None or self.config.get('record_trajectory', False):
+        if (self.categorical and self.selector is not None) or self.config.get('record_trajectory', False):
             path = self.task.env.yaml_path.with_name(self.task.env.yaml_path.stem + '_metadata.json')
             if path.exists():
                 self.annotations = json.loads(path.read_text())
@@ -178,14 +183,7 @@ class HierarchicalTask:
             skill = int(action[0])
         else:
             if evaluation_coefficients is not None:
-                if action.shape != (self.n_skills,) or not np.isfinite(action).all() or np.any(np.abs(action) > 1):
-                    raise ValueError('Invalid evaluation composition coefficients')
-                if self.action_contract.convex:
-                    if np.any(action < 0) or not np.isclose(action.sum(), 1., atol=1e-5):
-                        raise ValueError('Convex evaluation coefficients must lie on the simplex')
-                elif action[0] != 0 or (self.action_contract.coefficient_constraint == 'independent_positive'
-                                        and np.any(action < 0)):
-                    raise ValueError('Invalid independent residual coefficients')
+                validate_execution_coefficients(action, self.action_contract, self.n_skills)
                 coefficients = action.astype(np.float32, copy=True)
                 # The evaluation runner does not optimize this synthetic action.
                 action = coefficients if self.action_contract.simplex else coefficients[1:]
@@ -202,7 +200,7 @@ class HierarchicalTask:
                     coefficients = np.concatenate((np.zeros(1, dtype=np.float32), coefficients))
             skill = int(np.argmax(np.abs(coefficients)))
             self._record_composition(coefficients, skill, record_trajectory)
-        if self.selector is not None:
+        if self.categorical and self.selector is not None:
             skill = self.selector.select(metadata=self.annotations,
                 s=self._snapshot.infos[self.aid].get('centerline', {}).get('s', 0.0))
             reason = getattr(self.selector, 'last_fallback_reason', None)

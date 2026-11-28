@@ -2,6 +2,12 @@
 from dataclasses import dataclass
 import numpy as np
 
+from hierarchical.composition import (CompositionExecution, coefficient_transform, composition_initialization,
+                                      composition_spec, validate_execution_coefficients)
+
+
+COMPOSITION_BASELINES = frozenset({'uniform_all', 'uniform_specialists', 'fixed_composition', 'random_composition'})
+
 
 @dataclass
 class SkillState:
@@ -97,10 +103,74 @@ class GeometrySelector:
 
 
 
-def make_selector(config, skills, seed=0):
+class CompositionSelector:
+    """State-independent execution coefficients, with a private stream for random selection."""
+
+    def __init__(self, config, skills, composition, seed):
+        kind = config['type']
+        self.spec = composition_spec(composition)
+        self.n_skills = len(skills)
+        if self.spec.categorical or self.n_skills != 6:
+            raise ValueError('Composition baselines require a continuous distribution and the base and five specialists')
+        if composition.get('coefficient_bound', 1.) != 1.:
+            raise ValueError('Composition coefficient bound must be 1.0')
+        self.identity = {'method': kind, 'coefficient_constraint': self.spec.coefficient_constraint}
+        self.coefficients = None
+        if kind == 'random_composition':
+            self.rng = np.random.default_rng(seed)
+            self.initialization = composition_initialization(composition, self.spec)
+            self.temperature = float(composition.get('temperature', 1.))
+            if not np.isfinite(self.temperature) or self.temperature <= 0:
+                raise ValueError('Composition temperature must be finite and positive')
+            parameters = dict(self.initialization)
+            if self.spec.convex and not self.spec.simplex:
+                parameters['temperature'] = self.temperature
+            self.identity.update(distribution=composition['distribution'], sampling_parameters=parameters)
+            return
+
+        names = [entry['name'] for entry in skills]
+        if kind == 'fixed_composition':
+            configured = config.get('coefficients')
+            if not isinstance(configured, dict) or set(configured) != set(names):
+                raise ValueError('Fixed composition requires one named coefficient for each skill in the bank')
+            values = [configured[name] for name in names]
+            if any(type(value) not in (int, float) for value in values):
+                raise ValueError('Fixed composition coefficients must be numbers')
+        elif kind == 'uniform_all':
+            if not self.spec.convex:
+                raise ValueError('Uniform composition over all skills requires convex coefficients')
+            values = [1 / self.n_skills] * self.n_skills
+        else:
+            values = [0.] + [1 / (self.n_skills - 1)] * (self.n_skills - 1)
+        coefficients = np.asarray(values, dtype=np.float64)
+        validate_execution_coefficients(coefficients, self.spec, self.n_skills)
+        self.coefficients = coefficients.astype(np.float32)
+        self.identity['coefficients'] = coefficients.tolist()
+
+    def select(self):
+        if self.coefficients is not None:
+            return CompositionExecution(self.coefficients)
+        if self.spec.simplex:
+            concentration = np.full(self.spec.action_dim, self.initialization['concentration'])
+            return CompositionExecution(self.rng.dirichlet(concentration).astype(np.float32))
+        latent = self.rng.normal(self.initialization['latent_mean'], self.initialization['latent_std'],
+                                 size=self.spec.action_dim).astype(np.float32)
+        coefficients = coefficient_transform(latent, self.spec, self.temperature)
+        if not self.spec.convex:
+            coefficients = np.concatenate((np.zeros(1, dtype=np.float32), coefficients))
+        return CompositionExecution(coefficients)
+
+
+def make_selector(config, skills, seed=0, *, composition=None):
     kind = config.get('type', 'learned')
     if kind == 'learned':
         return None
+    if kind in COMPOSITION_BASELINES:
+        if composition is None:
+            raise ValueError('Composition baselines require a continuous hierarchical scenario')
+        return CompositionSelector(config, skills, composition, seed)
+    if composition is not None:
+        raise ValueError('Continuous composition requires a learned policy or a composition baseline')
     if kind == 'fixed':
         selector = FixedSelector(config.get('skill', 0))
         if not 0 <= selector.skill < len(skills):

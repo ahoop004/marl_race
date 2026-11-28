@@ -16,6 +16,9 @@ from torch.distributions import Dirichlet, Independent, Normal
 from agents.common.networks import build_head, model_spec
 
 
+_LOG_STD_MIN, _LOG_STD_MAX = -5., 2.
+
+
 @dataclass(frozen=True)
 class CompositionSpec:
     action_dim: int
@@ -108,9 +111,34 @@ class CompositionExecution:
     coefficients: object
 
 
+def validate_execution_coefficients(action, spec, n_skills):
+    if action.shape != (n_skills,) or not np.isfinite(action).all() or np.any(np.abs(action) > 1):
+        raise ValueError('Invalid evaluation composition coefficients')
+    if spec.convex:
+        if np.any(action < 0) or not np.isclose(action.sum(), 1., atol=1e-5):
+            raise ValueError('Convex evaluation coefficients must lie on the simplex')
+    elif action[0] != 0 or (spec.coefficient_constraint == 'independent_positive' and np.any(action < 0)):
+        raise ValueError('Invalid independent residual coefficients')
+
+
+def composition_initialization(config, spec):
+    initial, std = spec.initial, spec.std
+    if spec.simplex:
+        initial = float(config.get('initial_concentration', initial))
+        if not math.isfinite(initial) or not 1e-4 < initial < 100.:
+            raise ValueError('Initial concentration must lie in (1e-4, 100)')
+        return {'concentration': initial}
+    mean = float(initial if config.get('initial_mean') is None else config['initial_mean'])
+    std = float(std if config.get('initial_std') is None else config['initial_std'])
+    if (not math.isfinite(mean) or not math.isfinite(std)
+            or not math.exp(_LOG_STD_MIN) <= std <= math.exp(_LOG_STD_MAX)):
+        raise ValueError('Invalid initial Gaussian parameters')
+    return {'latent_mean': mean, 'latent_std': std}
+
+
 class CompositionActor(nn.Module):
-    LOG_STD_MIN = -5.0
-    LOG_STD_MAX = 2.0
+    LOG_STD_MIN = _LOG_STD_MIN
+    LOG_STD_MAX = _LOG_STD_MAX
 
     def __init__(self, obs_dim, n_skills, network, config):
         super().__init__()
@@ -131,27 +159,19 @@ class CompositionActor(nn.Module):
         # observation at initialization, independent of preceding activations.
         output = [module for module in self.net.modules() if isinstance(module, nn.Linear)][-1]
         nn.init.zeros_(output.weight)
-        initial, std = self.spec.initial, self.spec.std
+        self.initialization = composition_initialization(config, self.spec)
         if self.spec.simplex:
-            initial = float(config.get('initial_concentration', initial))
-            if not math.isfinite(initial) or not 1e-4 < initial < 100.:
-                raise ValueError('Initial concentration must lie in (1e-4, 100)')
-            bias = math.log(math.expm1(initial - 1e-4))
-            self.initialization = {'concentration': initial}
+            bias = math.log(math.expm1(self.initialization['concentration'] - 1e-4))
         else:
-            bias = float(initial if config.get('initial_mean') is None else config['initial_mean'])
-            std = float(std if config.get('initial_std') is None else config['initial_std'])
-            if not math.isfinite(bias) or not math.isfinite(std) or not math.exp(-5) <= std <= math.exp(2):
-                raise ValueError('Invalid initial Gaussian parameters')
-            self.log_std = nn.Parameter(torch.full((self.action_dim,), math.log(std)))
-            self.initialization = {'latent_mean': bias, 'latent_std': std}
+            bias = self.initialization['latent_mean']
+            self.log_std = nn.Parameter(torch.full((self.action_dim,), math.log(self.initialization['latent_std'])))
         nn.init.constant_(output.bias, bias)
 
     def forward(self, observation):
         values = self.net(observation)
         if self.spec.simplex:
             return (F.softplus(values).clamp(max=100.) + 1e-4,)
-        return values, self.log_std.clamp(-5., 2.).exp().expand_as(values)
+        return values, self.log_std.clamp(self.LOG_STD_MIN, self.LOG_STD_MAX).exp().expand_as(values)
 
     def distribution(self, *parameters):
         if self.spec.simplex:

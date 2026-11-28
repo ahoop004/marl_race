@@ -16,6 +16,7 @@ from training.evaluation_config import resolve_evaluation_protocol
 from core.task_builder import create_race_task
 from core.run_id import resolve_run_id
 from core.provenance import build_run_provenance, provenance_mismatches
+from hierarchical.selectors import COMPOSITION_BASELINES
 from loggers.console import ConsoleLogger
 from loggers.metric_policy import MetricPolicy
 from loggers.lap_completion import episode_lap_summary
@@ -23,8 +24,7 @@ from metrics.racing_eval import aggregate_eval_episodes, episode_race_record, te
 from training.contracts import validate_team_reward_composers
 from training.algorithms import select_algorithm, learner_params, create_learner
 from training.evaluation import run_evaluation_episode
-from training.runtime import evaluation_mode, seed_process
-from utils.torch_io import resolve_device
+from training.runtime import evaluation_mode, preserve_random_state, seed_process
 
 
 def solo_scenario(scenario, agent_id):
@@ -67,14 +67,19 @@ def _run_evaluation(
     scenario_dir: Path,
     resources,
 ) -> None:
-    """Evaluate a trained PPO or MAPPO checkpoint with deterministic actions."""
+    """Evaluate a trained checkpoint or a nonlearned hierarchical baseline."""
     checkpoint = args.checkpoint
-    if not checkpoint:
+    solo_actor = getattr(args, "eval_actor", None)
+    hierarchy = scenario.get("hierarchical", {})
+    composition_baseline = (hierarchy.get("enabled", False)
+                            and hierarchy.get("selector", {}).get("type") in COMPOSITION_BASELINES)
+    if composition_baseline and (checkpoint or solo_actor):
+        raise ValueError("Nonlearned composition uses the pinned bank without --checkpoint or --eval-actor")
+    if not checkpoint and not composition_baseline:
         console.print_error("--eval requires --checkpoint or experiment.checkpoint in the scenario")
         sys.exit(1)
 
-    checkpoint_path = resolve_checkpoint_path(checkpoint)
-    solo_actor = getattr(args, "eval_actor", None)
+    checkpoint_path = resolve_checkpoint_path(checkpoint) if checkpoint else None
     if solo_actor:
         scenario = solo_scenario(scenario, solo_actor)
     compact_laps = MetricPolicy(scenario.get("wandb", {}).get("logging"), scenario).lap_completion
@@ -136,26 +141,45 @@ def _run_evaluation(
         team_return_mode=params.get("team_return_mode", "per_agent"), action_repeat=action_repeat,
     )
     from agents.common.checkpoints import read_checkpoint, evaluation_routing
-    checkpoint_payload = read_checkpoint(checkpoint_path)
-    checkpoint_hash = checkpoint_payload["_identity"]["sha256"]
-    metadata = checkpoint_payload["metadata"]
-    checkpoint_steps = metadata["progress"].get("environment_steps")
-    stored_provenance = metadata["provenance"]
-    params.update(evaluation_routing(checkpoint_payload))
-    if getattr(task, "hierarchical", False) and task.selector is not None:
-        from types import SimpleNamespace
-        import torch
-        if checkpoint_hash != task.bank.manifest[0]["sha256"]:
+    checkpoint_hash = checkpoint_steps = stored_provenance = None
+    if checkpoint_path is not None:
+        checkpoint_payload = read_checkpoint(checkpoint_path)
+        checkpoint_hash = checkpoint_payload["_identity"]["sha256"]
+        metadata = checkpoint_payload["metadata"]
+        checkpoint_steps = metadata["progress"].get("environment_steps")
+        stored_provenance = metadata["provenance"]
+        params.update(evaluation_routing(checkpoint_payload))
+
+    hierarchical = getattr(task, "hierarchical", False)
+    baseline = hierarchical and task.selector is not None
+    agent = None
+    if baseline:
+        if not composition_baseline and checkpoint_hash != task.bank.manifest[0]["sha256"]:
             raise ValueError("Baseline selectors require the manifest's original PPO base checkpoint")
-        agent = SimpleNamespace(actor=torch.nn.Identity(), device=torch.device("cpu"),
-            identity={"selector": task.config["selector"], "skills": task.bank.manifest},
-            evaluation_actions=lambda ids, observations: {aid: np.array([0], dtype=np.int64) for aid in ids})
+        checkpoint_steps = stored_provenance = None
+        selector = task.config["selector"]
+        actor_identity = {"selector": selector, "skills": task.bank.manifest, "interval": task.executor.interval}
+        if composition_baseline:
+            actor_identity.update(task.selector.identity)
+            actions_fn = lambda ids, observations: {aid: task.selector.select() for aid in ids}
+        else:
+            actor_identity["method"] = "categorical_" + selector["type"]
+            actions_fn = lambda ids, observations: {aid: np.array([0], dtype=np.int64) for aid in ids}
     elif solo_actor:
         from agents.common.checkpoints import solo_evaluation_actor
         agent = solo_evaluation_actor(checkpoint_payload, spec, params, solo_actor)
     else:
         agent = create_learner(algorithm, spec, params, training=False)
         agent.load_for_evaluation(checkpoint_payload)
+    if agent is not None:
+        actions_fn = agent.evaluation_actions
+        actor_identity = getattr(agent, "identity", None)
+        if hierarchical:
+            actor_identity = {"method": "learned_categorical" if task.categorical else "learned_composition",
+                              "skills": task.bank.manifest, "interval": task.executor.interval}
+            if not task.categorical:
+                actor_identity.update(distribution=task.distribution,
+                                      coefficient_constraint=task.action_contract.coefficient_constraint)
     mismatches = []
     if isinstance(stored_provenance, dict):
         current_provenance = build_run_provenance(
@@ -176,15 +200,16 @@ def _run_evaluation(
     trainable_set = set(trainable_ids)
     other_agents = task.fixed_controllers
 
-    device_str = str(resolve_device([params.get("device", "cpu")]))
+    device_str = "cpu" if baseline else str(agent.device)
     fixed_str = ", ".join(other_agents) or "none"
     trainable_str = ", ".join(trainable_ids)
     console.print_header(
         f"Evaluation: {exp_cfg.get('name', 'unnamed')}",
         f"algorithm={algorithm}  trainable=({trainable_str})  fixed=({fixed_str})",
     )
+    evaluated = f"method={actor_identity['method']}" if baseline else f"checkpoint={checkpoint_path}"
     console.print_info(
-        f"checkpoint={checkpoint_path}  episodes={eval_episodes}  "
+        f"{evaluated}  episodes={eval_episodes}  "
         f"seed={base_seed}  device={device_str}  obs_dim={spec.observation_dims[focal_agent_id]}  "
         f"action_dim={action_dim}"
     )
@@ -198,6 +223,10 @@ def _run_evaluation(
     evaluation_provenance = build_run_provenance(scenario, scenario_path=args.scenario,
         run_id=run_id, algorithm=algorithm, trainable_agents=trainable_ids,
         observation_contracts=spec.observation_contracts)
+    if baseline:
+        evaluation_provenance.pop("training_total_steps", None)
+        for key in ("policy_likelihood", "policy_entropy"):
+            evaluation_provenance["behavior_contracts"].pop(key, None)
     all_agent_ids = list(getattr(env, "possible_agents", list(agent_configs)))
     opponent_ids = [aid for aid in all_agent_ids if aid not in trainable_set]
     target_id = str(focal_cfg.get("target_id", "") or "")
@@ -211,9 +240,9 @@ def _run_evaluation(
 
     mapping = RewardMapping(params.get("reward_mode", "individual"),
                             params.get("team_reward_reduction", "mean"))
-    with evaluation_mode(agent):
+    with evaluation_mode(agent) if agent is not None else preserve_random_state():
         for episode in range(eval_episodes):
-            result = run_evaluation_episode(task, agent.evaluation_actions,
+            result = run_evaluation_episode(task, actions_fn,
                 episode=episode, seed=base_seed + episode, reward_mapping=mapping, render=render)
             episode_facts = result.facts
             info_dict = result.snapshot.infos
@@ -310,17 +339,17 @@ def _run_evaluation(
     else:
         console.print_summary(summary, title="Evaluation Summary")
     report = {
-        "checkpoint": str(checkpoint_path.resolve()),
+        "checkpoint": str(checkpoint_path.resolve()) if checkpoint_path is not None else None,
         "checkpoint_sha256": checkpoint_hash,
         "checkpoint_provenance": stored_provenance,
-        "actor_identity": getattr(agent, "identity", None),
+        "actor_identity": actor_identity,
         "provenance_mismatches": mismatches,
         "evaluation_provenance": evaluation_provenance,
         "protocol": protocol_name or "custom",
         **({"episodes_per_map": protocol["episodes_per_map"]} if "episodes_per_map" in protocol else {}),
         **({"composition_inference": {key: scenario["hierarchical"]["composition"].get(key) for key in (
             "inference_strategy", "inference_samples", "inference_top_k", "inference_temperature")}}
-           if getattr(task, "hierarchical", False) and not getattr(task, "categorical", True) else {}),
+           if hierarchical and not task.categorical and not baseline else {}),
         "environment_steps": checkpoint_steps,
         "seeds": list(range(base_seed, base_seed + eval_episodes)),
         "max_steps": env.max_steps,

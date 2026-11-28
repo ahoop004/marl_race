@@ -48,6 +48,28 @@ scenario and its task overrides. Evaluation prefers `best.pt` and falls back
 to `final.pt` for completed runs without a selection checkpoint. The selection
 and final protocols use the scenario’s configured maps and seeds.
 
+### Matched hierarchical composition controls
+
+CL-B is the learned K5 categorical control. The matched K20 control is
+`scripts/sweeps/hierarchical_categorical_k20.yaml` and requests 38 CPUs and one GPU.
+
+For a nonlearned composition baseline, use the composition scenario and omit
+`--checkpoint`. The evaluator loads the pinned adapter bank.
+
+```bash
+python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
+  --eval --eval-protocol selection --output-dir outputs/composition_uniform_k20 \
+  --set composition_schedule=k20 --set hierarchical.selector.type=uniform_all
+```
+
+Use `uniform_specialists` for equal specialist weights with a zero base coefficient.
+Use `random_composition` with any H2 `composition_distribution` preset to sample
+from its initial distribution. For `fixed_composition`, name every skill with
+`--set '++hierarchical.selector.coefficients={base:1,straight:0,sweeper:0,hairpin:0,chicane:0,s_curve:0}'`.
+This example drives the base alone under the default Dirichlet preset. Independent
+positive and signed presets require a zero base slot. Select fixed weights using
+the selection protocol, then use the chosen weights for final evaluation.
+
 ## Circle PPO pretraining for 20,000 episodes on HPC
 
 `scenarios/ppo_circle_pretrain_20k.yaml` keeps the usual circle-track task,

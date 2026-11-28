@@ -31,7 +31,8 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     """
     if completion not in {"race", "policy"}:
         raise ValueError("Evaluation completion must be race or policy")
-    if getattr(task, 'hierarchical', False) and not getattr(task, 'categorical', True):
+    if (getattr(task, 'hierarchical', False) and not getattr(task, 'categorical', True)
+            and getattr(task, 'selector', None) is None):
         import torch
         torch.manual_seed(seed)
     snapshot = task.reset(seed=seed, options={"map_episode_index": episode,
@@ -101,6 +102,8 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             record['hierarchical'].update(distribution=task.distribution,
                 coefficient_constraint=task.action_contract.coefficient_constraint,
                 influence_every=task.influence_every)
+        if task.config.get('selector', {}).get('type') in ('random', 'random_composition'):
+            record['hierarchical']['selector_seed'] = task.selector_seed
         if task.config.get('record_trajectory', False):
             record['hierarchical']['trajectory'] = task.trace
             if not categorical:

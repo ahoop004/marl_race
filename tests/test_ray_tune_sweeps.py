@@ -692,6 +692,31 @@ def test_continual_preflight_freezes_configured_collectors(tmp_path, tune, name,
     assert (experiment["parallel_envs"], experiment["envs_per_worker"]) == layout
 
 
+def test_categorical_controls_match_all_composition_sweeps(tmp_path, tune):
+    from application.cli import apply_cli_overrides, parse_args
+    from core.scenario import load_and_expand_scenario
+    from test_ray_tune_trials import settings
+
+    def resolve(name):
+        spec = sweeps.read_spec(adapter.REPO / "scripts/sweeps" / f"{name}.yaml", adapter.REPO)
+        cfg = settings(tmp_path, "disabled")
+        cfg.update(sweep=spec, mode="ppo", total_steps=spec["total_steps"], overrides=spec["fixed_overrides"],
+                   scenarios={"ppo": spec["scenario"]}, evaluation=True, resources_per_trial=spec["resources_per_trial"])
+        entry, = sweeps.generate_plan(spec, tune)
+        identity = {"algorithm": "ppo", "trial_id": "matched", "run_id": "matched", "wandb_id": "matched"}
+        args = parse_args(adapter.trainer_command(sweeps.trial_settings(cfg, entry), identity, tmp_path)[2:])
+        config = apply_cli_overrides(load_and_expand_scenario(args.scenario, overrides=args.parameter_overrides), args)
+        del config["experiment"]["name"], config["network"]["actor"]["distribution"], config["hierarchical"]["composition"]
+        fields = ("experiment", "environment", "agents", "network", "hierarchical", "algorithm", "training_defaults",
+                  "execution", "continual", "maps", "evaluation", "adaptation", "checkpoint")
+        return spec["resources_per_trial"], {key: config[key] for key in fields}
+
+    k5 = resolve("hierarchical_continual_b")
+    k20 = resolve("hierarchical_categorical_k20")
+    for arm in "abcdefgh":
+        assert resolve(f"hierarchical_composition_{arm}") == (k5 if arm in "aceg" else k20)
+
+
 def test_default_scenario_adaptation_preserves_pretraining_seed_axis(tmp_path, tune):
     manifest, _ = make_sources(tmp_path, ["mlp_base"], seeds=(7, 8))
     cfg = architecture_settings(tmp_path, tune, algorithm="mappo", parameters={"network": choice(["mlp_base"])},

@@ -30,6 +30,9 @@ def run_training(scenario, args, console, scenario_dir, roles):
 
 
 def _run_training(scenario, args, console, scenario_dir, roles, resources, distributed=None):
+    hierarchy = scenario.get("hierarchical", {})
+    if hierarchy.get("enabled", False) and hierarchy.get("selector", {}).get("type", "learned") != "learned":
+        raise ValueError("Baseline hierarchical selectors are evaluation-only; train with hierarchical.selector.type=learned")
     initialization_started = time.perf_counter()
     primary = distributed is None or distributed.primary
     agent_configs = scenario["agents"]
@@ -109,8 +112,6 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     task = create_race_task(scenario, scenario_dir=scenario_dir, roles=roles,
                             render_mode="human" if render else None)
     resources.callback(task.close)
-    if getattr(task, "hierarchical", False) and task.selector is not None:
-        raise ValueError("Baseline hierarchical selectors are evaluation-only; train with hierarchical.selector.type=learned")
     spec = task.spec
     params = learner_params(scenario, spec, algorithm)
     if distributed:
