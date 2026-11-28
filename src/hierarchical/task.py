@@ -8,7 +8,7 @@ from env.spaces import SpaceSpec
 from tasks.contracts import TaskStep
 from hierarchical.selectors import SkillExecutor, CompositionExecutor, make_selector, geometry_annotation
 from hierarchical.composition import (CompositionExecution, coefficient_transform, composition_spec,
-                                      validate_execution_coefficients)
+                                      execution_coefficients, validate_execution_coefficients)
 
 
 class HierarchicalTask:
@@ -21,7 +21,10 @@ class HierarchicalTask:
         self.aid = task.possible_agents[0]
         self.composition = config.get('composition', {})
         self.distribution = self.composition.get('distribution', 'categorical')
-        self.action_contract = composition_spec(self.composition)
+        self.n_skills = len(bank.manifest)
+        layers = tuple(entry['layer'] for entry in getattr(bank, 'layer_contract', ()))
+        self.action_contract = composition_spec(self.composition, layers=layers, n_skills=self.n_skills)
+        self.composition_layout = self.action_contract.layout if self.action_contract.layerwise else None
         self.categorical = self.action_contract.categorical
         self.backend = self.action_contract.backend
         self.temperature = float(self.composition.get('temperature', 1.))
@@ -53,12 +56,12 @@ class HierarchicalTask:
                     raise ValueError(f'HL preview {key} must be finite and positive')
                 self.preview[key] = float(value)
             self.preview['samples'] = count
-        self.n_skills = len(bank.manifest)
         self.action_dim = self.action_contract.action_dim
         self.selector = self._make_selector()
         if not self.categorical and self.selector is not None and not evaluation:
             raise ValueError('Composition baselines are evaluation-only')
-        self.dim = bank.obs_dim + self.n_skills + 1 + bank.action_dim + (2 * self.preview['samples'] if self.preview.get('enabled', False) else 0)
+        history_dim = self.n_skills * (len(self.action_contract.layers) or 1)
+        self.dim = bank.obs_dim + history_dim + 1 + bank.action_dim + (2 * self.preview['samples'] if self.preview.get('enabled', False) else 0)
         self.selector_rng = np.random.default_rng(np.random.SeedSequence([int(task.env.seed), 0x48524c]))
         self.dwell_seconds = 0.
         self._snapshot = None
@@ -72,7 +75,8 @@ class HierarchicalTask:
 
     def _make_selector(self, seed=0):
         return make_selector(self.config.get('selector', {}), self.bank.manifest, seed,
-                             composition=None if self.categorical else self.composition)
+                             composition=None if self.categorical else self.composition,
+                             layers=self.action_contract.layers)
 
     def __getattr__(self, name):
         if name == 'task':
@@ -95,6 +99,9 @@ class HierarchicalTask:
             else:
                 contract['composition_backend'] = self.backend
             contract['reset'] = {'composition': 'all_zero', 'since_dominant_change': 0, 'previous_action': 0}
+            if self.composition_layout:
+                contract['extensions'][0] = 'previous_layerwise_composition_coefficients'
+                contract['composition_layout'] = self.composition_layout
         space = self.action_space(self.aid)
         return replace(original, observation_dims={self.aid: self.dim},
             observation_contracts={self.aid: contract},
@@ -113,7 +120,7 @@ class HierarchicalTask:
         state = self.executor.state
         one_hot = np.zeros(self.n_skills, dtype=np.float32)
         if not self.categorical:
-            one_hot = self.executor.coefficients
+            one_hot = self.executor.coefficients.reshape(-1)
         elif state.active >= 0:
             one_hot[state.active] = 1
         parts = [ll, one_hot, [np.tanh(self.dwell_seconds / self.dwell_scale)], self.executor.last_action]
@@ -138,13 +145,19 @@ class HierarchicalTask:
         if not self.categorical and self.config.get('record_trajectory', False):
             self.composition_trace = []
         self.composition_count = 0
-        self.composition_sum = np.zeros(self.n_skills)
-        self.composition_abs_sum = np.zeros(self.n_skills)
-        self.composition_outer = np.zeros((self.n_skills, self.n_skills))
-        self.composition_min = np.full(self.n_skills, np.inf)
-        self.composition_max = np.full(self.n_skills, -np.inf)
-        self.composition_entropy = self.residual_entropy = self.composition_change = 0.
-        self.composition_effective = self.negative_count = self.zero_residual = 0.
+        layer_shape = self.action_contract.layer_shape
+        shape = (*layer_shape, self.n_skills)
+        self.composition_sum = np.zeros(shape)
+        self.composition_abs_sum = np.zeros(shape)
+        self.composition_outer = np.zeros((*shape, self.n_skills))
+        self.composition_min = np.full(shape, np.inf)
+        self.composition_max = np.full(shape, -np.inf)
+        self.composition_entropy, self.residual_entropy, self.composition_change = (np.zeros(layer_shape) for _ in range(3))
+        self.composition_effective, self.negative_count, self.zero_residual = (np.zeros(layer_shape) for _ in range(3))
+        if self.composition_layout:
+            self.layer_selection_counts = np.zeros(shape, dtype=np.int64)
+            self.layer_transition_counts = np.zeros((*shape, self.n_skills), dtype=np.int64)
+            self.layer_disagreement = 0.
         self.influence_sums, self.influence_count = {}, 0
         self.previous_physical_action = None
         self.fallback_counts = {}
@@ -192,7 +205,7 @@ class HierarchicalTask:
                 validate_execution_coefficients(action, self.action_contract, self.n_skills)
                 coefficients = action.astype(np.float32, copy=True)
                 # The evaluation runner does not optimize this synthetic action.
-                action = coefficients if self.action_contract.simplex else coefficients[1:]
+                action = coefficients if self.action_contract.simplex else coefficients[..., 1:].reshape(-1)
             elif action.shape != (self.action_dim,) or not np.isfinite(action).all():
                 raise ValueError('Invalid composition action')
             elif self.action_contract.simplex:
@@ -202,9 +215,9 @@ class HierarchicalTask:
             else:
                 coefficients = coefficient_transform(
                     action, self.action_contract, self.temperature).astype(np.float32, copy=False)
-                if not self.action_contract.convex:
-                    coefficients = np.concatenate((np.zeros(1, dtype=np.float32), coefficients))
-            skill = int(np.argmax(np.abs(coefficients)))
+                coefficients = execution_coefficients(coefficients, self.action_contract)
+            magnitude = np.abs(coefficients)
+            skill = int(np.argmax(magnitude.mean(axis=0) if self.composition_layout else magnitude))
             self._record_composition(coefficients, skill, record_trajectory)
         if self.categorical and self.selector is not None:
             skill = self.selector.select(metadata=self.annotations,
@@ -314,39 +327,53 @@ class HierarchicalTask:
         c = np.asarray(coefficients, dtype=np.float64)
         change = None
         if self.composition_count:
-            change = float(np.abs(c - self.executor.coefficients).sum())
+            change = np.abs(c - self.executor.coefficients).sum(axis=-1)
             self.composition_change += change
         self.composition_count += 1
         self.composition_sum += c
-        self.composition_abs_sum += np.abs(c)
-        self.composition_outer += np.outer(c, c)
+        magnitude = np.abs(c)
+        self.composition_abs_sum += magnitude
+        self.composition_outer += c[..., :, None] * c[..., None, :]
         self.composition_min = np.minimum(self.composition_min, c)
         self.composition_max = np.maximum(self.composition_max, c)
-        self.negative_count += float((c[1:] < 0).sum())
+        self.negative_count += (c[..., 1:] < 0).sum(axis=-1)
+
         def entropy(values):
-            values = np.abs(values)
-            if not values.sum():
-                return 0.
-            p = values[values > 0] / values.sum()
-            return float(-np.sum(p * np.log(p)))
-        residual = entropy(c[1:])
+            total = values.sum(axis=-1, keepdims=True)
+            p = values / np.where(total > 0, total, 1.)
+            return -(p * np.log(np.where(p > 0, p, 1.))).sum(axis=-1)
+
+        residual_weights = magnitude[..., 1:]
+        residual = entropy(residual_weights)
         self.residual_entropy += residual
-        self.composition_entropy += entropy(c)
-        effective = 0.
-        if np.abs(c[1:]).sum() == 0:
-            self.zero_residual += 1
-        else:
-            effective = np.exp(residual)
-            self.composition_effective += effective
+        self.composition_entropy += entropy(magnitude)
+        zero = ~residual_weights.any(axis=-1)
+        self.zero_residual += zero
+        effective = np.where(zero, 0., np.exp(residual))
+        self.composition_effective += effective
+        if self.composition_layout:
+            n_layers = len(c)
+            layers = np.arange(n_layers)
+            dominant = magnitude.argmax(axis=-1)
+            self.layer_selection_counts[layers, dominant] += 1
+            if change is not None:
+                previous_dominant = np.abs(self.executor.coefficients).argmax(axis=-1)
+                self.layer_transition_counts[layers, previous_dominant, dominant] += 1
+            disagreement = float(np.abs(c[:, None] - c[None]).sum() / max(n_layers * (n_layers - 1), 1))
+            self.layer_disagreement += disagreement
         if record_trajectory:
             previous = self.executor.state.active
             self.composition_trace.append({
                 'hl_decision_index': self.episode_hl, 'coefficients': coefficients.tolist(),
                 'start_forward_centerline_progress_m': self.distance, 'timestamp': self.elapsed,
-                'coefficient_l1_change': change, 'effective_residual_adapters': float(effective),
+                'coefficient_l1_change': change.tolist() if change is not None else None,
+                'effective_residual_adapters': effective.tolist(),
                 'dominant_option': skill, 'previous_dominant_option': previous if previous >= 0 else None,
                 'dominant_changed': previous >= 0 and previous != skill,
             })
+            if self.composition_layout:
+                self.composition_trace[-1].update(layer_dominant_options=dominant.tolist(),
+                    cross_layer_mean_pairwise_l1=disagreement)
 
     def metrics(self):
         state = self.executor.state
@@ -399,26 +426,39 @@ class HierarchicalTask:
                     metrics[f'composition/dominant_{key}/{name}'] = metrics.pop(f'hierarchical/{key}/{name}')
             n = self.composition_count
             mean = self.composition_sum / n
-            covariance = self.composition_outer / n - np.outer(mean, mean)
-            metrics.update({'composition/residual_entropy': self.residual_entropy / n,
-                'composition/routing_entropy': self.composition_entropy / n,
-                'composition/effective_residual_adapters': self.composition_effective / max(n - self.zero_residual, 1),
-                'composition/zero_residual_fraction': self.zero_residual / n,
-                'composition/negative_fraction': self.negative_count / (n * (self.n_skills - 1)),
-                'composition/total_absolute_residual_weight': float(self.composition_abs_sum[1:].sum() / n),
-                'composition/mean_l1_change': self.composition_change / max(n - 1, 1),
-                'composition/dominant_transitions': state.switches})
+            covariance = self.composition_outer / n - mean[..., :, None] * mean[..., None, :]
+            stats = {'residual_entropy': self.residual_entropy / n, 'routing_entropy': self.composition_entropy / n,
+                'effective_residual_adapters': self.composition_effective / np.maximum(n - self.zero_residual, 1),
+                'zero_residual_fraction': self.zero_residual / n,
+                'negative_fraction': self.negative_count / (n * (self.n_skills - 1)),
+                'total_absolute_residual_weight': self.composition_abs_sum[..., 1:].sum(axis=-1) / n,
+                'mean_l1_change': self.composition_change / max(n - 1, 1)}
+            metrics['composition/dominant_transitions'] = state.switches
+            if self.composition_layout:
+                metrics['composition/cross_layer_mean_pairwise_l1'] = self.layer_disagreement / n
             if self.backend == 'shared_residual':
                 metrics['composition/influence_samples'] = self.influence_count
                 for name, value in self.influence_sums.items():
                     metrics[f'composition/influence/{name}'] = value / self.influence_count
-            for i, entry in enumerate(self.bank.manifest):
-                name = entry['name']
-                metrics.update({f'composition/mean/{name}': float(mean[i]),
-                    f'composition/std/{name}': float(np.sqrt(max(covariance[i, i], 0.))),
-                    f'composition/min/{name}': float(self.composition_min[i]),
-                    f'composition/max/{name}': float(self.composition_max[i]),
-                    f'composition/mean_absolute/{name}': float(self.composition_abs_sum[i] / n)})
-                for j, other in enumerate(self.bank.manifest):
-                    metrics[f'composition/covariance/{name}/{other["name"]}'] = float(covariance[i, j])
+            for idx, layer in enumerate(self.action_contract.layers or (None,)):
+                index = idx if layer is not None else Ellipsis
+                prefix = f'composition/layer/{layer}/' if layer is not None else 'composition/'
+                metrics.update({f'{prefix}{key}': float(value[index]) for key, value in stats.items()})
+                layer_cov = covariance[index]
+                if layer is not None:
+                    transitions = self.layer_transition_counts[idx]
+                    metrics[f'{prefix}dominant_transitions'] = int(transitions.sum() - transitions.trace())
+                for i, entry in enumerate(self.bank.manifest):
+                    name = entry['name']
+                    metrics.update({f'{prefix}mean/{name}': float(mean[index][i]),
+                        f'{prefix}std/{name}': float(np.sqrt(max(layer_cov[i, i], 0.))),
+                        f'{prefix}min/{name}': float(self.composition_min[index][i]),
+                        f'{prefix}max/{name}': float(self.composition_max[index][i]),
+                        f'{prefix}mean_absolute/{name}': float(self.composition_abs_sum[index][i] / n)})
+                    if layer is not None:
+                        count = int(self.layer_selection_counts[idx, i])
+                        metrics[f'{prefix}dominant_selection_count/{name}'] = count
+                        metrics[f'{prefix}dominant_selection_fraction/{name}'] = count / n
+                    for j, other in enumerate(self.bank.manifest):
+                        metrics[f'{prefix}covariance/{name}/{other["name"]}'] = float(layer_cov[i, j])
         return metrics

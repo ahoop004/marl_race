@@ -710,8 +710,11 @@ def arguments():
     parser.add_argument("--slurm-environment", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--experiment-id", default=os.getenv("EXPERIMENT_ID"))
     parser.add_argument("--sweep-spec", default=os.getenv("SWEEP_SPEC"), help="YAML sweep specification; paths relative to the repository")
-    parser.add_argument("--action-mixture", action="store_true",
-                        help="Run the matched H3 action-space version of an H2 composition sweep")
+    composition = parser.add_mutually_exclusive_group()
+    composition.add_argument("--action-mixture", action="store_true",
+                             help="Run the matched H3 action-space version of an H2 composition sweep")
+    composition.add_argument("--layerwise", action="store_true",
+                             help="Run the matched H4 layer-wise version of a Gaussian H2 composition sweep")
     parser.add_argument("--preflight-only", action="store_true", help="Validate a sweep in temporary storage without Ray cluster startup or training")
     parser.add_argument("--cluster-nodes", type=int, help="Allocation nodes for preflight resource checks")
     parser.add_argument("--cpus-per-node", type=int, help="Allocation CPUs per node for preflight resource checks")
@@ -794,19 +797,24 @@ def prepare_settings(args, spec, root, tune, git_sha):
 def main():
     args = arguments()
     spec = read_spec(args.sweep_spec, REPO) if args.sweep_spec else None
-    if args.action_mixture:
+    if args.action_mixture or args.layerwise:
         prefix = "hierarchical-composition-"
         h2_id = spec["experiment_id"] if spec else ""
         arm = h2_id.removeprefix(prefix) if h2_id.startswith(prefix) else None
         if arm not in tuple("abcdefgh"):
             raise ValueError("--action-mixture requires an H2 composition sweep (A–H)")
-        spec["experiment_id"] = f"hierarchical-action-mixture-{arm}"
-        h3_tag = f"H3-{arm.upper()}"
-        spec["name"] = f"Hierarchical composition {h3_tag}"
-        spec["fixed_overrides"].append("hierarchical.composition.backend=action_mixture")
+        if args.layerwise and arm in ("a", "b"):
+            raise ValueError("--layerwise requires a Gaussian H2 composition sweep (C–H)")
+        family, group, override = (
+            ("H4", "hierarchical-layerwise", "++hierarchical.composition.granularity=layerwise") if args.layerwise else
+            ("H3", "hierarchical-action-mixture", "hierarchical.composition.backend=action_mixture"))
+        spec["experiment_id"] = f"{group}-{arm}"
+        tag = f"{family}-{arm.upper()}"
+        spec["name"] = f"Hierarchical composition {tag}"
+        spec["fixed_overrides"].append(override)
         validate_override_conflicts(spec)
         tags = [tag for tag in spec["wandb"].get("tags", []) if tag != f"H2-{arm.upper()}"]
-        spec["wandb"].update(group="hierarchical-action-mixture", tags=[*tags, h3_tag])
+        spec["wandb"].update(group=group, tags=[*tags, tag])
     default_id = spec["experiment_id"] if spec else f"slurm_{os.getenv('SLURM_JOB_ID', 'local')}"
     if getattr(args, "training_seeds", None) is not None:
         if spec is None:

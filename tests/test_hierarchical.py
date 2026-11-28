@@ -60,6 +60,214 @@ def test_residual_bank_materializes_only_base_and_preserves_one_hot_actions(bank
     assert residual.accounting()['tensor_bytes'] < bank.accounting()['tensor_bytes']
 
 
+def test_layerwise_residual_bank_matches_individual_layers(bank):
+    from torch.nn import functional as F
+    from hierarchical.bank import ResidualBank
+
+    residual = ResidualBank({'skills': bank.manifest})
+    names = [entry['layer'] for entry in residual.layer_contract]
+    assert names == list(bank.actors[1]._adapter_keys)
+    generator = torch.Generator().manual_seed(23)
+    obs = torch.randn(len(bank.manifest), bank.obs_dim, generator=generator)
+    one_hot = torch.eye(len(obs))[:, 1:]
+    broadcast = one_hot[:, None].expand(-1, len(names), -1)
+    torch.testing.assert_close(residual(obs, broadcast), bank(obs, torch.arange(len(obs))), atol=1e-6, rtol=1e-6)
+    shared = torch.rand(one_hot.shape, generator=generator) * 2 - 1
+    torch.testing.assert_close(residual(obs, shared[:, None].expand_as(broadcast)), residual(obs, shared))
+
+    weights = torch.rand(broadcast.shape, generator=generator) * 2 - 1
+    references = []
+    for observation, coefficients in zip(obs, weights):
+        value = residual.base.encoder(observation[None])
+        for name, layer in residual.base.net.named_children():
+            if name in names:
+                updates = [actor.adapters[0][actor._adapter_keys[name]] for actor in bank.actors[1:]]
+                delta = sum(weight * update.scale * (update.B @ update.A)
+                            for weight, update in zip(coefficients[names.index(name)], updates))
+                value = F.linear(value, layer.weight + delta, layer.bias)
+            else:
+                value = layer(value)
+        references.append(torch.tanh(value))
+    action, influence = residual(obs, weights, collect_influence=True)
+    torch.testing.assert_close(action, torch.cat(references), atol=2e-6, rtol=2e-6)
+    assert set(name.split('/')[0] for name in influence) == set(names)
+    assert not any(parameter.requires_grad for parameter in residual.parameters())
+    with pytest.raises(ValueError, match='per adapted layer'):
+        residual(obs, torch.zeros(len(obs), len(names) + 1, len(bank.manifest) - 1))
+
+
+@pytest.mark.parametrize('kind', ['logistic_normal', 'positive_gaussian', 'signed_gaussian'])
+def test_layerwise_gaussian_transforms_and_joint_inference(kind, monkeypatch):
+    from torch.distributions import Normal
+    from agents.common.networks import resolve_network_config
+    from hierarchical.composition import CompositionActor
+
+    network = resolve_network_config({'network': {'actor_hidden_dims': [4]}}, default_hidden_dims=[4])
+    actor = CompositionActor(2, 4, network, {'distribution': kind, 'granularity': 'layerwise'},
+                             layers=('first', 'second', 'third'))
+    assert actor.action_dim == 9
+    obs = torch.zeros(2, 2)
+    latent = torch.linspace(-2., 2., 18).reshape(2, 9)
+    loc, scale = actor(obs)
+    joint, elements = actor.distribution(loc, scale), Normal(loc, scale)
+    assert joint.event_shape == (9,)
+    torch.testing.assert_close(joint.log_prob(latent), elements.log_prob(latent).sum(dim=-1))
+    torch.testing.assert_close(actor.entropy_from_parameters(loc, scale), elements.entropy().sum(dim=-1))
+
+    shaped = latent.reshape(2, 3, 3)
+    options = {}
+    if kind == 'logistic_normal':
+        options['temperature'] = .5
+        expected = (torch.cat((shaped, torch.zeros_like(shaped[..., :1])), dim=-1) / .5).softmax(dim=-1)
+    elif kind == 'positive_gaussian':
+        expected = (shaped.tanh() + 1) / 2
+    else:
+        expected = shaped.tanh()
+    monkeypatch.setattr(actor, 'forward', lambda _: (latent, scale))
+    torch.testing.assert_close(actor.inference_coefficients(obs, **options), expected)
+    for top_k in (1, 2):
+        indices = expected.abs().topk(top_k, dim=-1).indices
+        sparse = torch.zeros_like(expected).scatter(-1, indices, expected.gather(-1, indices))
+        if actor.spec.convex:
+            sparse = sparse / sparse.sum(dim=-1, keepdim=True)
+        torch.testing.assert_close(actor.inference_coefficients(obs, top_k=top_k, **options), sparse)
+    with torch.random.fork_rng(devices=[]):
+        for strategy, shape in (('stochastic', ()), ('monte_carlo', (4,))):
+            torch.manual_seed(7)
+            expected = actor.coefficients(actor.distribution(latent, scale).sample(shape), **options)
+            if shape:
+                expected = expected.mean(dim=0)
+            torch.manual_seed(7)
+            torch.testing.assert_close(actor.inference_coefficients(obs, strategy=strategy, samples=4, **options), expected)
+
+
+def test_layerwise_baselines_and_configuration(bank):
+    import numpy as np
+    from hierarchical.composition import composition_spec
+    from hierarchical.selectors import make_selector
+
+    layers = ('0', '2')
+    config = {'distribution': 'logistic_normal', 'granularity': 'layerwise'}
+    for distribution, backend in (('categorical', 'categorical_bank'), ('dirichlet', 'shared_residual'),
+                                  ('signed_gaussian', 'action_mixture')):
+        with pytest.raises(ValueError, match='Gaussian distribution and shared_residual'):
+            composition_spec({'distribution': distribution, 'backend': backend, 'granularity': 'layerwise'})
+    for selector in ('uniform_all', 'uniform_specialists'):
+        fixed = make_selector({'type': selector}, bank.manifest, composition=config, layers=layers).select().coefficients
+        np.testing.assert_array_equal(fixed[0], fixed[1])
+        np.testing.assert_allclose(fixed.sum(axis=1), 1.)
+
+    base = {entry['name']: int(entry['id'] == 0) for entry in bank.manifest}
+    straight = {entry['name']: int(entry['id'] == 1) for entry in bank.manifest}
+    for coefficients, dominant in ((base, [0, 0]), ({2: straight, 0: base}, [0, 1])):
+        fixed = make_selector({'type': 'fixed_composition', 'coefficients': coefficients},
+                              bank.manifest, composition=config, layers=layers).select().coefficients
+        np.testing.assert_array_equal(fixed.argmax(axis=-1), dominant)
+    def draw():
+        return make_selector({'type': 'random_composition'}, bank.manifest, seed=42,
+                             composition=config, layers=layers).select().coefficients
+    random = draw()
+    np.testing.assert_array_equal(random, draw())
+    assert not np.array_equal(random[0], random[1])
+
+
+def test_layerwise_cpu_ppo_checkpoint_and_trajectory(tmp_path):
+    from copy import deepcopy
+    import json
+    import numpy as np
+    from adapters.native_torchrl import NativeRaceTorchRLEnv
+    from core.scenario import load_and_expand_scenario
+    from core.task_builder import create_race_task
+    from hierarchical.composition import CompositionExecution
+    from hierarchical.reporting import write_reports
+    from training.algorithms import create_learner, learner_params
+    from training.evaluation import run_evaluation_episode
+
+    torch.set_num_threads(1)
+    source = 'scenarios/ppo_hierarchical_composition.yaml'
+    overrides = ['composition_distribution=logistic_normal']
+    global_config = load_and_expand_scenario(source, overrides=overrides)
+    config = load_and_expand_scenario(source, overrides=[*overrides, '++hierarchical.composition.granularity=layerwise'])
+    config['environment']['max_steps'] = config['evaluation']['max_steps'] = 8
+    config['hierarchical']['record_trajectory'] = True
+    config['hierarchical']['composition']['influence_every'] = 1
+
+    task = create_race_task(config)
+    control = create_race_task(global_config)
+    env = NativeRaceTorchRLEnv(task)
+    try:
+        assert task.bank is control.bank
+        spec = task.spec
+        layout = spec.observation_contracts[task.aid]['composition_layout']
+        assert layout['adapted_layers'] == [layer['layer'] for layer in task.bank.layer_contract] == ['0', '2']
+        assert layout['latent_shape'] == [2, 5] and layout['execution_shape'] == [2, 6]
+        assert (control.dim, control.action_dim) == (207, 5) and (task.dim, task.action_dim) == (213, 10)
+        params = {**learner_params(config, spec, 'ppo'), 'device': 'cpu', 'n_epochs': 1,
+                  'batch_size': 4, 'n_steps': 4, 'frames_per_batch': 4}
+        agent = create_learner('ppo', spec, params)
+        with torch.no_grad():
+            rollout = env.rollout(4, agent.collection_policy, break_when_any_done=False)
+            assert rollout['raw_action'].shape == (4, 10)
+            assert rollout['raw_log_prob'].shape == (4,)
+            loc, scale = agent.actor(rollout['agents', 'observation'].squeeze(-2))
+            torch.testing.assert_close(rollout['raw_log_prob'], agent.actor.distribution(loc, scale).log_prob(rollout['raw_action']))
+        metrics = agent.update(rollout)
+        assert all(np.isfinite(value) for value in metrics.values())
+        assert 'train/composition/layer/0/mean/straight' in metrics
+        assert all(parameter.grad is None for parameter in task.bank.parameters())
+
+        destination = tmp_path / 'layerwise.pt'
+        agent.save_checkpoint(destination)
+        checkpoint = read_checkpoint(destination)
+        assert checkpoint['metadata']['structure']['hierarchy']['composition_layout'] == layout
+        assert checkpoint['metadata']['contracts']['actions']['contract']['composition_layout'] == layout
+        policy = create_learner('ppo', spec, params, training=False)
+        policy.load_for_evaluation(checkpoint)
+        mismatched = deepcopy(checkpoint)
+        mismatched['metadata']['structure']['hierarchy']['composition_layout']['adapted_layers'].reverse()
+        with pytest.raises(ValueError, match='composition_layout'):
+            policy.load_for_evaluation(mismatched)
+        global_policy = create_learner('ppo', control.spec,
+            {**learner_params(global_config, control.spec, 'ppo'), 'device': 'cpu'}, training=False)
+        global_path = tmp_path / 'global.pt'
+        global_policy.save_checkpoint(global_path)
+        with pytest.raises(ValueError, match='Incompatible checkpoint field structure.hierarchy'):
+            global_policy.load_for_evaluation(checkpoint)
+        with pytest.raises(ValueError, match='Incompatible checkpoint field structure.hierarchy'):
+            policy.load_for_evaluation(global_path)
+
+        execution = np.eye(6, dtype=np.float32)[[[1, 2], [0, 2]]]
+        actions = iter(execution)
+        observations = []
+
+        def next_action(ids, obs):
+            observations.append(obs[task.aid][task.bank.obs_dim:task.bank.obs_dim + 12].copy())
+            return {task.aid: CompositionExecution(next(actions))}
+
+        episode = run_evaluation_episode(task, next_action, episode=0, seed=42).record
+        np.testing.assert_array_equal(observations, [np.zeros(12), execution[0].ravel()])
+        report = episode['hierarchical']
+        assert report['composition_layout'] == layout
+        macros = report['composition_trajectory']
+        assert [row['duration_ll_decisions'] for row in macros] == [5, 3]
+        assert macros[0]['layer_dominant_options'] == [1, 2]
+        assert macros[1]['coefficient_l1_change'] == [2., 0.]
+        assert report['metrics']['composition/cross_layer_mean_pairwise_l1'] == 2.
+        assert report['metrics']['composition/influence_samples'] == 2
+        path = tmp_path / 'evaluation_report.json'
+        path.write_text(json.dumps({'episode_results': [episode]}))
+        output = tmp_path / 'reports'
+        tables = write_reports([path], output)
+        rows = {(row['layer'], row['adapter']): row['mean'] for row in tables['composition_coefficients']
+                if row['scope'] == 'method'}
+        assert rows['0', 'straight'] == .5 and rows['2', 'sweeper'] == 1.
+        assert tables['evaluation_comparison'][0]['granularity'] == 'layerwise'
+        assert len(list(output.glob('composition_progress_*.svg'))) == 2
+    finally:
+        env.close()
+        control.close()
+
+
 @pytest.mark.parametrize('constraint', ['convex', 'independent_positive', 'signed'])
 def test_action_mixture_matches_individual_policies(bank, monkeypatch, constraint):
     obs = torch.randn(8, bank.obs_dim, generator=torch.Generator().manual_seed(42))
@@ -450,6 +658,8 @@ def test_inference_comparison_separates_checkpoint_seed_interval_and_strategy(tm
                     {'race_record': {**race, 'seed': 20043}, 'mean_valid_lap_time_s': 12., 'valid_laps': 3}])
     updates = ({}, {'training_seed': 43}, {'checkpoint_sha256': 'checkpoint-b'},
                {'actor_identity': {**base['actor_identity'], 'backend': 'action_mixture'}},
+               {'actor_identity': {**base['actor_identity'], 'composition_layout': {
+                   'granularity': 'layerwise', 'adapted_layers': ['0', '2']}}},
                {'actor_identity': {**base['actor_identity'], 'interval': 20}},
                {'composition_inference': {'inference_strategy': 'monte_carlo', 'inference_samples': 8}},
                {'protocol': 'selection'})
@@ -461,6 +671,7 @@ def test_inference_comparison_separates_checkpoint_seed_interval_and_strategy(tm
     comparison = [row for row in summarize(paths)['evaluation_comparison'] if row['map'] is None]
     assert len(comparison) == len(updates)
     assert {row['backend'] for row in comparison} == {'shared_residual', 'action_mixture'}
+    assert sum(row.get('granularity') == 'layerwise' for row in comparison) == 1
     assert all(row['episodes'] == 2 and row['hl_inference_seconds_per_decision'] == .025 for row in comparison)
     assert all(row['mean_valid_lap_time_s'] == 11.5 for row in comparison)
 
@@ -516,10 +727,19 @@ def test_multi_seed_reports_exclude_unsuccessful_trials(tmp_path):
     (h3_folder / 'config_snapshot.json').write_text(json.dumps({'config': h3_config}))
     h3_run = h3_folder / h2_run.name
     h3_run.write_text(json.dumps({**json.loads(h2_run.read_text()), 'hierarchical_backend': 'action_mixture'}))
-    combined = write_multi_seed_reports([manifest, h3_run], tmp_path / 'aggregate')
-    means = {row['backend']: row['mean'] for row in combined['multi_seed_summary']
+    h4_folder = tmp_path / 'h4'
+    h4_folder.mkdir()
+    h4_config = json.loads(h2_run.with_name('config_snapshot.json').read_text())['config']
+    h4_config['hierarchical']['composition'].update(distribution='logistic_normal', granularity='layerwise')
+    (h4_folder / 'config_snapshot.json').write_text(json.dumps({'config': h4_config}))
+    h4_run = h4_folder / h2_run.name
+    h4_run.write_text(json.dumps({**json.loads(h2_run.read_text()), 'hierarchical_backend': 'shared_residual',
+                                  'composition_layout': {'granularity': 'layerwise', 'adapted_layers': ['0', '2']}}))
+    combined = write_multi_seed_reports([manifest, h3_run, h4_run], tmp_path / 'aggregate')
+    means = {(row['backend'], row['granularity']): row['mean'] for row in combined['multi_seed_summary']
              if row['metric'] == 'final/clean_completion_rate'}
-    assert means == pytest.approx({'shared_residual': .4, 'action_mixture': .2})
+    assert means == pytest.approx({('shared_residual', 'global'): .4, ('action_mixture', 'global'): .2,
+                                   ('shared_residual', 'layerwise'): .2})
 
 
 def test_composition_baseline_coefficients_and_private_rng():

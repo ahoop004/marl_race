@@ -214,7 +214,7 @@ class ResidualBank(_FrozenBank):
                 torch.tensor(ranks, device=self.device)))
             offsets = list(accumulate(ranks, initial=0))
             self._factor_slices[name] = [slice(start, end) for start, end in zip(offsets, offsets[1:])]
-            self._factor_names[name] = (a_name, b_name, index_name)
+            self._factor_names[name] = (index, a_name, b_name, index_name)
             self.layer_contract.append({'layer': name, 'ranks': ranks,
                                         'alphas': [scale * rank for scale, rank in zip(scales, ranks)],
                                         'scales': scales})
@@ -224,7 +224,10 @@ class ResidualBank(_FrozenBank):
     def _layer(self, name, layer, inputs, weights, diagnostics=None):
         output = layer(inputs)
         if name in self._factor_names:
-            a, b, owners = (getattr(self, key) for key in self._factor_names[name])
+            index, *names = self._factor_names[name]
+            a, b, owners = (getattr(self, key) for key in names)
+            if weights.ndim == 3:
+                weights = weights[:, index]
             low_rank = F.linear(inputs, a) * weights.index_select(-1, owners)
             residual = F.linear(low_rank, b)
             if diagnostics is not None:
@@ -247,8 +250,10 @@ class ResidualBank(_FrozenBank):
     def forward(self, observations, coefficients, *, collect_influence=False):
         obs = torch.as_tensor(observations, dtype=torch.float32, device=self.device)
         weights = torch.as_tensor(coefficients, dtype=torch.float32, device=self.device)
-        if obs.ndim != 2 or obs.shape[1] != self.obs_dim or weights.shape != (len(obs), len(self.manifest) - 1):
-            raise ValueError('Expected LL observations and one coefficient per specialist and batch row')
+        n_specialists = len(self.manifest) - 1
+        if obs.ndim != 2 or obs.shape[1] != self.obs_dim or weights.shape not in (
+                (len(obs), n_specialists), (len(obs), len(self.layer_contract), n_specialists)):
+            raise ValueError('Expected LL observations and specialist coefficients per batch row, optionally per adapted layer')
         if not torch.isfinite(weights).all() or torch.any(weights.abs() > 1):
             raise ValueError('Residual coefficients must be finite and within [-1, 1]')
         x = self.base.encoder(obs)
@@ -268,7 +273,7 @@ class ResidualBank(_FrozenBank):
 
     def accounting(self):
         base = sum(p.numel() for p in self.base.parameters())
-        residual = sum(getattr(self, key).numel() for names in self._factor_names.values() for key in names[:2])
+        residual = sum(getattr(self, key).numel() for names in self._factor_names.values() for key in names[1:3])
         return dict(parameters=base + residual, frozen_base=base, frozen_residual=residual, trainable=0,
                     tensor_bytes=sum(t.numel() * t.element_size() for t in (*self.parameters(), *self.buffers())),
                     initialization_seconds=self.initialization_seconds)

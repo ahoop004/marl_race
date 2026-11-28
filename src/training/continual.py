@@ -434,6 +434,8 @@ class ContinualHook(TrainingHook):
                 transitions=transitions, skill_order=names,
                 mean_dwell_ll_decisions=sum(row["metrics"][f"{prefix}mean_dwell_ll_decisions"]
                                             for row in hierarchy) / len(hierarchy))
+            if layout := hierarchy[0].get("composition_layout"):
+                summary["hierarchical_diagnostics"]["composition_layout"] = layout
             if composition:
                 summary['hierarchical_diagnostics']['mean_dominant_transitions'] = sum(
                     row['metrics']['composition/dominant_transitions'] for row in hierarchy) / len(hierarchy)
@@ -443,19 +445,21 @@ class ContinualHook(TrainingHook):
                 summary['hierarchical_diagnostics']['dominant_option_counts'] = summary['hierarchical_diagnostics'].pop('selection_counts')
                 summary['hierarchical_diagnostics']['dominant_option_proportions'] = summary['hierarchical_diagnostics'].pop('selection_proportions')
                 summary['hierarchical_diagnostics']['dominant_option_entropy'] = summary['hierarchical_diagnostics'].pop('selection_entropy')
-                if hierarchy[0]["backend"] == "action_mixture":
+                action_mixture = hierarchy[0]["backend"] == "action_mixture"
+                if action_mixture or layout:
                     rows = [row["metrics"] for row in hierarchy]
                     ll = sum(row["hierarchical/ll_decisions"] for row in rows)
                     diagnostics = summary["hierarchical_diagnostics"]
                     diagnostics["ll_inference_seconds_per_decision"] = sum(
                         row["hierarchical/ll_inference_seconds_episode"] for row in rows) / max(ll, 1)
                     diagnostics["bank_tensor_storage_bytes"] = rows[0]["hierarchical/bank_tensor_storage_bytes"]
-                    for key in ("hierarchical/ll_policy_forward_passes_per_decision",
-                                "composition/action_clipping_fraction", "composition/mean_pre_clipping_action_excess"):
-                        if key in rows[0]:
-                            _, name_key = key.split("/", 1)
-                            target = diagnostics if key.startswith("hierarchical/") else summary["composition_diagnostics"]
-                            target[name_key] = sum(row[key] * row["hierarchical/ll_decisions"] for row in rows) / max(ll, 1)
+                    if action_mixture:
+                        for key in ("hierarchical/ll_policy_forward_passes_per_decision",
+                                    "composition/action_clipping_fraction", "composition/mean_pre_clipping_action_excess"):
+                            if key in rows[0]:
+                                _, name_key = key.split("/", 1)
+                                target = diagnostics if key.startswith("hierarchical/") else summary["composition_diagnostics"]
+                                target[name_key] = sum(row[key] * row["hierarchical/ll_decisions"] for row in rows) / max(ll, 1)
             else:
                 summary['hierarchical_diagnostics']['mean_switches'] = sum(
                     row['metrics']['hierarchical/switches'] for row in hierarchy) / len(hierarchy)
@@ -539,6 +543,8 @@ class ContinualHook(TrainingHook):
                 recovery="partial episodes discarded; per-family map/spawn/friction schedules restart at seed"))
         if self.backend:
             results["hierarchical_backend"] = self.backend
+            if layout := self.spec.observation_contracts[self.spec.agent_ids[0]].get("composition_layout"):
+                results["composition_layout"] = layout
         if self.explicit_tasks:
             domains = sorted({task["domain"] for task in self.tasks})
             results["domain_transitions"] = [dict(after_task=i, source=self.tasks[i - 1]["domain"],

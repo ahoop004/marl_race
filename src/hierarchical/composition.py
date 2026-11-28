@@ -1,8 +1,8 @@
 """Action distributions and coefficient transforms for hierarchical composition.
 
 Gaussian PPO actions are latent vectors and use joint latent Normal likelihoods
-and entropy. The logistic-normal reference logit is the last skill, so its five
-learned logits correspond to skills 0 through 4 in manifest order.
+and entropy. Logistic-normal uses the last skill as the reference logit
+within each coefficient vector.
 """
 import math
 from dataclasses import dataclass, replace
@@ -30,6 +30,8 @@ class CompositionSpec:
     entropy: str
     initial: float = 0.
     std: float | None = None
+    granularity: str = 'global'
+    layers: tuple[str, ...] = ()
 
     @property
     def contract(self):
@@ -48,6 +50,26 @@ class CompositionSpec:
     def convex(self):
         return self.coefficient_constraint == 'convex'
 
+    @property
+    def layerwise(self):
+        return self.granularity == 'layerwise'
+
+    @property
+    def layer_shape(self):
+        return (len(self.layers),) if self.layerwise else ()
+
+    @property
+    def layout(self):
+        if not self.layers:
+            raise ValueError('Layer-wise composition requires the frozen bank layer mapping')
+        n_layers = len(self.layers)
+        width = self.action_dim // n_layers
+        return {'granularity': self.granularity, 'adapted_layers': list(self.layers),
+                'latent_shape': [n_layers, width], 'execution_shape': [n_layers, width + 1],
+                'order': 'layer_then_manifest',
+                'observation_history': 'flattened_execution_coefficients',
+                'dominant_routing': 'argmax_mean_absolute_coefficient_across_layers'}
+
 
 def _gaussian(constraint, mean, std):
     return CompositionSpec(5, 'gaussian_latent', constraint, 'shared_residual', 'latent_gaussian',
@@ -65,7 +87,7 @@ _DISTRIBUTIONS = {
 }
 
 
-def composition_spec(config):
+def composition_spec(config, *, layers=(), n_skills=None):
     kind = config.get('distribution', 'categorical')
     if not isinstance(kind, str) or kind not in _DISTRIBUTIONS:
         raise ValueError(f'Unknown hierarchical action distribution: {kind!r}')
@@ -76,6 +98,18 @@ def composition_spec(config):
             raise ValueError('Layer influence sampling requires the shared_residual backend')
     if any(config.get(key) not in (None, value) for key, value in spec.contract.items()):
         raise ValueError('Composition distribution, action, constraint, entropy and backend contract disagree')
+    granularity = config.get('granularity', 'global')
+    if granularity == 'layerwise':
+        if spec.backend != 'shared_residual' or spec.sampled_action != 'gaussian_latent':
+            raise ValueError('Layer-wise composition requires a Gaussian distribution and shared_residual')
+        layers = tuple(layers)
+        if layers and (n_skills is None or n_skills < 2):
+            raise ValueError('Layer-wise composition requires a base and at least one specialist')
+        # Configuration validation can select the mode before the task opens the bank.
+        action_dim = len(layers) * (n_skills - 1) if layers else 0
+        return replace(spec, action_dim=action_dim, granularity=granularity, layers=layers)
+    if granularity != 'global':
+        raise ValueError(f'Unknown composition granularity: {granularity!r}')
     return spec
 
 
@@ -83,6 +117,8 @@ def coefficient_transform(action, spec, temperature=1.):
     """Transform sampled actions on the action's current backend."""
     if spec.simplex:
         return action
+    if spec.layerwise:
+        action = action.reshape(*action.shape[:-1], len(spec.layers), spec.action_dim // len(spec.layers))
     tensor = isinstance(action, torch.Tensor)
     if spec.convex:
         zero = torch.zeros_like(action[..., :1]) if tensor else np.zeros_like(action[..., :1])
@@ -115,13 +151,20 @@ class CompositionExecution:
     coefficients: object
 
 
+def execution_coefficients(coefficients, spec):
+    """Include the base slot in each vector sent to the task."""
+    if spec.convex:
+        return coefficients
+    return np.concatenate((np.zeros_like(coefficients[..., :1]), coefficients), axis=-1)
+
+
 def validate_execution_coefficients(action, spec, n_skills):
-    if action.shape != (n_skills,) or not np.isfinite(action).all() or np.any(np.abs(action) > 1):
+    if action.shape != (*spec.layer_shape, n_skills) or not np.isfinite(action).all() or np.any(np.abs(action) > 1):
         raise ValueError('Invalid evaluation composition coefficients')
     if spec.convex:
-        if np.any(action < 0) or not np.isclose(action.sum(), 1., atol=1e-5):
+        if np.any(action < 0) or not np.isclose(action.sum(axis=-1), 1., atol=1e-5).all():
             raise ValueError('Convex evaluation coefficients must lie on the simplex')
-    elif action[0] != 0 or (spec.coefficient_constraint == 'independent_positive' and np.any(action < 0)):
+    elif np.any(action[..., 0] != 0) or (spec.coefficient_constraint == 'independent_positive' and np.any(action < 0)):
         raise ValueError('Invalid independent residual coefficients')
 
 
@@ -169,12 +212,15 @@ class CompositionActor(nn.Module):
     LOG_STD_MIN = _LOG_STD_MIN
     LOG_STD_MAX = _LOG_STD_MAX
 
-    def __init__(self, obs_dim, n_skills, network, config):
+    def __init__(self, obs_dim, n_skills, network, config, *, layers=()):
         super().__init__()
-        if n_skills != 6:
-            raise ValueError('Composition requires the base and five specialists')
         self.kind = config['distribution']
-        self.spec = composition_spec(config)
+        self.spec = composition_spec(config, layers=layers, n_skills=n_skills)
+        if self.spec.layerwise:
+            if not self.spec.layers:
+                raise ValueError('Layer-wise composition requires the frozen bank layer mapping')
+        elif n_skills != 6:
+            raise ValueError('Composition requires the base and five specialists')
         if self.spec.categorical:
             raise ValueError('Composition requires a continuous distribution')
         if config.get('coefficient_bound', 1.) != 1.:
@@ -261,7 +307,8 @@ class CompositionActor(nn.Module):
                 coefficients = coefficients.mean(0)
         if top_k is not None:
             convex = self.spec.convex
-            indices = (coefficients if convex else coefficients.abs()).topk(top_k, dim=-1).indices
+            scores = coefficients if convex else coefficients.abs()
+            indices = scores.topk(min(top_k, scores.shape[-1]), dim=-1).indices
             sparse = torch.zeros_like(coefficients).scatter(-1, indices, coefficients.gather(-1, indices))
             coefficients = sparse / sparse.sum(-1, keepdim=True) if convex else sparse
         return coefficients

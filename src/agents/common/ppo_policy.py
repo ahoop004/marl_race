@@ -75,10 +75,16 @@ class PPOPolicy(OnPolicyOptimizationSettings):
             from hierarchical.policy import CategoricalActor
             from hierarchical.composition import CompositionActor, composition_spec, inference_settings
             composition = self.hierarchical.get("composition", {})
-            distribution = composition_spec(composition)
-            self.actor = (CategoricalActor(obs_dim, len(self.hierarchical["bank"]["skills"]), self.network_config)
+            n_skills = len(self.hierarchical["bank"]["skills"])
+            layers = tuple(entry["layer"] for entry in (self.observation_contract or {}).get("residual_layers", ()))
+            distribution = composition_spec(composition, layers=layers, n_skills=n_skills)
+            if distribution.layerwise and (distribution.action_dim != self.action_dim
+                    or distribution.layout != self.observation_contract.get("composition_layout")
+                    or distribution.layout != self.action_contract.get("composition_layout")):
+                raise ValueError("Layer-wise learner action and observation layouts must match the frozen bank")
+            self.actor = (CategoricalActor(obs_dim, n_skills, self.network_config)
                           if distribution.categorical else CompositionActor(
-                              obs_dim, len(self.hierarchical["bank"]["skills"]), self.network_config, composition)).to(self.device)
+                              obs_dim, n_skills, self.network_config, composition, layers=layers)).to(self.device)
             # References and hashes only: the task owns the frozen actors.
             from hierarchical.bank import PROJECT_ROOT
             from agents.common.checkpoints import checkpoint_sha256
@@ -97,7 +103,7 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                 self._inference_rng = None
                 self.hierarchy_contract["composition"] = {
                     **{key: value for key, value in composition.items()
-                       if not key.startswith("inference_") and key != "influence_every"},
+                       if not key.startswith("inference_") and key not in ("influence_every", "granularity")},
                     **distribution.contract,
                 }
                 self.hierarchy_contract["sampled_action"] = distribution.sampled_action
@@ -105,6 +111,8 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                 self.hierarchy_contract["entropy_convention"] = distribution.entropy_convention
                 if distribution.backend == "shared_residual":
                     self.hierarchy_contract["residual_layers"] = self.observation_contract["residual_layers"]
+                if distribution.layerwise:
+                    self.hierarchy_contract["composition_layout"] = distribution.layout
         else:
             self.actor = build_actor(
                 obs_dim, self.action_dim, self.network_config,
@@ -192,7 +200,7 @@ class PPOPolicy(OnPolicyOptimizationSettings):
         aid = agent_ids[0]
         if self.hierarchical and not getattr(self.actor, "categorical", False):
             from contextlib import nullcontext
-            from hierarchical.composition import CompositionExecution
+            from hierarchical.composition import CompositionExecution, execution_coefficients
             from training.runtime import use_inference_rng
 
             if self.composition_inference["strategy"] != "representative" and self._inference_rng is None:
@@ -200,9 +208,7 @@ class PPOPolicy(OnPolicyOptimizationSettings):
             obs = torch.as_tensor(np.asarray(observations[aid])[None], dtype=torch.float32, device=self.device)
             with use_inference_rng(self._inference_rng) if self._inference_rng is not None else nullcontext():
                 coefficients = self.actor.inference_coefficients(obs, **self.composition_inference)[0].cpu().numpy()
-            if not self.actor.spec.convex:
-                coefficients = np.concatenate((np.zeros(1, dtype=np.float32), coefficients))
-            return {aid: CompositionExecution(coefficients)}
+            return {aid: CompositionExecution(execution_coefficients(coefficients, self.actor.spec))}
         return {aid: self.predict(observations[aid])}
 
     save_checkpoint = save_checkpoint

@@ -184,6 +184,8 @@ def _run_evaluation(
                                       coefficient_constraint=task.action_contract.coefficient_constraint)
     if hierarchical:
         actor_identity["backend"] = task.backend
+        if task.composition_layout:
+            actor_identity["composition_layout"] = task.composition_layout
     mismatches = []
     if isinstance(stored_provenance, dict):
         current_provenance = build_run_provenance(

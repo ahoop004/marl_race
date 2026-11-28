@@ -114,16 +114,17 @@ def optimize_ppo(agent, data, *, group=None):
             names = [entry['name'] for entry in agent.hierarchical['bank']['skills']]
             if not distribution.convex:
                 names = names[1:]
-            metric_keys = ['distribution_entropy', 'composition/log_probability_mean',
-                           'composition/log_probability_std', 'composition/coefficient_mean',
-                           'composition/coefficient_std']
-            overall = torch.stack((
+            metric_keys = ['distribution_entropy', 'composition/log_probability_mean', 'composition/log_probability_std']
+            overall = [
                 agent.actor.entropy_from_parameters(*parameters).mean(),
                 old_log_prob.mean(), old_log_prob.std(correction=0),
-                coefficient.mean(), coefficient.std(correction=0),
-            ))
-            values = [overall, coefficient.mean(dim=0), coefficient.std(dim=0, correction=0)]
-            metric_keys += [f'composition/{stat}/{name}' for stat in ('mean', 'std') for name in names]
+            ]
+            if not distribution.layerwise:
+                metric_keys += ['composition/coefficient_mean', 'composition/coefficient_std']
+                overall += [coefficient.mean(), coefficient.std(correction=0)]
+            values = [torch.stack(overall), coefficient.mean(dim=0).flatten(), coefficient.std(dim=0, correction=0).flatten()]
+            prefixes = [f'composition/layer/{layer}' for layer in distribution.layers] or ['composition']
+            metric_keys += [f'{prefix}/{stat}/{name}' for stat in ('mean', 'std') for prefix in prefixes for name in names]
             if distribution.simplex:
                 metric_keys += ['composition/concentration_mean']
                 metric_keys += [f'composition/concentration/{name}' for name in names]

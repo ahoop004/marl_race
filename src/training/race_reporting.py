@@ -163,6 +163,8 @@ class RaceTrainingReports:
                 "routing_type": "categorical" if getattr(self.task, "categorical", True) else "composition",
                 "backend": self.task.backend,
             }
+            if self.task.composition_layout:
+                metrics["race_record"]["hierarchical"]["composition_layout"] = self.task.composition_layout
         if (t.algorithm == "ppo" and self.episode_stride == 1
                 and getattr(t.env, "environment_id", None) is None):
             # Preserve PPO's existing episode CSV path and metric contract.

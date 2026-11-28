@@ -58,6 +58,9 @@ def learner_params(scenario, spec, algorithm):
             params["_action_contract"].update(distribution=composition["distribution"], sampled_action=distribution.sampled_action)
         if distribution.backend == "action_mixture":
             params["_action_contract"].update(type="action_mixture_v1", backend=distribution.backend)
+        if distribution.layerwise:
+            params["_action_contract"].update(type="layerwise_residual_composition_v1",
+                composition_layout=spec.observation_contracts[focal]["composition_layout"])
     params["_agent_ids"] = list(spec.agent_ids)
     params["_observation_contract"] = spec.observation_contracts[focal]
     if algorithm == "mappo":

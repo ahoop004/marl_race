@@ -156,7 +156,47 @@ Residual action composition evaluates the base plus specialists with nonzero
 coefficients. The individual policies use more bank tensor storage than H2's
 shared base and LoRA factors. Clipping fraction counts LL decisions where either
 control is clipped. Mean pre-clipping excess averages the largest component
-overshoot per decision, including zeros. Layer influence sampling requires H2.
+overshoot per decision, including zeros. Layer influence sampling uses the shared
+residual backend.
+
+### H4 layer-wise LoRA composition
+
+Add `--layerwise` to a Gaussian H2 sweep to run its matched H4 arm.
+Use suffixes `c` and `d` for logistic-normal, `e` and `f` for positive Gaussian,
+or `g` and `h` for signed Gaussian. The first suffix in each pair uses K5 and
+the second uses K20. Outputs and W&B runs use the `hierarchical-layerwise` prefix.
+Repeat `--layerwise` and the same `--training-seeds` when restoring.
+
+```bash
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_c.yaml \
+  --layerwise --trial-timeout 0
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
+  --layerwise --trial-timeout 0 --training-seeds 42,43,44
+```
+
+The default granularity is `global`. For H4 evaluation, set
+`++hierarchical.composition.granularity=layerwise` and use the checkpoint's
+distribution and decision interval. All inference options above apply per layer
+where relevant, including top-k selection and logistic-normal temperature.
+
+```bash
+python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
+  --eval --eval-protocol selection --checkpoint "$H4_CHECKPOINT" \
+  --output-dir outputs/h4_logistic_k20_selection --set composition_schedule=k20 \
+  --set composition_distribution=logistic_normal --set '++hierarchical.composition.granularity=layerwise'
+python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
+  --eval --eval-protocol selection --output-dir outputs/h4_uniform_k5_selection \
+  --set composition_distribution=logistic_normal --set '++hierarchical.composition.granularity=layerwise' \
+  --set hierarchical.selector.type=uniform_all
+```
+
+Uniform and fixed controls broadcast skill weights across layers. A fixed
+control can also map each adapted layer name to a complete skill-weight map
+under `hierarchical.selector.coefficients`. Random controls draw independently
+for each layer. For layer-wise runs, the dwell feature tracks changes in the
+skill with the highest mean absolute coefficient across layers, with ties
+resolved in manifest order. Reports show dominant routing for each layer and
+measure disagreement as the mean pairwise L1 distance between layer coefficient vectors.
 
 ## Circle PPO pretraining for 20,000 episodes on HPC
 

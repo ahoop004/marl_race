@@ -49,6 +49,8 @@ def _evaluation_identity(report, record, hierarchy, path, protocol_key, bank):
         bank='|'.join(bank), protocol=report.get('protocol', protocol.get('name', 'custom')),
         evaluation_schedule=protocol_key,
     )
+    if layout := actor.get('composition_layout') or hierarchy.get('composition_layout'):
+        fields.update(granularity=layout['granularity'], adapted_layers='|'.join(layout['adapted_layers']))
     # Legacy reports without a policy identity must not pool just because their paths share a directory.
     fallback = None if checkpoint_hash or checkpoint or actor.get('method') else str(Path(path).resolve())
     key = _fingerprint((fields, actor, fallback))[:16]
@@ -86,6 +88,11 @@ def _inference_comparison(groups, configurations):
             if samples:
                 values, decisions = zip(*samples)
                 summary[key] = statistics.fmean(values, decisions)
+        disagreement = [(row['cross_layer_mean_pairwise_l1'], row['hl_decisions']) for row in rows
+                        if 'cross_layer_mean_pairwise_l1' in row and row['hl_decisions']]
+        if disagreement:
+            values, decisions = zip(*disagreement)
+            summary['cross_layer_mean_pairwise_l1'] = statistics.fmean(values, decisions)
         yield {'method': method, 'map': map_id, 'episodes': len(rows), **configurations[method], **summary}
 
 
@@ -124,6 +131,33 @@ def _utilization(coefficients, names, context):
                'active_fraction': float(_active(values).mean()), 'active_threshold': ACTIVE_THRESHOLD}
 
 
+def _layer_reports(hierarchy):
+    """Present each layer's metrics and trace to the existing composition reports."""
+    layout = hierarchy.get('composition_layout')
+    if not layout:
+        yield None, hierarchy
+        return
+    for index, layer in enumerate(layout['adapted_layers']):
+        metrics = {}
+        prefix = f'composition/layer/{layer}/'
+        for key, value in hierarchy.get('metrics', {}).items():
+            if key in ('hierarchical/hl_decisions', 'composition/influence_samples') or key.startswith(
+                    f'composition/influence/{layer}/'):
+                metrics[key] = value
+            elif key.startswith(prefix):
+                metrics['composition/' + key.removeprefix(prefix)] = value
+        macros = []
+        for row in hierarchy.get('composition_trajectory') or []:
+            macro = {**row, 'coefficients': row['coefficients'][index]}
+            for key in ('coefficient_l1_change', 'effective_residual_adapters'):
+                if (value := row.get(key)) is not None:
+                    macro[key] = value[index]
+            macros.append(macro)
+        transitions = hierarchy['layer_transition_counts'][index] if 'layer_transition_counts' in hierarchy else []
+        yield layer, {**hierarchy, 'metrics': metrics, 'composition_trajectory': macros,
+                      'transition_counts': transitions}
+
+
 def _composition_trace(hierarchy, names, context, tables, geometry, geometry_counts):
     macros = hierarchy.get('composition_trajectory') or []
     if not macros or not names:
@@ -148,7 +182,7 @@ def _composition_trace(hierarchy, names, context, tables, geometry, geometry_cou
             continue
         label = row.get('geometry')
         if label not in (None, '', 'unknown'):
-            key = context['method'], context['distribution'], label
+            key = context['method'], context['distribution'], context.get('layer'), label
             sums = geometry.setdefault(key, np.zeros((3, len(names))))
             sums += (vectors[decision], np.abs(vectors[decision]), active[decision])
             geometry_counts[key] += 1
@@ -198,9 +232,11 @@ def _weighted(rows, key, weight=lambda metrics: metrics.get('hierarchical/hl_dec
 
 
 def _composition_summaries(groups, tables, configurations):
-    for (scope, method, map_id, domain, distribution), rows in groups.items():
+    for (scope, method, map_id, domain, distribution, layer), rows in groups.items():
         context = dict(scope=scope, method=method, map=map_id, domain=domain, distribution=distribution,
                        backend=configurations[method]['backend'])
+        if layer is not None:
+            context.update(layer=layer, granularity='layerwise')
         names = list(dict.fromkeys(entry['name'] for _, h in rows for entry in h.get('skills', [])))
         stability = {}
         for key in ('effective_residual_adapters', 'zero_residual_fraction', 'active_residual_adapters',
@@ -264,9 +300,9 @@ def _composition_summaries(groups, tables, configurations):
         for key in metrics:
             samples = sum(m.get('composition/influence_samples', 0) for m, _ in rows if key in m)
             if samples:
-                layer, measurement = key.removeprefix(prefix).split('/', 1)
+                adapted_layer, measurement = key.removeprefix(prefix).split('/', 1)
                 tables['composition_layer_influence'].append(
-                    {**context, 'layer': layer, 'measurement': measurement, 'samples': samples,
+                    {**context, 'layer': adapted_layer, 'measurement': measurement, 'samples': samples,
                      'mean': _weighted(rows, key, lambda m: m.get('composition/influence_samples', 0))})
 
 
@@ -309,6 +345,8 @@ def summarize(paths):
                 'clean_finish_time_s': record.get('mean_clean_finish_time_s'), 'progress': record['mean_net_progress_laps'],
                 'crash': int(record['any_learner_collision_dnf'])}
             metrics = hierarchy.get('metrics', {})
+            if 'granularity' in fields:
+                row['granularity'] = fields['granularity']
             row.update(collision_observed=record.get('collision_observed'),
                 valid_lap_time_s=entry.get('mean_valid_lap_time_s'),
                 valid_lap_count=entry.get('valid_laps', 1),
@@ -320,7 +358,8 @@ def summarize(paths):
                 effective_residual_adapters=metrics.get('composition/effective_residual_adapters'),
                 coefficient_l1_change=metrics.get('composition/mean_l1_change'))
             for key in ('hierarchical/bank_tensor_storage_bytes', 'hierarchical/ll_policy_forward_passes_per_decision',
-                        'composition/action_clipping_fraction', 'composition/mean_pre_clipping_action_excess'):
+                        'composition/action_clipping_fraction', 'composition/mean_pre_clipping_action_excess',
+                        'composition/cross_layer_mean_pairwise_l1'):
                 if key in metrics:
                     row[key.split('/', 1)[1]] = metrics[key]
             matrix.append(row)
@@ -335,15 +374,18 @@ def summarize(paths):
                 names = [entry['name'] for entry in hierarchy.get('skills', [])]
                 if names:
                     skill_order[method, distribution] = names
-                metrics = {**hierarchy.get('metrics', {}), **_composition_trace(
-                    hierarchy, names, context, tables, geometry, geometry_counts)}
-                if hierarchy.get('composition_trajectory'):
-                    metrics.setdefault('hierarchical/hl_decisions', len(hierarchy['composition_trajectory']))
-                sample = (metrics, {key: hierarchy[key] for key in ('skills', 'transition_counts') if key in hierarchy})
-                groups['method', method, None, None, distribution].append(sample)
-                groups['map', method, map_id, domain, distribution].append(sample)
+                for layer, view in _layer_reports(hierarchy):
+                    layer_context = {**context, 'layer': layer, 'granularity': 'layerwise'} if layer is not None else context
+                    metrics = {**view.get('metrics', {}), **_composition_trace(
+                        view, names, layer_context, tables, geometry, geometry_counts)}
+                    if view.get('composition_trajectory'):
+                        metrics.setdefault('hierarchical/hl_decisions', len(view['composition_trajectory']))
+                    sample = (metrics, {key: view[key] for key in ('skills', 'transition_counts') if key in view})
+                    groups['method', method, None, None, distribution, layer].append(sample)
+                    groups['map', method, map_id, domain, distribution, layer].append(sample)
+                    if domain:
+                        groups['domain', method, None, domain, distribution, layer].append(sample)
                 if domain:
-                    groups['domain', method, None, domain, distribution].append(sample)
                     domains[method, distribution, domain].append(row)
                 continue
             for i, row in enumerate(hierarchy.get('transition_counts', [])):
@@ -376,12 +418,13 @@ def summarize(paths):
                     'mean_command_change': statistics.mean(row['command_jump'] for row in rows),
                     'partial_visit': rows is visits[0][1] or rows is visits[-1][1]})
     _composition_summaries(groups, tables, configurations)
-    for (method, distribution, label), sums in geometry.items():
-        n = geometry_counts[method, distribution, label]
+    for (method, distribution, layer, label), sums in geometry.items():
+        n = geometry_counts[method, distribution, layer, label]
+        context = dict(layer=layer, granularity='layerwise') if layer is not None else {}
         for name, (mean, magnitude, active) in zip(skill_order[method, distribution], sums.T / n):
             tables['composition_geometry'].append(dict(method=method, distribution=distribution,
                 backend=configurations[method]['backend'],
-                geometry=label, adapter=name, ll_decisions=n, mean_coefficient=mean,
+                geometry=label, adapter=name, ll_decisions=n, mean_coefficient=mean, **context,
                 mean_absolute_coefficient=magnitude, active_fraction=active, active_threshold=ACTIVE_THRESHOLD))
     for (method, distribution, domain), races in domains.items():
         means = {key: statistics.fmean(r[key] for r in races if r[key] is not None)
@@ -389,6 +432,7 @@ def summarize(paths):
                  if any(r[key] is not None for r in races)}
         tables['composition_domains'].append(dict(method=method, distribution=distribution, domain=domain,
             backend=configurations[method]['backend'],
+            **({'granularity': configurations[method]['granularity']} if 'granularity' in configurations[method] else {}),
             episodes=len(races), **{f'mean_{key}': value for key, value in means.items()}))
     return {'matrix': matrix, 'segments': segments, 'switches': switches,
         'utilization': [dict(method=m, geometry=g, skill=s, ll_decisions=n) for (m,g,s),n in usage.items()],
@@ -432,7 +476,7 @@ def _color(value, limit):
     return 'rgb({},{},{})'.format(*(round(247 + weight * (channel - 247)) for channel in target))
 
 
-def _composition_svgs(hierarchy, output, suffix):
+def _composition_svgs(hierarchy, output, suffix, *, layer=None):
     macros = hierarchy.get('composition_trajectory') or []
     names = [entry['name'] for entry in hierarchy.get('skills', [])]
     if not macros or not names:
@@ -442,7 +486,8 @@ def _composition_svgs(hierarchy, output, suffix):
     axis_end = end if end > 0 else 1.
     scale = 620 / axis_end
     backend = escape(hierarchy.get('backend') or 'shared_residual')
-    lines = [f'<text x="60" y="21">Execution coefficient by forward track progress · {backend}</text>',
+    title = backend if layer is None else f'{backend} · layer {escape(layer)}'
+    lines = [f'<text x="60" y="21">Execution coefficient by forward track progress · {title}</text>',
              '<path d="M54,40 V250 H674" fill="none" stroke="#555"/>',
              '<text x="315" y="298">Forward centerline progress (m)</text>',
              f'<text x="53" y="270">0</text><text x="674" y="270">{axis_end:.2g}</text>']
@@ -466,7 +511,7 @@ def _composition_svgs(hierarchy, output, suffix):
     if not trace:
         return
     points = _track_points(trace, 240)
-    lines = [f'<text x="12" y="18">Track coefficients · {backend} · red −1 · neutral 0 · blue +1</text>']
+    lines = [f'<text x="12" y="18">Track coefficients · {title} · red −1 · neutral 0 · blue +1</text>']
     for i, name in enumerate(names):
         lines.append(f'<g transform="translate({i % 3 * 240},{22 + i // 3 * 240})">'
                      f'<text x="12" y="15">{escape(name)}</text>')
@@ -488,14 +533,17 @@ def _composition_svgs(hierarchy, output, suffix):
 def _heatmaps(output, name, title, rows, row_key, column_key, value_key, *, limit=None):
     grouped = defaultdict(dict)
     for row in rows:
-        grouped[row['method'], row.get('distribution')][row[row_key], row[column_key]] = row[value_key]
-    for index, ((method, distribution), cells) in enumerate(grouped.items()):
+        layer = row.get('layer') if row_key != 'layer' else None
+        grouped[row['method'], row.get('distribution'), layer][row[row_key], row[column_key]] = row[value_key]
+    for index, ((method, distribution, layer), cells) in enumerate(grouped.items()):
         labels = list(dict.fromkeys(y for y, _ in cells))
         columns = list(dict.fromkeys(x for _, x in cells))
         left = max(115, 9 * max(map(len, labels)) + 12)
         cell_width = max(87, 9 * max(map(len, columns)) + 12)
         scale = limit or max(abs(value) for value in cells.values()) or 1.
         heading = f'{title} · {method}' + (f' · {distribution}' if distribution else '')
+        if layer is not None:
+            heading += f' · layer {layer}'
         lines = [f'<text x="12" y="20">{escape(heading)}</text>',
                  f'<text x="12" y="40">Color limit ±{scale:.3g}. Blank cells have no data.</text>']
         for j, column in enumerate(columns):
@@ -536,7 +584,9 @@ def write_reports(paths, output):
         for episode, record in enumerate(records(report)):
             hierarchy = record.get('hierarchical', {})
             if _is_composition(hierarchy):
-                _composition_svgs(hierarchy, output, f'{index}_{episode}')
+                for layer_index, (layer, view) in enumerate(_layer_reports(hierarchy)):
+                    suffix = f'{index}_{episode}' if layer is None else f'{index}_{episode}_layer{layer_index}'
+                    _composition_svgs(view, output, suffix, layer=layer)
             elif hierarchy.get('trajectory'):
                 trajectory_svg(hierarchy['trajectory'], output / f'trajectory_{index}_{episode}.svg')
     _heatmaps(output, 'composition_geometry', 'Mean absolute coefficient by geometry',
@@ -622,7 +672,7 @@ def write_multi_seed_reports(paths, output):
 
     runs, values, totals = [], [], []
     groups, seeds = defaultdict(dict), defaultdict(set)
-    backends = {}
+    configurations = {}
     for source, (status, seed) in candidates.items():
         path = source if isinstance(source, Path) else None
         run = {'path': str(path or source), 'training_seed': seed}
@@ -663,12 +713,16 @@ def write_multi_seed_reports(paths, output):
             from hierarchical.composition import composition_spec
 
             backend = composition_spec(hierarchy.get('composition', {})).backend
-        group = f'{experiment.get("name", "experiment")} [{_fingerprint((config, revision, backend))[:16]}]'
+        layout = report.get('composition_layout')
+        identity = (config, revision, backend, layout) if layout else (config, revision, backend)
+        group = f'{experiment.get("name", "experiment")} [{_fingerprint(identity)[:16]}]'
         if training_seed in seeds[group]:
             raise ValueError(f'{group}: multiple completed runs for training seed {training_seed}')
         seeds[group].add(training_seed)
-        run.update(group=group, backend=backend, status='completed')
-        backends[group] = backend
+        granularity = (layout or hierarchy.get('composition') or {}).get('granularity', 'global')
+        metadata = dict(backend=backend, granularity=granularity if backend else None)
+        run.update(group=group, status='completed', **metadata)
+        configurations[group] = metadata
         for metric, value in _continual_values(report).items():
             values.append({**run, 'metric': metric, 'value': value})
             samples = groups[group].setdefault(metric, [])
@@ -676,16 +730,16 @@ def write_multi_seed_reports(paths, output):
                 samples.append(value)
     for group, metrics in groups.items():
         for metric, samples in metrics.items():
-            totals.append(dict(group=group, backend=backends[group], metric=metric, training_seeds=len(seeds[group]),
+            totals.append(dict(group=group, **configurations[group], metric=metric, training_seeds=len(seeds[group]),
                 observed_seeds=len(samples), mean=statistics.fmean(samples) if samples else None,
                 sample_std=statistics.stdev(samples) if len(samples) > 1 else None))
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     tables = dict(multi_seed_runs=runs, multi_seed_values=values, multi_seed_summary=totals)
-    run_fields = ('path', 'training_seed', 'group', 'backend', 'status')
+    run_fields = ('path', 'training_seed', 'group', 'backend', 'granularity', 'status')
     _write_csvs(tables, output, columns=dict(multi_seed_runs=run_fields,
         multi_seed_values=(*run_fields, 'metric', 'value'),
-        multi_seed_summary=('group', 'backend', 'metric', 'training_seeds', 'observed_seeds', 'mean', 'sample_std')))
+        multi_seed_summary=('group', 'backend', 'granularity', 'metric', 'training_seeds', 'observed_seeds', 'mean', 'sample_std')))
     return tables
 
 

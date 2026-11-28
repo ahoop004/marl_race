@@ -115,6 +115,9 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             record['hierarchical'].update(distribution=task.distribution,
                 coefficient_constraint=task.action_contract.coefficient_constraint,
                 influence_every=task.influence_every)
+            if task.composition_layout:
+                record['hierarchical'].update(composition_layout=task.composition_layout,
+                    layer_transition_counts=task.layer_transition_counts.tolist())
         if inference_seed is not None:
             record['hierarchical']['inference_seed'] = inference_seed
         if task.config.get('selector', {}).get('type') in ('random', 'random_composition'):
