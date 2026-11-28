@@ -161,16 +161,17 @@ residual backend.
 
 ### H4 layer-wise LoRA composition
 
-Add `--layerwise` to a Gaussian H2 sweep to run its matched H4 arm.
-Use suffixes `c` and `d` for logistic-normal, `e` and `f` for positive Gaussian,
-or `g` and `h` for signed Gaussian. The first suffix in each pair uses K5 and
-the second uses K20. Outputs and W&B runs use the `hierarchical-layerwise` prefix.
+Add `--layerwise` to an H2 sweep to run its matched H4 arm.
+Use suffixes `a` and `b` for Dirichlet, `c` and `d` for logistic-normal, `e` and
+`f` for positive Gaussian, or `g` and `h` for signed Gaussian. The first suffix
+in each pair uses K5 and the second uses K20. Outputs and W&B runs use the
+`hierarchical-layerwise` prefix.
 Repeat `--layerwise` and the same `--training-seeds` when restoring.
 
 ```bash
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_c.yaml \
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_a.yaml \
   --layerwise --trial-timeout 0
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_b.yaml \
   --layerwise --trial-timeout 0 --training-seeds 42,43,44
 ```
 
@@ -178,15 +179,16 @@ The default granularity is `global`. For H4 evaluation, set
 `++hierarchical.composition.granularity=layerwise` and use the checkpoint's
 distribution and decision interval. All inference options above apply per layer
 where relevant, including top-k selection and logistic-normal temperature.
+Layer-wise Dirichlet uses a separate simplex for each adapted layer.
 
 ```bash
 python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
   --eval --eval-protocol selection --checkpoint "$H4_CHECKPOINT" \
-  --output-dir outputs/h4_logistic_k20_selection --set composition_schedule=k20 \
-  --set composition_distribution=logistic_normal --set '++hierarchical.composition.granularity=layerwise'
+  --output-dir outputs/h4_dirichlet_k20_selection --set composition_schedule=k20 \
+  --set composition_distribution=dirichlet --set '++hierarchical.composition.granularity=layerwise'
 python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
   --eval --eval-protocol selection --output-dir outputs/h4_uniform_k5_selection \
-  --set composition_distribution=logistic_normal --set '++hierarchical.composition.granularity=layerwise' \
+  --set composition_distribution=dirichlet --set '++hierarchical.composition.granularity=layerwise' \
   --set hierarchical.selector.type=uniform_all
 ```
 

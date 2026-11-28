@@ -734,9 +734,9 @@ def test_training_seed_override_namespaces_the_experiment(tmp_path, monkeypatch,
     monkeypatch.setattr(sys, "argv", argv + ["--action-mixture", "--training-seeds", "42,43,44"])
     adapter.main()
     assert "EXPERIMENT_ID=hierarchical-action-mixture-b-seeds-42-43-44" in capsys.readouterr().out
-    monkeypatch.setattr(sys, "argv", argv + ["--layerwise"])
-    with pytest.raises(ValueError, match="requires a Gaussian H2 composition sweep"):
-        adapter.main()
+    monkeypatch.setattr(sys, "argv", argv + ["--layerwise", "--training-seeds", "42,43,44"])
+    adapter.main()
+    assert "EXPERIMENT_ID=hierarchical-layerwise-b-seeds-42-43-44" in capsys.readouterr().out
     gaussian = [*argv[:-1], str(path.with_name("hierarchical_composition_c.yaml"))]
     monkeypatch.setattr(sys, "argv", gaussian + ["--layerwise", "--training-seeds", "42,43,44"])
     adapter.main()

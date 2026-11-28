@@ -15,7 +15,7 @@ from agents.common.optimization import make_objective
 from agents.torchrl_rollouts import rollout_groups, transfer_rollout_group, batch_gae
 from agents.torchrl_updates import (PPO_OPTIMIZATION_KEYS, PPO_OPTIONAL_OPTIMIZATION_KEYS,
                                    optimize_ppo)
-from hierarchical.composition import CompositionDirichlet
+from hierarchical.composition import CompositionDirichlet, LayerwiseCompositionDirichlet
 
 
 class _PolicyParameters(torch.nn.Module):
@@ -80,9 +80,14 @@ class TorchRLPPOAgent(PPOPolicy):
         keys = ["logits"] if categorical else ["concentration"] if dirichlet else ["loc", "scale"]
         parameters = TensorDictModule(_PolicyParameters(self.actor), in_keys=["observation"], out_keys=keys)
         from hierarchical.policy import SkillDistribution
+        distribution_class = SkillDistribution if categorical else CompositionDirichlet if dirichlet else IndependentNormal
+        distribution_kwargs = None
+        if dirichlet and self.actor.spec.layerwise:
+            distribution_class = LayerwiseCompositionDirichlet
+            distribution_kwargs = {"n_layers": len(self.actor.spec.layers)}
         self.probabilistic_actor = ProbabilisticActor(
             parameters, in_keys=keys, out_keys=["raw_action"],
-            distribution_class=SkillDistribution if categorical else CompositionDirichlet if dirichlet else IndependentNormal,
+            distribution_class=distribution_class, distribution_kwargs=distribution_kwargs,
             return_log_prob=True, log_prob_key="raw_log_prob",
         )
         self.policy = TensorDictSequential(

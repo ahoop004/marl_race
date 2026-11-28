@@ -126,9 +126,10 @@ def optimize_ppo(agent, data, *, group=None):
             prefixes = [f'composition/layer/{layer}' for layer in distribution.layers] or ['composition']
             metric_keys += [f'{prefix}/{stat}/{name}' for stat in ('mean', 'std') for prefix in prefixes for name in names]
             if distribution.simplex:
-                metric_keys += ['composition/concentration_mean']
-                metric_keys += [f'composition/concentration/{name}' for name in names]
-                values += [parameters[0].mean().reshape(1), parameters[0].mean(dim=0)]
+                concentration = coefficient_transform(parameters[0], distribution)
+                metric_keys += [f'{prefix}/concentration_mean' for prefix in prefixes]
+                metric_keys += [f'{prefix}/concentration/{name}' for prefix in prefixes for name in names]
+                values += [concentration.mean(dim=(0, -1)).flatten(), concentration.mean(dim=0).flatten()]
             else:
                 for stat, parameter in zip(('latent_mean', 'latent_std'), parameters):
                     metric_keys += [f'composition/{stat}']

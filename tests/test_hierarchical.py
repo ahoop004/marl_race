@@ -141,17 +141,17 @@ def test_layerwise_gaussian_transforms_and_joint_inference(kind, monkeypatch):
             torch.testing.assert_close(actor.inference_coefficients(obs, strategy=strategy, samples=4, **options), expected)
 
 
-def test_layerwise_baselines_and_configuration(bank):
+@pytest.mark.parametrize('distribution', ['dirichlet', 'logistic_normal'])
+def test_layerwise_baselines_and_configuration(bank, distribution):
     import numpy as np
     from hierarchical.composition import composition_spec
     from hierarchical.selectors import make_selector
 
     layers = ('0', '2')
-    config = {'distribution': 'logistic_normal', 'granularity': 'layerwise'}
-    for distribution, backend in (('categorical', 'categorical_bank'), ('dirichlet', 'shared_residual'),
-                                  ('signed_gaussian', 'action_mixture')):
-        with pytest.raises(ValueError, match='Gaussian distribution and shared_residual'):
-            composition_spec({'distribution': distribution, 'backend': backend, 'granularity': 'layerwise'})
+    config = {'distribution': distribution, 'granularity': 'layerwise'}
+    for kind, backend in (('categorical', 'categorical_bank'), (distribution, 'action_mixture')):
+        with pytest.raises(ValueError, match='continuous distribution and shared_residual'):
+            composition_spec({'distribution': kind, 'backend': backend, 'granularity': 'layerwise'})
     for selector in ('uniform_all', 'uniform_specialists'):
         fixed = make_selector({'type': selector}, bank.manifest, composition=config, layers=layers).select().coefficients
         np.testing.assert_array_equal(fixed[0], fixed[1])
@@ -169,6 +169,10 @@ def test_layerwise_baselines_and_configuration(bank):
     random = draw()
     np.testing.assert_array_equal(random, draw())
     assert not np.array_equal(random[0], random[1])
+    if distribution == 'dirichlet':
+        rng = np.random.default_rng(42)
+        reference = [rng.dirichlet(np.full(6, .3)), rng.dirichlet(np.full(6, .3))]
+        np.testing.assert_array_equal(random, np.asarray(reference, dtype=np.float32))
 
 
 def test_layerwise_cpu_ppo_checkpoint_and_trajectory(tmp_path):
@@ -474,6 +478,142 @@ def test_dirichlet_native_spec_and_deterministic_sampling(tmp_path):
         assert 'geometry' in trace[-1] and 'speed' in trace[-1]
     finally:
         task.close()
+
+
+def test_layerwise_dirichlet_joint_distribution_and_inference(monkeypatch):
+    from torch.distributions import Dirichlet
+    from agents.common.networks import resolve_network_config
+    from hierarchical.composition import CompositionActor
+
+    network = resolve_network_config({'network': {'actor_hidden_dims': [4]}}, default_hidden_dims=[4])
+    actor = CompositionActor(2, 5, network, {'distribution': 'dirichlet', 'granularity': 'layerwise'},
+                             layers=('first', 'second', 'third'))
+    obs = torch.zeros(2, 3, 2)
+    assert actor(obs)[0].shape == (2, 3, 15)
+    concentration = torch.linspace(.3, 1.9, 90).reshape(2, 3, 3, 5)
+    monkeypatch.setattr(actor, 'forward', lambda _: (concentration.flatten(-2),))
+    joint = actor.distribution(*actor(obs))
+    reference = Dirichlet(concentration)
+    assert joint.batch_shape == (2, 3) and joint.event_shape == (15,)
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(29)
+        expected = reference.sample((4, 5))
+        torch.manual_seed(29)
+        sample = joint.sample((4, 5))
+        assert sample.shape == (4, 5, 2, 3, 15)
+        coefficients = actor.coefficients(sample)
+        torch.testing.assert_close(coefficients, expected)
+        assert not torch.equal(coefficients[..., 0, :], coefficients[..., 1, :])
+        torch.testing.assert_close(joint.log_prob(sample), reference.log_prob(expected).sum(-1))
+        torch.testing.assert_close(joint.entropy(), reference.entropy().sum(-1))
+        torch.manual_seed(11)
+        expected_mc = reference.sample((7,)).mean(0)
+        torch.manual_seed(11)
+        torch.testing.assert_close(actor.inference_coefficients(obs, strategy='monte_carlo', samples=7), expected_mc)
+        torch.manual_seed(17)
+        expected_stochastic = reference.sample()
+        torch.manual_seed(17)
+        torch.testing.assert_close(actor.inference_coefficients(obs, strategy='stochastic'), expected_stochastic)
+    assert joint.expand((4, 2, 3)).mean.shape == (4, 2, 3, 15)
+    torch.testing.assert_close(joint.deterministic_sample, reference.mean.flatten(-2))
+    torch.testing.assert_close(actor.inference_coefficients(obs), reference.mean)
+    for k in (1, 2):
+        weights, indices = reference.mean.topk(k, dim=-1)
+        expected = torch.zeros_like(reference.mean).scatter(-1, indices, weights / weights.sum(-1, keepdim=True))
+        torch.testing.assert_close(actor.inference_coefficients(obs, top_k=k), expected)
+    with pytest.raises(ValueError, match='Temperature applies only to logistic-normal'):
+        actor.inference_coefficients(obs, temperature=.5)
+
+
+def test_layerwise_dirichlet_native_collector_update_and_checkpoint(tmp_path):
+    from copy import deepcopy
+    import numpy as np
+    from adapters.native_torchrl import NativeRaceTorchRLEnv
+    from core.scenario import load_and_expand_scenario
+    from core.task_builder import create_race_task
+    from torchrl.collectors import Collector
+    from torchrl.envs.utils import check_env_specs
+    from training.algorithms import create_learner, learner_params
+
+    torch.set_num_threads(1)
+    source = 'scenarios/ppo_hierarchical_composition.yaml'
+    layerwise = '++hierarchical.composition.granularity=layerwise'
+    scenario = load_and_expand_scenario(source, overrides=[layerwise])
+    scenario['environment']['max_steps'] = 8
+    task = create_race_task(scenario)
+    env = NativeRaceTorchRLEnv(task)
+    try:
+        spec = task.spec
+        layout = spec.observation_contracts[task.aid]['composition_layout']
+        assert layout['adapted_layers'] == ['0', '2']
+        assert layout['sampled_action_shape'] == layout['execution_shape'] == [2, 6]
+        assert (task.dim, task.action_dim) == (213, 12)
+        check_env_specs(env, seed=42)
+
+        action_spec = env.full_action_spec['agents', 'action']
+        for derived in (action_spec.clone(), action_spec.to(torch.float64), action_spec.expand(3, 1, 12)[0],
+                        torch.stack([action_spec, action_spec]).unbind()[0],
+                        torch.index_select(action_spec.expand(2, 1, 12), 0, torch.tensor([1]))):
+            sample = derived.rand((4,))
+            assert derived.is_in(sample)
+            assert derived.is_in(derived.zero())
+            assert derived.is_in(derived.project(torch.zeros_like(sample)))
+            assert not derived.is_in(torch.full_like(sample, 1 / 12))
+
+        observation = task.reset(seed=42).observations[task.aid]
+        with pytest.raises(ValueError, match='simplex in each coefficient vector'):
+            task.step({task.aid: np.full(12, 1 / 12, dtype=np.float32)})
+        params = {**learner_params(scenario, spec, 'ppo'), 'device': 'cpu', 'n_epochs': 1,
+                  'batch_size': 4, 'n_steps': 4, 'frames_per_batch': 4}
+        agent = create_learner('ppo', spec, params)
+        sample = agent.sample_batch(observation[None], deterministic=True)
+        evaluated = agent.evaluation_actions([task.aid], {task.aid: observation})[task.aid].coefficients
+        np.testing.assert_allclose(sample.actions[0], evaluated.reshape(-1))
+        evaluation_step = task.step(agent.evaluation_actions([task.aid], {task.aid: observation}))
+        np.testing.assert_array_equal(evaluation_step.decisions[task.aid].action_normalized, evaluated.ravel())
+
+        collector = Collector(env, agent.collection_policy, backend='direct', frames_per_batch=4, total_frames=4,
+                              use_buffers=True, auto_register_policy_transforms=False)
+        try:
+            rollout = next(iter(collector))
+            assert rollout['raw_action'].shape == (4, 12) and rollout['raw_log_prob'].shape == (4,)
+            torch.testing.assert_close(rollout['raw_action'], rollout['action'])
+            with torch.no_grad():
+                parameters = agent.actor(rollout['agents', 'observation'].squeeze(-2))
+                expected = agent.actor.distribution(*parameters).log_prob(rollout['raw_action'])
+            torch.testing.assert_close(rollout['raw_log_prob'], expected)
+            metrics = agent.update(rollout)
+            assert all(np.isfinite(value) for value in metrics.values())
+            for layer in layout['adapted_layers']:
+                assert f'train/composition/layer/{layer}/concentration/base' in metrics
+                assert f'train/composition/layer/{layer}/mean/base' in metrics
+        finally:
+            collector.shutdown()
+
+        path = tmp_path / 'layerwise-dirichlet.pt'
+        agent.save_checkpoint(path)
+        checkpoint = read_checkpoint(path)
+        hierarchy = checkpoint['metadata']['structure']['hierarchy']
+        assert hierarchy['composition_layout'] == layout
+        assert hierarchy['composition']['likelihood'] == 'composition_joint_layerwise_dirichlet'
+        policy = create_learner('ppo', spec, params, training=False)
+        policy.load_for_evaluation(checkpoint)
+        mismatched = deepcopy(checkpoint)
+        mismatched['metadata']['structure']['hierarchy']['composition_layout']['adapted_layers'].reverse()
+        with pytest.raises(ValueError, match='composition_layout'):
+            policy.load_for_evaluation(mismatched)
+        for overrides in ([], ['composition_distribution=logistic_normal', layerwise]):
+            control = load_and_expand_scenario(source, overrides=overrides)
+            other_task = create_race_task(control)
+            try:
+                other_params = {**learner_params(control, other_task.spec, 'ppo'), 'device': 'cpu'}
+                other_policy = create_learner('ppo', other_task.spec, other_params, training=False)
+                with pytest.raises(ValueError, match='Incompatible checkpoint'):
+                    other_policy.load_for_evaluation(checkpoint)
+            finally:
+                other_task.close()
+    finally:
+        env.close()
 
 
 def test_final_protocol_uses_expanded_seed_range_for_categorical_and_composition():

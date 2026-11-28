@@ -20,21 +20,93 @@ class _SimplexMeta(type(Bounded)):
 
 
 class _Simplex(BoundedContinuous, metaclass=_SimplexMeta):
+    def __init__(self, *args, simplex_width=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if simplex_width is not None and (
+                not self.ndim or simplex_width < 2 or self.shape[-1] % simplex_width or not self.dtype.is_floating_point):
+            raise ValueError("Expected a flat floating-point action with complete simplexes")
+        self.simplex_width = simplex_width
+
+    def _simplexes(self, value):
+        if self.simplex_width is None:
+            return value
+        return value.unflatten(-1, (self.shape[-1] // self.simplex_width, self.simplex_width))
+
     def rand(self, shape=None):
-        return torch.distributions.Dirichlet(super().zero().add_(1)).sample(
-            torch.Size() if shape is None else shape)
+        shape = torch.Size() if shape is None else torch.Size(shape)
+        concentration = self._simplexes(super().zero().add_(1))
+        return torch.distributions.Dirichlet(concentration).sample(shape).reshape(*shape, *self.shape)
 
     def zero(self, shape=None):
-        return super().zero(shape).fill_(1 / self.shape[-1])
+        return super().zero(shape).fill_(1 / (self.simplex_width or self.shape[-1]))
 
     def is_in(self, value):
-        return super().is_in(value) and torch.allclose(
-            value.sum(-1), torch.ones_like(value[..., 0]), atol=1e-5, rtol=1e-5)
+        if self.simplex_width is not None and (not value.ndim or value.shape[-1] != self.shape[-1]):
+            return False
+        if not super().is_in(value):
+            return False
+        total = self._simplexes(value).sum(-1)
+        return torch.allclose(total, torch.ones_like(total), atol=1e-5, rtol=1e-5)
 
     def _project(self, value):
         value = super()._project(value.nan_to_num())
-        total = value.sum(dim=-1, keepdim=True)
-        return torch.where(total > 0, value / total, 1 / self.shape[-1])
+        simplexes = self._simplexes(value)
+        total = simplexes.sum(dim=-1, keepdim=True)
+        return torch.where(total > 0, simplexes / total, 1 / simplexes.shape[-1]).reshape_as(value)
+
+    # Bounded reconstructs specs from bounds and shape during batch operations.
+    def _preserve_layout(self, spec):
+        if self.simplex_width is not None:
+            if not spec.ndim or spec.shape[-1] != self.shape[-1]:
+                raise ValueError("Batch operations must preserve the flattened simplex event dimension")
+            spec.simplex_width = self.simplex_width
+        return spec
+
+    def __eq__(self, other):
+        return super().__eq__(other) and self.simplex_width == other.simplex_width
+
+    def clone(self):
+        return self._preserve_layout(super().clone())
+
+    def expand(self, *shape):
+        return self._preserve_layout(super().expand(*shape))
+
+    def squeeze(self, dim=None):
+        return self._preserve_layout(super().squeeze(dim))
+
+    def unsqueeze(self, dim):
+        return self._preserve_layout(super().unsqueeze(dim))
+
+    def unbind(self, dim=0):
+        return tuple(self._preserve_layout(spec) for spec in super().unbind(dim))
+
+    def __getitem__(self, index):
+        return self._preserve_layout(super().__getitem__(index))
+
+    def _reshape(self, shape):
+        return self._preserve_layout(super()._reshape(shape))
+
+    def _unflatten(self, dim, sizes):
+        return self._preserve_layout(super()._unflatten(dim, sizes))
+
+    def to(self, dest):
+        spec = super().to(dest)
+        if self.simplex_width is None or spec is self:
+            return spec
+        return type(self)(spec.low, spec.high, shape=spec.shape, dtype=spec.dtype, device=spec.device,
+                          simplex_width=self.simplex_width)
+
+    @classmethod
+    def __torch_function__(cls, func, types, args=(), kwargs=None):
+        spec = super().__torch_function__(func, types, args, kwargs)
+        if func is torch.index_select and isinstance(spec, cls):
+            source = args[0] if args else kwargs["input"]
+            if source.simplex_width is not None:
+                dim = args[1] if len(args) > 1 else kwargs["dim"]
+                if dim % source.ndim == source.ndim - 1:
+                    raise ValueError("Cannot index-select the flattened simplex event dimension")
+            return source._preserve_layout(spec)
+        return spec
 
 
 class NativeRaceTorchRLEnv(EnvBase):
@@ -134,8 +206,12 @@ class NativeRaceTorchRLEnv(EnvBase):
         if self.categorical:
             action_spec = Categorical(task.n_skills, shape=action_shape, dtype=torch.int64, device=self.device)
         elif self.hierarchical:
-            action_spec = (_Simplex(0, 1, shape=action_shape, dtype=torch.float32, device=self.device)
-                           if task.action_contract.simplex else real(action_shape))
+            if task.action_contract.simplex:
+                width = task.n_skills if task.action_contract.layerwise else None
+                action_spec = _Simplex(0, 1, shape=action_shape, dtype=torch.float32,
+                                       device=self.device, simplex_width=width)
+            else:
+                action_spec = real(action_shape)
         else:
             action_spec = Bounded(-1, 1, shape=action_shape, dtype=torch.float32, device=self.device)
         self.action_spec = Composite(agents=Composite(

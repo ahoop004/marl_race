@@ -168,8 +168,9 @@ class CompositionSelector:
         if self.coefficients is not None:
             return CompositionExecution(self.coefficients)
         if self.spec.simplex:
-            concentration = np.full(self.spec.action_dim, self.initialization['concentration'])
-            return CompositionExecution(self.rng.dirichlet(concentration).astype(np.float32))
+            concentration = np.full(self.n_skills, self.initialization['concentration'])
+            coefficients = self.rng.dirichlet(concentration, size=self.spec.layer_shape or None)
+            return CompositionExecution(coefficients.astype(np.float32))
         latent = self.rng.normal(self.initialization['latent_mean'], self.initialization['latent_std'],
                                  size=self.spec.action_dim).astype(np.float32)
         return CompositionExecution(execution_coefficients(coefficient_transform(latent, self.spec, self.temperature), self.spec))

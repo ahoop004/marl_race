@@ -11,7 +11,8 @@ import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torch.distributions import Dirichlet, Independent, Normal
+from torch.distributions import Dirichlet, Independent, Normal, TransformedDistribution
+from torch.distributions.transforms import ReshapeTransform
 
 from agents.common.networks import build_head, model_spec
 
@@ -35,8 +36,11 @@ class CompositionSpec:
 
     @property
     def contract(self):
-        return {key: getattr(self, key) for key in (
+        contract = {key: getattr(self, key) for key in (
             'sampled_action', 'coefficient_constraint', 'backend', 'entropy_convention')}
+        if self.layerwise and self.simplex:
+            contract['likelihood'] = self.likelihood
+        return contract
 
     @property
     def categorical(self):
@@ -64,8 +68,10 @@ class CompositionSpec:
             raise ValueError('Layer-wise composition requires the frozen bank layer mapping')
         n_layers = len(self.layers)
         width = self.action_dim // n_layers
+        action_key = 'sampled_action_shape' if self.simplex else 'latent_shape'
+        execution_width = width if self.simplex else width + 1
         return {'granularity': self.granularity, 'adapted_layers': list(self.layers),
-                'latent_shape': [n_layers, width], 'execution_shape': [n_layers, width + 1],
+                action_key: [n_layers, width], 'execution_shape': [n_layers, execution_width],
                 'order': 'layer_then_manifest',
                 'observation_history': 'flattened_execution_coefficients',
                 'dominant_routing': 'argmax_mean_absolute_coefficient_across_layers'}
@@ -96,29 +102,33 @@ def composition_spec(config, *, layers=(), n_skills=None):
         spec = replace(spec, backend='action_mixture')
         if config.get('influence_every', 0) != 0:
             raise ValueError('Layer influence sampling requires the shared_residual backend')
-    if any(config.get(key) not in (None, value) for key, value in spec.contract.items()):
-        raise ValueError('Composition distribution, action, constraint, entropy and backend contract disagree')
     granularity = config.get('granularity', 'global')
     if granularity == 'layerwise':
-        if spec.backend != 'shared_residual' or spec.sampled_action != 'gaussian_latent':
-            raise ValueError('Layer-wise composition requires a Gaussian distribution and shared_residual')
+        if spec.backend != 'shared_residual':
+            raise ValueError('Layer-wise composition requires a continuous distribution and shared_residual')
         layers = tuple(layers)
         if layers and (n_skills is None or n_skills < 2):
             raise ValueError('Layer-wise composition requires a base and at least one specialist')
         # Configuration validation can select the mode before the task opens the bank.
-        action_dim = len(layers) * (n_skills - 1) if layers else 0
-        return replace(spec, action_dim=action_dim, granularity=granularity, layers=layers)
-    if granularity != 'global':
+        action_dim = len(layers) * (n_skills if spec.simplex else n_skills - 1) if layers else 0
+        spec = replace(spec, action_dim=action_dim, granularity=granularity, layers=layers)
+        if spec.simplex:
+            spec = replace(spec, likelihood='composition_joint_layerwise_dirichlet',
+                           entropy_convention='layerwise_dirichlet_differential_sum',
+                           entropy='layerwise_dirichlet_differential_sum_v1')
+    elif granularity != 'global':
         raise ValueError(f'Unknown composition granularity: {granularity!r}')
+    if any(config.get(key) not in (None, value) for key, value in spec.contract.items()):
+        raise ValueError('Composition distribution, action, constraint, entropy and backend contract disagree')
     return spec
 
 
 def coefficient_transform(action, spec, temperature=1.):
     """Transform sampled actions on the action's current backend."""
-    if spec.simplex:
-        return action
     if spec.layerwise:
         action = action.reshape(*action.shape[:-1], len(spec.layers), spec.action_dim // len(spec.layers))
+    if spec.simplex:
+        return action
     tensor = isinstance(action, torch.Tensor)
     if spec.convex:
         zero = torch.zeros_like(action[..., :1]) if tensor else np.zeros_like(action[..., :1])
@@ -143,6 +153,29 @@ class CompositionDirichlet(Dirichlet):
         return self.mean
 
     deterministic_sample = mode
+
+
+class LayerwiseCompositionDirichlet(TransformedDistribution):
+    """Independent Dirichlet simplexes exposed as a single flat PPO event."""
+    def __init__(self, concentration, *, n_layers, validate_args=None):
+        layers = concentration.unflatten(-1, (n_layers, concentration.shape[-1] // n_layers))
+        base = Independent(CompositionDirichlet(layers, validate_args=validate_args), 1)
+        super().__init__(base, ReshapeTransform(layers.shape[-2:], concentration.shape[-1:]),
+                         validate_args=validate_args)
+
+    def expand(self, batch_shape, _instance=None):
+        instance = self._get_checked_instance(type(self), _instance)
+        return super().expand(batch_shape, _instance=instance)
+
+    @property
+    def mean(self):
+        return self.base_dist.mean.flatten(-2)
+
+    mode = deterministic_sample = mean
+
+    def entropy(self):
+        # Flattening preserves the entropy of the independent simplexes.
+        return self.base_dist.entropy()
 
 
 @dataclass(frozen=True)
@@ -250,6 +283,8 @@ class CompositionActor(nn.Module):
 
     def distribution(self, *parameters):
         if self.spec.simplex:
+            if self.spec.layerwise:
+                return LayerwiseCompositionDirichlet(parameters[0], n_layers=len(self.spec.layers))
             return CompositionDirichlet(parameters[0])
         return Independent(Normal(*parameters), 1)
 
@@ -258,7 +293,8 @@ class CompositionActor(nn.Module):
 
     def representative(self, *parameters):
         if self.spec.simplex:
-            return parameters[0] / parameters[0].sum(-1, keepdim=True)
+            concentration = coefficient_transform(parameters[0], self.spec)
+            return (concentration / concentration.sum(-1, keepdim=True)).reshape_as(parameters[0])
         return parameters[0]
 
     def coefficients(self, action, *, temperature=None):
@@ -276,9 +312,11 @@ class CompositionActor(nn.Module):
             raise ValueError('Invalid composition action shape')
         valid = action.isfinite().all()
         if self.spec.simplex:
-            total = action.sum(-1)
+            total = coefficient_transform(action, self.spec).sum(-1)
             valid &= (action >= 0).all() & torch.isclose(
                 total, torch.ones_like(total), atol=1e-5, rtol=1e-5).all()
+            if self.spec.layerwise:
+                valid &= (action <= 1).all()
         return valid
 
     @torch.no_grad()

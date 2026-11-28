@@ -714,7 +714,7 @@ def arguments():
     composition.add_argument("--action-mixture", action="store_true",
                              help="Run the matched H3 action-space version of an H2 composition sweep")
     composition.add_argument("--layerwise", action="store_true",
-                             help="Run the matched H4 layer-wise version of a Gaussian H2 composition sweep")
+                             help="Run the matched H4 layer-wise version of an H2 composition sweep")
     parser.add_argument("--preflight-only", action="store_true", help="Validate a sweep in temporary storage without Ray cluster startup or training")
     parser.add_argument("--cluster-nodes", type=int, help="Allocation nodes for preflight resource checks")
     parser.add_argument("--cpus-per-node", type=int, help="Allocation CPUs per node for preflight resource checks")
@@ -802,9 +802,8 @@ def main():
         h2_id = spec["experiment_id"] if spec else ""
         arm = h2_id.removeprefix(prefix) if h2_id.startswith(prefix) else None
         if arm not in tuple("abcdefgh"):
-            raise ValueError("--action-mixture requires an H2 composition sweep (A–H)")
-        if args.layerwise and arm in ("a", "b"):
-            raise ValueError("--layerwise requires a Gaussian H2 composition sweep (C–H)")
+            flag = "--layerwise" if args.layerwise else "--action-mixture"
+            raise ValueError(f"{flag} requires an H2 composition sweep (A–H)")
         family, group, override = (
             ("H4", "hierarchical-layerwise", "++hierarchical.composition.granularity=layerwise") if args.layerwise else
             ("H3", "hierarchical-action-mixture", "hierarchical.composition.backend=action_mixture"))

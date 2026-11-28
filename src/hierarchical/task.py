@@ -205,13 +205,15 @@ class HierarchicalTask:
                 validate_execution_coefficients(action, self.action_contract, self.n_skills)
                 coefficients = action.astype(np.float32, copy=True)
                 # The evaluation runner does not optimize this synthetic action.
-                action = coefficients if self.action_contract.simplex else coefficients[..., 1:].reshape(-1)
+                action = (coefficients if self.action_contract.simplex else coefficients[..., 1:]).reshape(-1)
             elif action.shape != (self.action_dim,) or not np.isfinite(action).all():
                 raise ValueError('Invalid composition action')
             elif self.action_contract.simplex:
-                if np.any(action < 0) or not np.isclose(action.sum(), 1., atol=1e-5):
-                    raise ValueError('Dirichlet action must lie on the simplex')
-                coefficients = action.astype(np.float32, copy=True)
+                simplex = coefficient_transform(action, self.action_contract)
+                if (np.any(simplex < 0) or (self.action_contract.layerwise and np.any(simplex > 1))
+                        or not np.isclose(simplex.sum(axis=-1), 1., atol=1e-5).all()):
+                    raise ValueError('Dirichlet action must lie on the simplex in each coefficient vector')
+                coefficients = simplex.astype(np.float32, copy=True)
             else:
                 coefficients = coefficient_transform(
                     action, self.action_contract, self.temperature).astype(np.float32, copy=False)
