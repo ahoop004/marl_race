@@ -1,10 +1,10 @@
 """Offline summaries of existing evaluation reports; never executes policies."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 from hashlib import sha256
 from html import escape
 import json
-from math import sqrt
+from math import log, sqrt
 from pathlib import Path
 import statistics
 
@@ -51,6 +51,9 @@ def _evaluation_identity(report, record, hierarchy, path, protocol_key, bank):
     )
     if layout := actor.get('composition_layout') or hierarchy.get('composition_layout'):
         fields.update(granularity=layout['granularity'], adapted_layers='|'.join(layout['adapted_layers']))
+    if duration := actor.get('duration') or hierarchy.get('duration'):
+        fields.update(duration_mode=duration['mode'],
+                      duration_choices='|'.join(map(str, duration['choices_ll_decisions'])))
     # Legacy reports without a policy identity must not pool just because their paths share a directory.
     fallback = None if checkpoint_hash or checkpoint or actor.get('method') else str(Path(path).resolve())
     key = _fingerprint((fields, actor, fallback))[:16]
@@ -93,7 +96,36 @@ def _inference_comparison(groups, configurations):
         if disagreement:
             values, decisions = zip(*disagreement)
             summary['cross_layer_mean_pairwise_l1'] = statistics.fmean(values, decisions)
+        summary.update(duration_summary(rows))
         yield {'method': method, 'map': map_id, 'episodes': len(rows), **configurations[method], **summary}
+
+
+def duration_summary(rows):
+    """Pool duration counts and weight rates by the corresponding episode exposure."""
+    rows = [row for row in rows if 'duration/mean_requested_ll_decisions' in row]
+    if not rows:
+        return {}
+    counts = Counter()
+    prefixes = ('duration/requested_count/', 'duration/actual_count/', 'duration/execution_ll_decisions/',
+                'duration/geometry_ll_decisions/')
+    for row in rows:
+        counts.update({key: value for key, value in row.items() if key.startswith(prefixes)})
+    requested = [value for key, value in counts.items() if key.startswith(prefixes[0]) and value]
+    decisions = sum(requested)
+    result = dict(counts)
+    result['duration/selection_entropy'] = -sum((n / decisions) * log(n / decisions) for n in requested)
+    for key in ('mean_requested_ll_decisions', 'mean_actual_ll_decisions', 'early_termination_fraction',
+                'joint_policy_entropy'):
+        samples = [(row[f'duration/{key}'], row['hierarchical/hl_decisions'])
+                   for row in rows if f'duration/{key}' in row]
+        if samples:
+            values, weights = zip(*samples)
+            result[f'duration/{key}'] = statistics.fmean(values, weights)
+    for rate, exposure in (('ll_decision', 'll_decisions'), ('simulated_second', 'elapsed_simulated_seconds'),
+                           ('metre', 'forward_centerline_progress_m')):
+        total = sum(row[f'hierarchical/{exposure}'] for row in rows)
+        result[f'duration/hl_decisions_per_{rate}'] = decisions / total if total else 0.
+    return result
 
 
 def _is_composition(hierarchy):
@@ -347,6 +379,12 @@ def summarize(paths):
             metrics = hierarchy.get('metrics', {})
             if 'granularity' in fields:
                 row['granularity'] = fields['granularity']
+            if 'duration_mode' in fields:
+                row['duration_mode'] = fields['duration_mode']
+                row.update({key: val for key, val in metrics.items() if key.startswith('duration/')
+                            or key in ('hierarchical/hl_decisions', 'hierarchical/ll_decisions',
+                                       'hierarchical/elapsed_simulated_seconds',
+                                       'hierarchical/forward_centerline_progress_m')})
             row.update(collision_observed=record.get('collision_observed'),
                 valid_lap_time_s=entry.get('mean_valid_lap_time_s'),
                 valid_lap_count=entry.get('valid_laps', 1),
@@ -635,6 +673,9 @@ def _continual_values(report):
     for key in ('training_seconds', 'wall_seconds'):
         values[f'efficiency/{key}'] = report.get('efficiency', {}).get(key)
     values['efficiency/ll_environment_steps'] = report['completed_stages'][-1]['global_steps']
+    if report.get('duration'):
+        values.update({f'efficiency/{key}': value for key, value in report.get('counts', {}).items()
+                       if key != 'll_decisions'})
     return values
 
 
@@ -714,13 +755,17 @@ def write_multi_seed_reports(paths, output):
 
             backend = composition_spec(hierarchy.get('composition', {})).backend
         layout = report.get('composition_layout')
+        duration = report.get('duration')
         identity = (config, revision, backend, layout) if layout else (config, revision, backend)
+        if duration:
+            identity += (duration,)
         group = f'{experiment.get("name", "experiment")} [{_fingerprint(identity)[:16]}]'
         if training_seed in seeds[group]:
             raise ValueError(f'{group}: multiple completed runs for training seed {training_seed}')
         seeds[group].add(training_seed)
         granularity = (layout or hierarchy.get('composition') or {}).get('granularity', 'global')
-        metadata = dict(backend=backend, granularity=granularity if backend else None)
+        metadata = dict(backend=backend, granularity=granularity if backend else None,
+                        duration_mode=(duration or {}).get('mode', hierarchy.get('duration_mode', 'fixed')) if backend else None)
         run.update(group=group, status='completed', **metadata)
         configurations[group] = metadata
         for metric, value in _continual_values(report).items():
@@ -736,10 +781,11 @@ def write_multi_seed_reports(paths, output):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     tables = dict(multi_seed_runs=runs, multi_seed_values=values, multi_seed_summary=totals)
-    run_fields = ('path', 'training_seed', 'group', 'backend', 'granularity', 'status')
+    run_fields = ('path', 'training_seed', 'group', 'backend', 'granularity', 'duration_mode', 'status')
     _write_csvs(tables, output, columns=dict(multi_seed_runs=run_fields,
         multi_seed_values=(*run_fields, 'metric', 'value'),
-        multi_seed_summary=('group', 'backend', 'granularity', 'metric', 'training_seeds', 'observed_seeds', 'mean', 'sample_std')))
+        multi_seed_summary=('group', 'backend', 'granularity', 'duration_mode', 'metric',
+                            'training_seeds', 'observed_seeds', 'mean', 'sample_std')))
     return tables
 
 

@@ -178,7 +178,9 @@ def _run_evaluation(
         actor_identity = getattr(agent, "identity", None)
         if hierarchical:
             actor_identity = {"method": "learned_categorical" if task.categorical else "learned_composition",
-                              "skills": task.bank.manifest, "interval": task.executor.interval}
+                              "skills": task.bank.manifest,
+                              **({"duration": task.duration_layout} if task.duration_layout
+                                 else {"interval": task.executor.interval})}
             if not task.categorical:
                 actor_identity.update(distribution=task.distribution,
                                       coefficient_constraint=task.action_contract.coefficient_constraint)

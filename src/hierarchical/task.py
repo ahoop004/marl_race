@@ -1,4 +1,5 @@
 """Single-agent macro decisions around RaceTask."""
+from collections import Counter
 from dataclasses import replace
 import json
 import time
@@ -7,8 +8,8 @@ import numpy as np
 from env.spaces import SpaceSpec
 from tasks.contracts import TaskStep
 from hierarchical.selectors import SkillExecutor, CompositionExecutor, make_selector, geometry_annotation
-from hierarchical.composition import (CompositionExecution, coefficient_transform, composition_spec,
-                                      execution_coefficients, validate_execution_coefficients)
+from hierarchical.composition import (CompositionExecution, coefficient_transform, hierarchical_action_spec,
+                                      execution_coefficients, valid_duration_index, validate_execution_coefficients)
 
 
 class HierarchicalTask:
@@ -23,8 +24,9 @@ class HierarchicalTask:
         self.distribution = self.composition.get('distribution', 'categorical')
         self.n_skills = len(bank.manifest)
         layers = tuple(entry['layer'] for entry in getattr(bank, 'layer_contract', ()))
-        self.action_contract = composition_spec(self.composition, layers=layers, n_skills=self.n_skills)
+        self.action_contract = hierarchical_action_spec(config, layers=layers, n_skills=self.n_skills)
         self.composition_layout = self.action_contract.layout if self.action_contract.layerwise else None
+        self.duration_layout = self.action_contract.duration_layout
         self.categorical = self.action_contract.categorical
         self.backend = self.action_contract.backend
         self.temperature = float(self.composition.get('temperature', 1.))
@@ -102,6 +104,8 @@ class HierarchicalTask:
             if self.composition_layout:
                 contract['extensions'][0] = 'previous_layerwise_composition_coefficients'
                 contract['composition_layout'] = self.composition_layout
+            if self.duration_layout:
+                contract['duration'] = self.duration_layout
         space = self.action_space(self.aid)
         return replace(original, observation_dims={self.aid: self.dim},
             observation_contracts={self.aid: contract},
@@ -113,6 +117,9 @@ class HierarchicalTask:
     def action_space(self, agent):
         if self.categorical:
             return SpaceSpec((1,), 0, self.n_skills - 1, dtype=np.int64)
+        if durations := self.action_contract.durations:
+            return SpaceSpec((self.action_dim,), [-np.inf] * (self.action_dim - 1) + [0],
+                             [np.inf] * (self.action_dim - 1) + [len(durations) - 1])
         return SpaceSpec((self.action_dim,), 0 if self.action_contract.simplex else -np.inf,
                          1 if self.action_contract.simplex else np.inf)
 
@@ -159,6 +166,13 @@ class HierarchicalTask:
             self.layer_transition_counts = np.zeros((*shape, self.n_skills), dtype=np.int64)
             self.layer_disagreement = 0.
         self.influence_sums, self.influence_count = {}, 0
+        if self.duration_layout:
+            self.requested_durations = Counter(dict.fromkeys(self.action_contract.durations, 0))
+            self.actual_durations = Counter()
+            self.duration_execution = Counter()
+            self.duration_by_geometry = Counter()
+            self.early_macros = self.duration_entropy_samples = 0
+            self.joint_entropy_sum = 0.
         self.previous_physical_action = None
         self.fallback_counts = {}
         self.dwell_times = []
@@ -180,7 +194,8 @@ class HierarchicalTask:
         self.selector_seed = int(self.selector_rng.integers(0, 2**63))
         self.selector = self._make_selector(self.selector_seed)
         self.annotations = None
-        if (self.categorical and self.selector is not None) or self.config.get('record_trajectory', False):
+        if ((self.categorical and self.selector is not None) or self.duration_layout
+                or self.config.get('record_trajectory', False)):
             path = self.task.env.yaml_path.with_name(self.task.env.yaml_path.stem + '_metadata.json')
             if path.exists():
                 self.annotations = json.loads(path.read_text())
@@ -194,8 +209,26 @@ class HierarchicalTask:
             raise ValueError('Supply exactly the active solo skill action')
         selected = actions[self.aid]
         record_trajectory = self.config.get('record_trajectory', False)
-        evaluation_coefficients = selected.coefficients if isinstance(selected, CompositionExecution) else None
+        evaluation = isinstance(selected, CompositionExecution)
+        evaluation_coefficients = selected.coefficients if evaluation else None
         action = np.asarray(evaluation_coefficients if evaluation_coefficients is not None else selected)
+        requested = self.executor.interval
+        entropy = None
+        if durations := self.action_contract.durations:
+            if evaluation:
+                index, entropy = selected.duration_index, selected.joint_entropy
+                if type(index) is not int or entropy is not None and not np.isfinite(entropy):
+                    raise ValueError('Invalid evaluation duration index or joint entropy')
+            else:
+                if (action.shape != (self.action_dim,) or action.dtype.kind not in 'fiu'
+                        or not np.isfinite(action).all()):
+                    raise ValueError('Invalid composition action')
+                index = action[-1]
+            if not valid_duration_index(index, len(durations)):
+                raise ValueError('Invalid categorical duration index')
+            requested = durations[int(index)]
+        elif evaluation and selected.duration_index is not None:
+            raise ValueError('Duration indices require learned duration')
         if self.categorical:
             if action.shape != (1,) or action.dtype.kind not in 'iu' or not 0 <= action[0] < self.n_skills:
                 raise ValueError('HL action requires one valid integer skill ID')
@@ -206,6 +239,8 @@ class HierarchicalTask:
                 coefficients = action.astype(np.float32, copy=True)
                 # The evaluation runner does not optimize this synthetic action.
                 action = (coefficients if self.action_contract.simplex else coefficients[..., 1:]).reshape(-1)
+                if durations:
+                    action = np.append(action, np.float32(index))
             elif action.shape != (self.action_dim,) or not np.isfinite(action).all():
                 raise ValueError('Invalid composition action')
             elif self.action_contract.simplex:
@@ -243,7 +278,7 @@ class HierarchicalTask:
         if old >= 0:
             self.transitions[old, skill] += 1
         reward, components, substeps = 0., {}, []
-        for i in range(self.executor.interval):
+        for i in range(requested):
             previous_action = self.executor.last_action.copy()
             inference_started = time.perf_counter()
             if not self.categorical and self.influence_every and i == 0 and self.episode_hl % self.influence_every == 0:
@@ -277,9 +312,14 @@ class HierarchicalTask:
                 self.last_position = position.copy()
             self.distance += distance
             self.skill_distance[skill] += distance
+            if record_trajectory or (self.duration_layout and self.annotations):
+                annotation = geometry_annotation(self.annotations, decision.info.get('centerline', {}).get('s', 0.),
+                                                 self.bank.manifest[skill]['name'])
+                if self.duration_layout and annotation['geometry'] != 'unknown':
+                    self.duration_by_geometry[annotation['geometry'], requested] += 1
             if record_trajectory:
                 state = result.substeps[-1].facts.agent_states[self.aid]
-                self.trace.append({**geometry_annotation(self.annotations, decision.info.get('centerline', {}).get('s', 0.), self.bank.manifest[skill]['name']),
+                self.trace.append({**annotation,
                     'timestamp': self.elapsed, 'decision_dt': result.elapsed_seconds, 'distance_m': self.distance, 'forward_centerline_progress_m': self.distance, 'before_forward_centerline_progress_m': before_distance, 'x': float(state.pose[0]), 'y': float(state.pose[1]),
                     **({'skill': skill} if self.categorical else
                        {'dominant_option': skill, 'hl_decision_index': self.episode_hl}), 'action': ll_action.tolist(),
@@ -310,6 +350,16 @@ class HierarchicalTask:
             macro = self.composition_trace[-1]
             macro.update(duration_ll_decisions=k, duration_seconds=self.elapsed - macro['timestamp'],
                          end_forward_centerline_progress_m=self.distance)
+            if durations:
+                macro['requested_duration_ll_decisions'] = requested
+        if durations:
+            self.requested_durations[requested] += 1
+            self.actual_durations[k] += 1
+            self.duration_execution[requested] += k
+            self.early_macros += k < requested
+            if entropy is not None:
+                self.joint_entropy_sum += entropy
+                self.duration_entropy_samples += 1
         self.episode_macro_return += reward
         self.last_duration = k
         self.total_ll += k
@@ -319,6 +369,8 @@ class HierarchicalTask:
         self.total_seconds += sum(s.timestep for s in substeps)
         transition_info = ({'skill': skill, 'switches': self.executor.state.switches} if self.categorical else
                            {'dominant_option': skill, 'dominant_transitions': self.executor.state.switches})
+        if durations:
+            transition_info['requested_duration'] = requested
         final = replace(decision, observation=before.observations[self.aid],
             action_normalized=np.array([skill], dtype=np.int64) if self.categorical else action.copy(), individual_reward=reward,
             reward_components=components, next_observation=self.observation(decision.next_observation),
@@ -404,6 +456,25 @@ class HierarchicalTask:
             for reason, count in self.fallback_counts.items():
                 metrics[f'hierarchical/geometry_fallback_count/{reason}'] = count
         metrics['hierarchical/bank_tensor_storage_bytes'] = self.bank.accounting()['tensor_bytes']
+        if self.duration_layout and self.episode_hl:
+            n = self.episode_hl
+            probabilities = np.asarray(list(self.requested_durations.values()), dtype=float) / n
+            positive = probabilities[probabilities > 0]
+            metrics.update({
+                'duration/mean_requested_ll_decisions': sum(k * v for k, v in self.requested_durations.items()) / n,
+                'duration/mean_actual_ll_decisions': self.episode_ll / n,
+                'duration/early_termination_fraction': self.early_macros / n,
+                'duration/selection_entropy': float(-np.sum(positive * np.log(positive))),
+                'duration/hl_decisions_per_ll_decision': n / self.episode_ll,
+                'duration/hl_decisions_per_simulated_second': n / self.elapsed if self.elapsed else 0.,
+                'duration/hl_decisions_per_metre': n / self.distance if self.distance else 0.,
+                **{f'duration/requested_count/{k}': v for k, v in self.requested_durations.items()},
+                **{f'duration/actual_count/{k}': v for k, v in self.actual_durations.items()},
+                **{f'duration/execution_ll_decisions/{k}': v for k, v in self.duration_execution.items()},
+                **{f'duration/geometry_ll_decisions/{g}/{k}': v for (g, k), v in self.duration_by_geometry.items()},
+            })
+            if self.duration_entropy_samples:
+                metrics['duration/joint_policy_entropy'] = self.joint_entropy_sum / self.duration_entropy_samples
         if self.backend == 'action_mixture':
             decisions = max(self.episode_ll, 1)
             metrics['hierarchical/ll_policy_forward_passes_per_decision'] = self.executor.forward_passes / decisions

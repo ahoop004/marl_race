@@ -14,12 +14,12 @@ from adapters.rewards import RewardMapping
 from tasks import RaceTaskProtocol, TaskSnapshot, TaskStep
 
 
-class _SimplexMeta(type(Bounded)):
+class _ContinuousSpecMeta(type(Bounded)):
     # Bounded's factory normally replaces subclasses with BoundedContinuous.
     __call__ = ABCMeta.__call__
 
 
-class _Simplex(BoundedContinuous, metaclass=_SimplexMeta):
+class _Simplex(BoundedContinuous, metaclass=_ContinuousSpecMeta):
     def __init__(self, *args, simplex_width=None, **kwargs):
         super().__init__(*args, **kwargs)
         if simplex_width is not None and (
@@ -107,6 +107,34 @@ class _Simplex(BoundedContinuous, metaclass=_SimplexMeta):
                     raise ValueError("Cannot index-select the flattened simplex event dimension")
             return source._preserve_layout(spec)
         return spec
+
+
+class _CompositionWithDuration(BoundedContinuous, metaclass=_ContinuousSpecMeta):
+    """Gaussian latents followed by one categorical ID in the same float tensor."""
+    def rand(self, shape=None):
+        value = self.zero(shape)
+        value[..., :-1].normal_()
+        n_choices = int(self.high.flatten()[-1]) + 1
+        value[..., -1] = torch.randint(n_choices, value.shape[:-1], device=value.device)
+        return value
+
+    def is_in(self, value):
+        if not value.ndim or value.shape[-1] != self.shape[-1]:
+            return False
+        return (super().is_in(value) and torch.isfinite(value).all()
+                and (value[..., -1] == value[..., -1].trunc()).all())
+
+    def _project(self, value):
+        result = super()._project(value.nan_to_num())
+        index = result[..., -1]
+        index.masked_fill_(index != index.trunc(), 0)
+        return result
+
+    def to(self, dest):
+        spec = super().to(dest)
+        if spec is self:
+            return self
+        return type(self)(spec.low, spec.high, shape=spec.shape, dtype=spec.dtype, device=spec.device)
 
 
 class NativeRaceTorchRLEnv(EnvBase):
@@ -206,7 +234,11 @@ class NativeRaceTorchRLEnv(EnvBase):
         if self.categorical:
             action_spec = Categorical(task.n_skills, shape=action_shape, dtype=torch.int64, device=self.device)
         elif self.hierarchical:
-            if task.action_contract.simplex:
+            if task.action_contract.durations:
+                bounds = task.action_space(self.agent_ids[0])
+                action_spec = _CompositionWithDuration(
+                    bounds.low[None], bounds.high[None], shape=action_shape, dtype=torch.float32, device=self.device)
+            elif task.action_contract.simplex:
                 width = task.n_skills if task.action_contract.layerwise else None
                 action_spec = _Simplex(0, 1, shape=action_shape, dtype=torch.float32,
                                        device=self.device, simplex_width=width)

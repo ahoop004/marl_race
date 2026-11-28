@@ -48,10 +48,10 @@ def learner_params(scenario, spec, algorithm):
     focal = spec.agent_ids[0]
     params = resolve_training_params(scenario["agents"][focal], scenario)
     if scenario.get("hierarchical", {}).get("enabled", False):
-        from hierarchical.composition import composition_spec
+        from hierarchical.composition import hierarchical_action_spec
         params["hierarchical"] = scenario["hierarchical"]
         composition = scenario["hierarchical"].get("composition", {})
-        distribution = composition_spec(composition)
+        distribution = hierarchical_action_spec(scenario["hierarchical"])
         params["_action_contract"] = {"type": distribution.likelihood if distribution.categorical else "residual_composition_v1",
             "skills": [entry["name"] for entry in scenario["hierarchical"]["bank"]["skills"]]}
         if not distribution.categorical:
@@ -61,6 +61,8 @@ def learner_params(scenario, spec, algorithm):
         if distribution.layerwise:
             params["_action_contract"].update(type="layerwise_residual_composition_v1",
                 composition_layout=spec.observation_contracts[focal]["composition_layout"])
+        if distribution.durations:
+            params["_action_contract"].update(type="adaptive_residual_composition_v1", duration=distribution.duration_layout)
     params["_agent_ids"] = list(spec.agent_ids)
     params["_observation_contract"] = spec.observation_contracts[focal]
     if algorithm == "mappo":

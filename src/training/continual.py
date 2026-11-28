@@ -436,6 +436,11 @@ class ContinualHook(TrainingHook):
                                             for row in hierarchy) / len(hierarchy))
             if layout := hierarchy[0].get("composition_layout"):
                 summary["hierarchical_diagnostics"]["composition_layout"] = layout
+            if duration := hierarchy[0].get("duration"):
+                from hierarchical.reporting import duration_summary
+
+                summary["hierarchical_diagnostics"]["duration"] = duration
+                summary["duration_diagnostics"] = duration_summary([row["metrics"] for row in hierarchy])
             if composition:
                 summary['hierarchical_diagnostics']['mean_dominant_transitions'] = sum(
                     row['metrics']['composition/dominant_transitions'] for row in hierarchy) / len(hierarchy)
@@ -446,7 +451,7 @@ class ContinualHook(TrainingHook):
                 summary['hierarchical_diagnostics']['dominant_option_proportions'] = summary['hierarchical_diagnostics'].pop('selection_proportions')
                 summary['hierarchical_diagnostics']['dominant_option_entropy'] = summary['hierarchical_diagnostics'].pop('selection_entropy')
                 action_mixture = hierarchy[0]["backend"] == "action_mixture"
-                if action_mixture or layout:
+                if action_mixture or layout or duration:
                     rows = [row["metrics"] for row in hierarchy]
                     ll = sum(row["hierarchical/ll_decisions"] for row in rows)
                     diagnostics = summary["hierarchical_diagnostics"]
@@ -479,7 +484,8 @@ class ContinualHook(TrainingHook):
                 f"eval/cl/{name}/hierarchical/{key}": value for key, value in diagnostics.items()
                 if type(value) in (int, float)}, **{
                 f"eval/cl/{name}/composition/{key}": value for key, value in summary.get('composition_diagnostics', {}).items()
-                if type(value) in (int, float)}})
+                if type(value) in (int, float)}, **{
+                f"eval/cl/{name}/{key}": value for key, value in summary.get("duration_diagnostics", {}).items()}})
         return summary
 
     def _record_curve(self, results, *, task_steps=None, task_index=None, global_steps=None, policy_version=None):
@@ -543,8 +549,14 @@ class ContinualHook(TrainingHook):
                 recovery="partial episodes discarded; per-family map/spawn/friction schedules restart at seed"))
         if self.backend:
             results["hierarchical_backend"] = self.backend
-            if layout := self.spec.observation_contracts[self.spec.agent_ids[0]].get("composition_layout"):
+            observation = self.spec.observation_contracts[self.spec.agent_ids[0]]
+            if layout := observation.get("composition_layout"):
                 results["composition_layout"] = layout
+            if duration := observation.get("duration"):
+                results["duration"] = duration
+                results["counts"] = dict(ll_decisions=progress["environment_steps"], hl_decisions=progress["agent_steps"],
+                    optimizer_updates=progress["updates"], optimizer_steps=progress["optimizer_steps"],
+                    stage_overshoot_ll_decisions=sum(stage["overshoot"] for stage in self.stages))
         if self.explicit_tasks:
             domains = sorted({task["domain"] for task in self.tasks})
             results["domain_transitions"] = [dict(after_task=i, source=self.tasks[i - 1]["domain"],

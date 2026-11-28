@@ -15,7 +15,7 @@ from agents.common.optimization import make_objective
 from agents.torchrl_rollouts import rollout_groups, transfer_rollout_group, batch_gae
 from agents.torchrl_updates import (PPO_OPTIMIZATION_KEYS, PPO_OPTIONAL_OPTIMIZATION_KEYS,
                                    optimize_ppo)
-from hierarchical.composition import CompositionDirichlet, LayerwiseCompositionDirichlet
+from hierarchical.composition import CompositionDirichlet, GaussianCategorical, LayerwiseCompositionDirichlet
 
 
 class _PolicyParameters(torch.nn.Module):
@@ -26,8 +26,8 @@ class _PolicyParameters(torch.nn.Module):
     def forward(self, observation):
         if getattr(self.actor, "categorical", False) or getattr(getattr(self.actor, "spec", None), "simplex", False):
             return self.actor(observation)[0]
-        mean, scale = self.actor(observation)
-        return mean, scale.expand_as(mean)
+        mean, scale, *extra = self.actor(observation)
+        return mean, scale.expand_as(mean), *extra
 
 
 class _Value(torch.nn.Module):
@@ -77,11 +77,16 @@ class TorchRLPPOAgent(PPOPolicy):
             raise ValueError("PPO rollout size, epochs, and batch size must be positive")
         categorical = getattr(self.actor, "categorical", False)
         dirichlet = getattr(getattr(self.actor, "spec", None), "simplex", False)
+        adaptive = getattr(getattr(self.actor, "spec", None), "durations", ())
         keys = ["logits"] if categorical else ["concentration"] if dirichlet else ["loc", "scale"]
+        if adaptive:
+            keys.append("duration_logits")
         parameters = TensorDictModule(_PolicyParameters(self.actor), in_keys=["observation"], out_keys=keys)
         from hierarchical.policy import SkillDistribution
         distribution_class = SkillDistribution if categorical else CompositionDirichlet if dirichlet else IndependentNormal
         distribution_kwargs = None
+        if adaptive:
+            distribution_class = GaussianCategorical
         if dirichlet and self.actor.spec.layerwise:
             distribution_class = LayerwiseCompositionDirichlet
             distribution_kwargs = {"n_layers": len(self.actor.spec.layers)}

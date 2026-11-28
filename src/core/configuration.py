@@ -156,11 +156,11 @@ def validate_configuration(config):
     hierarchical = config.get("hierarchical", {}).get("enabled", False)
     expected_distribution = "tanh_normal"
     if hierarchical:
-        from hierarchical.composition import composition_spec, inference_settings
+        from hierarchical.composition import hierarchical_action_spec, inference_settings
         try:
             hierarchy = config["hierarchical"]
             composition = hierarchy.get("composition", {})
-            distribution = composition_spec(composition)
+            distribution = hierarchical_action_spec(hierarchy)
             if not distribution.categorical and hierarchy.get("selector", {}).get("type", "learned") == "learned":
                 inference_settings(composition)
         except ValueError as exc:

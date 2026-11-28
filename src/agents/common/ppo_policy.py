@@ -73,23 +73,29 @@ class PPOPolicy(OnPolicyOptimizationSettings):
             if self.lora_config:
                 raise ValueError("HL PPO cannot adapt the frozen driving skills")
             from hierarchical.policy import CategoricalActor
-            from hierarchical.composition import CompositionActor, composition_spec, inference_settings
+            from hierarchical.composition import CompositionActor, hierarchical_action_spec, inference_settings
             composition = self.hierarchical.get("composition", {})
             n_skills = len(self.hierarchical["bank"]["skills"])
             layers = tuple(entry["layer"] for entry in (self.observation_contract or {}).get("residual_layers", ()))
-            distribution = composition_spec(composition, layers=layers, n_skills=n_skills)
+            distribution = hierarchical_action_spec(self.hierarchical, layers=layers, n_skills=n_skills)
             if distribution.layerwise and (distribution.action_dim != self.action_dim
                     or distribution.layout != self.observation_contract.get("composition_layout")
                     or distribution.layout != self.action_contract.get("composition_layout")):
                 raise ValueError("Layer-wise learner action and observation layouts must match the frozen bank")
+            if distribution.durations and (distribution.action_dim != self.action_dim
+                    or distribution.duration_layout != self.observation_contract.get("duration")
+                    or distribution.duration_layout != self.action_contract.get("duration")):
+                raise ValueError("Learner action and observation contracts must match the requested duration layout")
             self.actor = (CategoricalActor(obs_dim, n_skills, self.network_config)
                           if distribution.categorical else CompositionActor(
-                              obs_dim, n_skills, self.network_config, composition, layers=layers)).to(self.device)
+                              obs_dim, n_skills, self.network_config, composition, spec=distribution)).to(self.device)
             # References and hashes only: the task owns the frozen actors.
             from hierarchical.bank import PROJECT_ROOT
             from agents.common.checkpoints import checkpoint_sha256
             from pathlib import Path
-            self.hierarchy_contract = {"interval": self.hierarchical["interval"], "gamma_ll": self.gamma, "lambda_ll": self.gae_lambda,
+            duration = ({"duration": distribution.duration_layout} if distribution.durations
+                        else {"interval": self.hierarchical["interval"]})
+            self.hierarchy_contract = {**duration, "gamma_ll": self.gamma, "lambda_ll": self.gae_lambda,
                 "discount_convention": "gamma_ll**k; trace=(gamma_ll*lambda_ll)**k",
                 "skills": [{**entry, "sha256": checkpoint_sha256(
                     Path(entry["checkpoint"]) if Path(entry["checkpoint"]).is_absolute()
@@ -207,8 +213,10 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                 raise RuntimeError("Stochastic composition inference requires an evaluation episode seed")
             obs = torch.as_tensor(np.asarray(observations[aid])[None], dtype=torch.float32, device=self.device)
             with use_inference_rng(self._inference_rng) if self._inference_rng is not None else nullcontext():
-                coefficients = self.actor.inference_coefficients(obs, **self.composition_inference)[0].cpu().numpy()
-            return {aid: CompositionExecution(execution_coefficients(coefficients, self.actor.spec))}
+                coefficients, duration, entropy = self.actor.inference_action(obs, **self.composition_inference)
+            coefficients = execution_coefficients(coefficients[0].cpu().numpy(), self.actor.spec)
+            return {aid: CompositionExecution(coefficients, None if duration is None else int(duration[0]),
+                                               None if entropy is None else float(entropy[0]))}
         return {aid: self.predict(observations[aid])}
 
     save_checkpoint = save_checkpoint

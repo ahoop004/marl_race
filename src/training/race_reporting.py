@@ -165,6 +165,8 @@ class RaceTrainingReports:
             }
             if self.task.composition_layout:
                 metrics["race_record"]["hierarchical"]["composition_layout"] = self.task.composition_layout
+            if self.task.duration_layout:
+                metrics["race_record"]["hierarchical"]["duration"] = self.task.duration_layout
         if (t.algorithm == "ppo" and self.episode_stride == 1
                 and getattr(t.env, "environment_id", None) is None):
             # Preserve PPO's existing episode CSV path and metric contract.

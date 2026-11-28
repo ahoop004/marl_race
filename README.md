@@ -200,6 +200,34 @@ skill with the highest mean absolute coefficient across layers, with ties
 resolved in manifest order. Reports show dominant routing for each layer and
 measure disagreement as the mean pairwise L1 distance between layer coefficient vectors.
 
+### H5 learned decision intervals
+
+Use `--adaptive-duration` with sweep suffix `d` (logistic-normal), `f`
+(positive Gaussian), or `h` (signed Gaussian). H5 inherits the K20 collection
+and PPO batching schedule. It learns the duration of each macro from the
+ordered choices `[1,5,10,20,40]` in low-level decisions. Runs use the
+`hierarchical-adaptive-duration` experiment prefix and W&B group. Repeat
+the flag and any training seed list when restoring.
+
+```bash
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
+  --adaptive-duration --trial-timeout 0 --training-seeds 42,43,44
+
+python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
+  --eval --eval-protocol selection --checkpoint "$H5_CHECKPOINT" \
+  --output-dir outputs/h5_d_selection --set composition_schedule=k20 \
+  --set composition_distribution=logistic_normal --set '++hierarchical.duration_mode=learned'
+```
+
+Use the checkpoint's composition distribution and, for custom choices, its
+ordered `hierarchical.duration_choices` list. Representative and Monte Carlo
+inference use the categorical mode. Stochastic inference samples the duration.
+Top-k and temperature affect only the composition coefficients. Training and
+reports use executed low-level decisions for budgets, rewards and discounts.
+The duration histograms count macro decisions. Execution and geometry
+utilization count actual low-level decisions attributed to the requested choice.
+The same LL budget can produce different numbers of HL samples and PPO updates.
+
 ## Circle PPO pretraining for 20,000 episodes on HPC
 
 `scenarios/ppo_circle_pretrain_20k.yaml` keeps the usual circle-track task,

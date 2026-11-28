@@ -61,10 +61,10 @@ def create_race_task(scenario, *, scenario_dir=None, mode="train", render_mode=N
         )
         if hierarchy.get("enabled", False):
             from hierarchical.bank import shared_adapter_bank, shared_residual_bank
-            from hierarchical.composition import composition_spec
+            from hierarchical.composition import hierarchical_action_spec
             from hierarchical.task import HierarchicalTask
             config = scenario["hierarchical"]
-            backend = composition_spec(config.get("composition", {})).backend
+            backend = hierarchical_action_spec(config).backend
             bank_factory = shared_residual_bank if backend == "shared_residual" else shared_adapter_bank
             bank = bank_factory(config["bank"], spec=task.spec, device="cpu")
             from training.algorithms import resolve_training_params

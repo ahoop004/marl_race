@@ -164,8 +164,8 @@ def build_run_provenance(
     likelihood, entropy = "stored_pre_tanh_v1", "squashed_gaussian_quadrature32_v1"
     hierarchy = scenario.get("hierarchical", {})
     if hierarchy.get("enabled", False):
-        from hierarchical.composition import composition_spec
-        distribution = composition_spec(hierarchy.get("composition", {}))
+        from hierarchical.composition import hierarchical_action_spec
+        distribution = hierarchical_action_spec(hierarchy)
         likelihood, entropy = distribution.likelihood, distribution.entropy
     repo_root = Path(__file__).resolve().parents[2]
     from physics.collision_models import GEOMETRY_COLLISION_VERSION, SWEPT_COLLISION_VERSION

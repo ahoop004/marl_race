@@ -131,9 +131,9 @@ def optimize_ppo(agent, data, *, group=None):
                 metric_keys += [f'{prefix}/concentration/{name}' for prefix in prefixes for name in names]
                 values += [concentration.mean(dim=(0, -1)).flatten(), concentration.mean(dim=0).flatten()]
             else:
-                for stat, parameter in zip(('latent_mean', 'latent_std'), parameters):
+                for stat, parameter in zip(('latent_mean', 'latent_std'), parameters[:2]):
                     metric_keys += [f'composition/{stat}']
-                    metric_keys += [f'composition/{stat}/{i}' for i in range(agent.actor.action_dim)]
+                    metric_keys += [f'composition/{stat}/{i}' for i in range(distribution.composition_dim)]
                     values += [parameter.mean().reshape(1), parameter.mean(dim=0)]
             packed = torch.cat([valid.reshape(1), *values]).cpu().tolist()
             if not packed[0]:
