@@ -73,7 +73,7 @@ class PPOPolicy(OnPolicyOptimizationSettings):
             if self.lora_config:
                 raise ValueError("HL PPO cannot adapt the frozen driving skills")
             from hierarchical.policy import CategoricalActor
-            from hierarchical.composition import CompositionActor, composition_spec
+            from hierarchical.composition import CompositionActor, composition_spec, inference_settings
             composition = self.hierarchical.get("composition", {})
             distribution = composition_spec(composition)
             self.actor = (CategoricalActor(obs_dim, len(self.hierarchical["bank"]["skills"]), self.network_config)
@@ -93,6 +93,8 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                 if expected and expected != entry["sha256"]:
                     raise ValueError(f"Skill {entry['name']}: checkpoint content hash changed")
             if not distribution.categorical:
+                self.composition_inference = inference_settings(composition)
+                self._inference_rng = None
                 self.hierarchy_contract["composition"] = {
                     **{key: value for key, value in composition.items()
                        if not key.startswith("inference_") and key != "influence_every"},
@@ -174,18 +176,29 @@ class PPOPolicy(OnPolicyOptimizationSettings):
         output = self.sample_batch(observations, deterministic)
         return output.actions, output.log_probs, output.values
 
+    def begin_evaluation_episode(self, seed):
+        if getattr(self, "composition_inference", {}).get("strategy", "representative") == "representative":
+            self._inference_rng = None
+            return None
+        namespace = np.random.SeedSequence([int(seed), 0x4832494E])
+        inference_seed = int(namespace.generate_state(1, dtype=np.uint64)[0])
+        self._inference_rng = torch.Generator(device=self.device).manual_seed(inference_seed)
+        return inference_seed
+
     def evaluation_actions(self, agent_ids, observations):
         if len(agent_ids) != 1:
             raise ValueError("PPO inference requires one active policy agent")
         aid = agent_ids[0]
         if self.hierarchical and not getattr(self.actor, "categorical", False):
+            from contextlib import nullcontext
             from hierarchical.composition import CompositionExecution
-            config = self.hierarchical.get("composition", {})
+            from training.runtime import use_inference_rng
+
+            if self.composition_inference["strategy"] != "representative" and self._inference_rng is None:
+                raise RuntimeError("Stochastic composition inference requires an evaluation episode seed")
             obs = torch.as_tensor(np.asarray(observations[aid])[None], dtype=torch.float32, device=self.device)
-            coefficients = self.actor.inference_coefficients(obs,
-                strategy=config.get("inference_strategy", "representative"),
-                samples=config.get("inference_samples", 32), top_k=config.get("inference_top_k"),
-                temperature=config.get("inference_temperature"))[0].cpu().numpy()
+            with use_inference_rng(self._inference_rng) if self._inference_rng is not None else nullcontext():
+                coefficients = self.actor.inference_coefficients(obs, **self.composition_inference)[0].cpu().numpy()
             if not self.actor.spec.convex:
                 coefficients = np.concatenate((np.zeros(1, dtype=np.float32), coefficients))
             return {aid: CompositionExecution(coefficients)}

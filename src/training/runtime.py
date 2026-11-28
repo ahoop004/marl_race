@@ -71,6 +71,22 @@ def preserve_random_state():
 
 
 @contextmanager
+def use_inference_rng(generator):
+    """Lend a private stream to Torch distributions that sample the default generator."""
+    device = generator.device
+    if device.type == "cuda":
+        with torch.random.fork_rng(devices=[device]):
+            torch.cuda.set_rng_state(generator.get_state(), device)
+            yield
+            generator.set_state(torch.cuda.get_rng_state(device))
+    else:
+        with torch.random.fork_rng(devices=[]):
+            torch.random.set_rng_state(generator.get_state())
+            yield
+            generator.set_state(torch.random.get_rng_state())
+
+
+@contextmanager
 def evaluation_mode(policy, *, preserve_rng=True):
     actor_was_training = policy.actor.training
     with (preserve_random_state() if preserve_rng else nullcontext()):

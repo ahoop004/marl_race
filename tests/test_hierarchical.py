@@ -223,6 +223,141 @@ def test_episode_hook_forwards_composition_metrics():
     assert logged[0]['episode/environment_steps'] == 15
 
 
+def test_composition_inference_strategies_and_episode_rng(monkeypatch):
+    import numpy as np
+    from agents.common.networks import resolve_network_config
+    from agents.common.ppo_policy import PPOPolicy
+    from hierarchical.composition import CompositionActor
+
+    network = resolve_network_config({'network': {'actor_hidden_dims': [4]}}, default_hidden_dims=[4])
+    obs = torch.zeros((1, 2))
+    latent = torch.tensor([[-2., .2, 1.5, -.3, .4]])
+    concentration = torch.tensor([[.3, .4, .5, .6, .7, .8]])
+    actors = {}
+    for kind in ('dirichlet', 'logistic_normal', 'positive_gaussian', 'signed_gaussian'):
+        actor = actors[kind] = CompositionActor(2, 6, network, {'distribution': kind})
+        parameters = (concentration,) if kind == 'dirichlet' else (latent, torch.ones_like(latent))
+        monkeypatch.setattr(actor, 'forward', lambda observation, p=parameters: p)
+        representative = actor.inference_coefficients(obs)
+        expected = concentration / concentration.sum(-1, keepdim=True) if actor.spec.simplex else actor.coefficients(latent)
+        torch.testing.assert_close(representative, expected)
+        for top_k in (1, 2):
+            sparse = actor.inference_coefficients(obs, top_k=top_k)
+            indices = representative.abs().topk(top_k).indices
+            values = representative.gather(-1, indices)
+            if actor.spec.convex:
+                values = values / values.sum(-1, keepdim=True)
+            torch.testing.assert_close(sparse, torch.zeros_like(representative).scatter(-1, indices, values))
+        with torch.random.fork_rng(devices=[]):
+            for samples in (8, 32, 128):
+                torch.manual_seed(42)
+                expected = actor.coefficients(actor.distribution(*parameters).sample((samples,))).mean(0)
+                torch.manual_seed(42)
+                torch.testing.assert_close(actor.inference_coefficients(obs, strategy='monte_carlo', samples=samples),
+                                           expected)
+
+    logistic = actors['logistic_normal']
+    low = logistic.inference_coefficients(obs, temperature=.5)
+    high = logistic.inference_coefficients(obs, temperature=2.)
+    assert low.max() > high.max()
+    for options in ({'strategy': 'bad'}, {'samples': 0}, {'top_k': True}, {'temperature': float('nan')}):
+        with pytest.raises(ValueError):
+            logistic.inference_coefficients(obs, **options)
+    with pytest.raises(ValueError, match='logistic-normal'):
+        actors['signed_gaussian'].inference_coefficients(obs, temperature=1)
+
+    policy = PPOPolicy.__new__(PPOPolicy)
+    policy.actor, policy.device, policy.hierarchical = actors['dirichlet'], torch.device('cpu'), {'enabled': True}
+    observation = {'car_0': obs[0].numpy()}
+    for strategy in ('stochastic', 'monte_carlo'):
+        policy.composition_inference = {'strategy': strategy}
+        seed = policy.begin_evaluation_episode(20042)
+        state = torch.get_rng_state()
+        expected = policy.evaluation_actions(['car_0'], observation)['car_0'].coefficients
+        assert torch.equal(torch.get_rng_state(), state)
+        policy.begin_evaluation_episode(20041)
+        for _ in range(3):
+            policy.evaluation_actions(['car_0'], observation)
+        assert policy.begin_evaluation_episode(20042) == seed != 20042
+        np.testing.assert_array_equal(policy.evaluation_actions(['car_0'], observation)['car_0'].coefficients,
+                                      expected)
+    policy.composition_inference = {'strategy': 'representative'}
+    assert policy.begin_evaluation_episode(20042) is None
+    assert policy._inference_rng is None
+
+
+def test_inference_comparison_separates_checkpoint_seed_interval_and_strategy(tmp_path):
+    import json
+    from hierarchical.reporting import summarize
+
+    race = dict(map_id='map', seed=20042, strict_clean_finish=True, duration_s=.2,
+                mean_net_progress_laps=1., any_learner_collision_dnf=False, collision_observed=False)
+    race['hierarchical'] = {'routing_type': 'composition', 'distribution': 'logistic_normal',
+                            'metrics': {'hierarchical/hl_decisions': 2, 'hierarchical/hl_inference_seconds_episode': .05}}
+    base = dict(method='H2', protocol='final', target_laps=1, training_seed=42, checkpoint_sha256='checkpoint-a',
+                actor_identity={'method': 'learned_composition', 'interval': 5},
+                composition_inference={'inference_strategy': 'representative'}, episode_results=[
+                    {'race_record': race, 'mean_valid_lap_time_s': 10., 'valid_laps': 1},
+                    {'race_record': {**race, 'seed': 20043}, 'mean_valid_lap_time_s': 12., 'valid_laps': 3}])
+    updates = ({}, {'training_seed': 43}, {'checkpoint_sha256': 'checkpoint-b'},
+               {'actor_identity': {**base['actor_identity'], 'interval': 20}},
+               {'composition_inference': {'inference_strategy': 'monte_carlo', 'inference_samples': 8}},
+               {'protocol': 'selection'})
+    paths = []
+    for index, update in enumerate(updates):
+        path = tmp_path / f'{index}.json'
+        path.write_text(json.dumps({**base, **update}))
+        paths.append(path)
+    comparison = [row for row in summarize(paths)['evaluation_comparison'] if row['map'] is None]
+    assert len(comparison) == len(updates)
+    assert all(row['episodes'] == 2 and row['hl_inference_seconds_per_decision'] == .025 for row in comparison)
+    assert all(row['mean_valid_lap_time_s'] == 11.5 for row in comparison)
+
+
+def test_multi_seed_reports_exclude_unsuccessful_trials(tmp_path):
+    import json
+    from hierarchical.reporting import write_multi_seed_reports
+
+    entries = []
+    for seed, final, status, complete in ((42, .2, 'completed', True), (43, .6, 'completed', True),
+                                          (44, 1., 'error', True), (45, 1., 'completed', False)):
+        folder = tmp_path / 'trial_runs' / str(seed)
+        folder.mkdir(parents=True)
+        config = {'experiment': {'seed': seed, 'name': 'H2', 'total_steps': 20}, 'hierarchical': {'interval': 5}}
+        (folder / 'config_snapshot.json').write_text(json.dumps({'config': config}))
+        report = dict(complete=complete, families=['a', 'b'], completed_stages=[{}, {'global_steps': 20}],
+                      matrices={'clean_completion_rate': [[0., 0.], [.1, .1], [final, final]]},
+                      metrics={'clean_completion_rate': {'fwt': .2, 'bwt': .1, 'forgetting_mean': -.1,
+                                                         'historical_forgetting_mean': 0.}},
+                      domain_performance={'f110': {'clean_completion_rate': [0., .1, final]}},
+                      adaptation=[{'family': 'a', 'first_observed_threshold_steps': {
+                          'clean_completion_rate': {'0.5': 10 if seed == 43 else None}}}],
+                      efficiency={'training_seconds': 10, 'wall_seconds': 12})
+        entries.append(dict(training_output_dir=str(folder), status=status, seed=seed))
+        (folder / 'continual_results.json').write_text(json.dumps(report))
+    manifest = tmp_path / 'results.json'
+    manifest.write_text(json.dumps(entries))
+    result = write_multi_seed_reports([manifest], tmp_path / 'aggregate')
+    metrics = {row['metric']: row for row in result['multi_seed_summary']}
+    row = metrics['final/clean_completion_rate']
+    assert row['training_seeds'] == row['observed_seeds'] == 2
+    assert row['mean'] == pytest.approx(.4) and row['sample_std'] == pytest.approx(.4 / 2**.5)
+    assert metrics['final_domain/f110/clean_completion_rate']['mean'] == pytest.approx(.4)
+    assert metrics['average_continual_performance/clean_completion_rate']['mean'] == pytest.approx(.25)
+    assert metrics['continual/clean_completion_rate/bwt']['mean'] == .1
+    assert metrics['efficiency/ll_environment_steps']['mean'] == 20
+    adaptation = metrics['adaptation_ll_steps/a/clean_completion_rate/0.5']
+    assert adaptation['observed_seeds'] == 1 and adaptation['mean'] == 10 and adaptation['sample_std'] is None
+    assert [row['status'] for row in result['multi_seed_runs']] == [
+        'completed', 'completed', 'failed_or_incomplete', 'incomplete']
+    assert {row['training_seed'] for row in result['multi_seed_values']} == {42, 43}
+    direct = write_multi_seed_reports([tmp_path / 'trial_runs' / '44' / 'continual_results.json'],
+                                      tmp_path / 'aggregate')
+    assert direct['multi_seed_runs'][0]['status'] == 'failed_or_incomplete'
+    assert not direct['multi_seed_summary']
+    assert len((tmp_path / 'aggregate' / 'multi_seed_summary.csv').read_text().splitlines()) == 1
+
+
 def test_composition_baseline_coefficients_and_private_rng():
     import numpy as np
     from hierarchical.composition import coefficient_transform, composition_spec

@@ -136,6 +136,31 @@ def composition_initialization(config, spec):
     return {'latent_mean': mean, 'latent_std': std}
 
 
+def validate_inference(kind, strategy, samples, top_k, temperature):
+    if strategy not in ('representative', 'stochastic', 'monte_carlo'):
+        raise ValueError('Unknown composition inference strategy')
+    if type(samples) is not int or samples < 1:
+        raise ValueError('Monte Carlo sample count must be a positive integer')
+    if top_k is not None and (type(top_k) is not int or top_k not in (1, 2)):
+        raise ValueError('Sparse inference supports top one or two')
+    if temperature is not None:
+        if kind != 'logistic_normal':
+            raise ValueError('Temperature applies only to logistic-normal composition')
+        if type(temperature) not in (int, float) or not math.isfinite(temperature) or temperature <= 0:
+            raise ValueError('Inference temperature must be finite and positive')
+
+
+def inference_settings(config):
+    settings = {
+        'strategy': config.get('inference_strategy', 'representative'),
+        'samples': config.get('inference_samples', 32),
+        'top_k': config.get('inference_top_k'),
+        'temperature': config.get('inference_temperature'),
+    }
+    validate_inference(config['distribution'], **settings)
+    return settings
+
+
 class CompositionActor(nn.Module):
     LOG_STD_MIN = _LOG_STD_MIN
     LOG_STD_MAX = _LOG_STD_MAX
@@ -220,20 +245,17 @@ class CompositionActor(nn.Module):
     @torch.no_grad()
     def inference_coefficients(self, observation, *, strategy='representative', samples=32,
                                temperature=None, top_k=None):
+        validate_inference(self.kind, strategy, samples, top_k, temperature)
         parameters = self(observation)
         if strategy == 'representative':
             coefficients = self.coefficients(self.representative(*parameters), temperature=temperature)
-        elif strategy == 'stochastic':
-            coefficients = self.coefficients(self.distribution(*parameters).sample(), temperature=temperature)
-        elif strategy == 'monte_carlo':
-            if type(samples) is not int or samples < 1:
-                raise ValueError('Monte Carlo sample count must be positive')
-            coefficients = self.coefficients(self.distribution(*parameters).sample((samples,)), temperature=temperature).mean(0)
         else:
-            raise ValueError('Unknown composition inference strategy')
+            monte_carlo = strategy == 'monte_carlo'
+            action = self.distribution(*parameters).sample((samples,) if monte_carlo else ())
+            coefficients = self.coefficients(action, temperature=temperature)
+            if monte_carlo:
+                coefficients = coefficients.mean(0)
         if top_k is not None:
-            if top_k not in (1, 2):
-                raise ValueError('Sparse inference supports top one or two')
             convex = self.spec.convex
             indices = (coefficients if convex else coefficients.abs()).topk(top_k, dim=-1).indices
             sparse = torch.zeros_like(coefficients).scatter(-1, indices, coefficients.gather(-1, indices))

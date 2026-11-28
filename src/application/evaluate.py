@@ -141,13 +141,15 @@ def _run_evaluation(
         team_return_mode=params.get("team_return_mode", "per_agent"), action_repeat=action_repeat,
     )
     from agents.common.checkpoints import read_checkpoint, evaluation_routing
-    checkpoint_hash = checkpoint_steps = stored_provenance = None
+    checkpoint_hash = checkpoint_steps = stored_provenance = training_seed = None
     if checkpoint_path is not None:
         checkpoint_payload = read_checkpoint(checkpoint_path)
         checkpoint_hash = checkpoint_payload["_identity"]["sha256"]
         metadata = checkpoint_payload["metadata"]
         checkpoint_steps = metadata["progress"].get("environment_steps")
         stored_provenance = metadata["provenance"]
+        training_seed = (metadata.get("configuration") or {}).get("experiment", {}).get("seed",
+            (stored_provenance or {}).get("seed"))
         params.update(evaluation_routing(checkpoint_payload))
 
     hierarchical = getattr(task, "hierarchical", False)
@@ -156,7 +158,7 @@ def _run_evaluation(
     if baseline:
         if not composition_baseline and checkpoint_hash != task.bank.manifest[0]["sha256"]:
             raise ValueError("Baseline selectors require the manifest's original PPO base checkpoint")
-        checkpoint_steps = stored_provenance = None
+        checkpoint_steps = stored_provenance = training_seed = None
         selector = task.config["selector"]
         actor_identity = {"selector": selector, "skills": task.bank.manifest, "interval": task.executor.interval}
         if composition_baseline:
@@ -243,7 +245,8 @@ def _run_evaluation(
     with evaluation_mode(agent) if agent is not None else preserve_random_state():
         for episode in range(eval_episodes):
             result = run_evaluation_episode(task, actions_fn,
-                episode=episode, seed=base_seed + episode, reward_mapping=mapping, render=render)
+                episode=episode, seed=base_seed + episode, reward_mapping=mapping, render=render,
+                inference_policy=agent)
             episode_facts = result.facts
             info_dict = result.snapshot.infos
             env_steps = result.snapshot.physics_steps
@@ -347,9 +350,11 @@ def _run_evaluation(
         "evaluation_provenance": evaluation_provenance,
         "protocol": protocol_name or "custom",
         **({"episodes_per_map": protocol["episodes_per_map"]} if "episodes_per_map" in protocol else {}),
-        **({"composition_inference": {key: scenario["hierarchical"]["composition"].get(key) for key in (
-            "inference_strategy", "inference_samples", "inference_top_k", "inference_temperature")}}
-           if hierarchical and not task.categorical and not baseline else {}),
+        **({"composition_inference": {f"inference_{key}": value
+            for key, value in agent.composition_inference.items()}}
+           if hasattr(agent, "composition_inference") else {}),
+        "training_seed": training_seed,
+        "inference_device": device_str,
         "environment_steps": checkpoint_steps,
         "seeds": list(range(base_seed, base_seed + eval_episodes)),
         "max_steps": env.max_steps,

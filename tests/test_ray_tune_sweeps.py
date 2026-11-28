@@ -717,6 +717,31 @@ def test_categorical_controls_match_all_composition_sweeps(tmp_path, tune):
         assert resolve(f"hierarchical_composition_{arm}") == (k5 if arm in "aceg" else k20)
 
 
+def test_training_seed_override_namespaces_the_experiment(tmp_path, monkeypatch, capsys, tune):
+    from test_ray_tune_trials import settings
+
+    path = adapter.REPO / "scripts/sweeps/hierarchical_composition_b.yaml"
+    monkeypatch.delenv("EXPERIMENT_ID", raising=False)
+    monkeypatch.delenv("RAY_TUNE_JOB_ROOT", raising=False)
+    argv = ["adapter", "--slurm-environment", "--sweep-spec", str(path)]
+    monkeypatch.setattr(sys, "argv", argv + ["--training-seeds", "42,43,44"])
+    adapter.main()
+    assert "EXPERIMENT_ID=hierarchical-composition-b-seeds-42-43-44" in capsys.readouterr().out
+    assert adapter.training_seed_list("42,43,44,45,46") == [42, 43, 44, 45, 46]
+    monkeypatch.setattr(sys, "argv", argv)
+    adapter.main()
+    assert "EXPERIMENT_ID=hierarchical-composition-b\n" in capsys.readouterr().out
+    spec = sweeps.read_spec(path, adapter.REPO)
+    assert spec["seeds"] == [42]
+    spec["seeds"] = [20043]  # Inside the expanded per-map held-out seed range.
+    cfg = settings(tmp_path, "disabled")
+    cfg.update(sweep=spec, mode="ppo", total_steps=spec["total_steps"], overrides=spec["fixed_overrides"],
+               trial_plan=sweeps.generate_plan(spec, tune), scenarios={"ppo": spec["scenario"]}, evaluation=True,
+               resources_per_trial=spec["resources_per_trial"], training_seeds_override=True)
+    with pytest.raises(ValueError, match="overlaps the final evaluation seeds"):
+        sweeps.preflight(cfg, adapter.trainer_command, adapter.REPO)
+
+
 def test_default_scenario_adaptation_preserves_pretraining_seed_axis(tmp_path, tune):
     manifest, _ = make_sources(tmp_path, ["mlp_base"], seeds=(7, 8))
     cfg = architecture_settings(tmp_path, tune, algorithm="mappo", parameters={"network": choice(["mlp_base"])},

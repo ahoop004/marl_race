@@ -1,6 +1,7 @@
 """Offline summaries of existing evaluation reports; never executes policies."""
 from collections import defaultdict
 import csv
+from hashlib import sha256
 from html import escape
 import json
 from math import sqrt
@@ -18,6 +19,65 @@ F110_MAPS = {'Budapest_map', 'Hockenheim_map', 'Melbourne_map', 'Montreal_map',
 
 def records(report):
     return [episode.get('race_record', episode) for episode in report['episode_results']]
+
+
+def _fingerprint(value):
+    return sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _evaluation_identity(report, record, hierarchy, path, protocol_key, bank):
+    actor = report.get('actor_identity') or {}
+    provenance = report.get('checkpoint_provenance') or {}
+    protocol = report.get('evaluation_protocol') or {}
+    inference = report.get('composition_inference') or protocol.get('composition_inference') or {}
+    checkpoint_hash = report.get('checkpoint_sha256') or record.get('checkpoint_sha256')
+    checkpoint = report.get('checkpoint')
+    composition = _is_composition(hierarchy)
+    routing = actor.get('method') or (
+        'categorical_' + actor['selector']['type'] if (actor.get('selector') or {}).get('type')
+        else 'composition' if composition else 'categorical')
+    fields = dict(
+        label=report.get('method') or str(Path(path).parent), routing_method=routing,
+        distribution=actor.get('distribution') or hierarchy.get('distribution'),
+        interval=actor.get('interval', hierarchy.get('interval')),
+        inference_strategy=inference.get('inference_strategy'), inference_samples=inference.get('inference_samples'),
+        inference_top_k=inference.get('inference_top_k'), inference_temperature=inference.get('inference_temperature'),
+        training_seed=report.get('training_seed', provenance.get('seed')), checkpoint=checkpoint,
+        checkpoint_sha256=checkpoint_hash, inference_device=report.get('inference_device'),
+        bank='|'.join(bank), protocol=report.get('protocol', protocol.get('name', 'custom')),
+        evaluation_schedule=protocol_key,
+    )
+    # Legacy reports without a policy identity must not pool just because their paths share a directory.
+    fallback = None if checkpoint_hash or checkpoint or actor.get('method') else str(Path(path).resolve())
+    key = _fingerprint((fields, actor, fallback))[:16]
+    return f'{fields["label"]} [{key}]', fields
+
+
+def _inference_comparison(groups, configurations):
+    for (method, map_id), rows in groups.items():
+        fields = (
+            ('clean_completion', 'clean_completion_rate'), ('collision_observed', 'collision_rate'),
+            ('progress', 'mean_progress_laps'), ('normalized_progress', 'mean_normalized_progress'),
+            ('clean_finish_time_s', 'mean_clean_finish_time_s'),
+            ('effective_residual_adapters', 'mean_effective_residual_adapters'),
+            ('coefficient_l1_change', 'mean_coefficient_l1_change'),
+            ('hl_inference_seconds', 'mean_hl_inference_seconds'),
+            ('ll_inference_seconds', 'mean_ll_inference_seconds'),
+        )
+        summary = {target: statistics.fmean(values) for source, target in fields
+                   if (values := [row[source] for row in rows if row.get(source) is not None])}
+        laps = [(row['valid_lap_time_s'], row['valid_lap_count']) for row in rows
+                if row['valid_lap_time_s'] is not None and row['valid_lap_count']]
+        if laps:
+            lap_times, counts = zip(*laps)
+            summary['mean_valid_lap_time_s'] = statistics.fmean(lap_times, counts)
+        for level in ('hl', 'll'):
+            samples = [(row[f'{level}_inference_seconds'], row[f'{level}_decisions']) for row in rows
+                       if row.get(f'{level}_inference_seconds') is not None and row.get(f'{level}_decisions')]
+            if samples:
+                seconds, decisions = zip(*samples)
+                summary[f'{level}_inference_seconds_per_decision'] = sum(seconds) / sum(decisions)
+        yield {'method': method, 'map': map_id, 'episodes': len(rows), **configurations[method], **summary}
 
 
 def _is_composition(hierarchy):
@@ -207,11 +267,19 @@ def summarize(paths):
     usage = defaultdict(int)
     transitions = defaultdict(int)
     groups, domains, tables = defaultdict(list), defaultdict(list), defaultdict(list)
+    comparisons, configurations = defaultdict(list), {}
     geometry, geometry_counts = {}, defaultdict(int)
     skill_order = {}
     for path in paths:
         report = json.loads(Path(path).read_text())
-        for record in records(report):
+        races = records(report)
+        protocol = report.get('evaluation_protocol') or {}
+        target_laps = report.get('target_laps', protocol.get('target_laps'))
+        protocol_key = _fingerprint((report.get('max_steps', protocol.get('max_steps')), target_laps,
+            report.get('action_repeat', protocol.get('action_repeat')), report.get('timestep_s', protocol.get('timestep_s')),
+            protocol.get('completion'),
+            [(record.get('map_id'), record.get('seed')) for record in races]))
+        for entry, record in zip(report['episode_results'], races):
             hierarchy = record.get('hierarchical', {})
             trace = hierarchy.get('trajectory') or []
             composition = _is_composition(hierarchy)
@@ -220,7 +288,8 @@ def summarize(paths):
                 if expected_bank is not None and bank != expected_bank:
                     raise ValueError('Reports use different adapter banks; summarize them separately')
                 expected_bank = bank
-            method = (report.get('method') if composition else None) or str(Path(path).parent)
+            method, fields = _evaluation_identity(report, record, hierarchy, path, protocol_key, bank)
+            configurations[method] = fields
             map_id = record['map_id']
             row = {'method': method, 'map': map_id,
                 'seed': record['seed'], 'bank': '|'.join(bank),
@@ -228,7 +297,21 @@ def summarize(paths):
                 'duration_s': record['duration_s'],
                 'clean_finish_time_s': record.get('mean_clean_finish_time_s'), 'progress': record['mean_net_progress_laps'],
                 'crash': int(record['any_learner_collision_dnf'])}
+            metrics = hierarchy.get('metrics', {})
+            row.update(collision_observed=record.get('collision_observed'),
+                valid_lap_time_s=entry.get('mean_valid_lap_time_s'),
+                valid_lap_count=entry.get('valid_laps', 1),
+                normalized_progress=(min(1., max(0., row['progress'] / target_laps))
+                                     if target_laps and row['progress'] is not None else None),
+                hl_decisions=metrics.get('hierarchical/hl_decisions'), ll_decisions=metrics.get('hierarchical/ll_decisions'),
+                hl_inference_seconds=metrics.get('hierarchical/hl_inference_seconds_episode'),
+                ll_inference_seconds=metrics.get('hierarchical/ll_inference_seconds_episode'),
+                effective_residual_adapters=metrics.get('composition/effective_residual_adapters'),
+                coefficient_l1_change=metrics.get('composition/mean_l1_change'))
             matrix.append(row)
+            comparisons[method, None].append(row)
+            if map_id is not None:
+                comparisons[method, map_id].append(row)
             if composition:
                 domain, distribution = _map_domain(report, record), hierarchy.get('distribution')
                 row.update(routing_type='composition', domain=domain, distribution=distribution)
@@ -293,6 +376,7 @@ def summarize(paths):
     return {'matrix': matrix, 'segments': segments, 'switches': switches,
         'utilization': [dict(method=m, geometry=g, skill=s, ll_decisions=n) for (m,g,s),n in usage.items()],
         'transitions': [dict(method=m, source=i, target=j, count=n) for (m,i,j),n in transitions.items()],
+        'evaluation_comparison': list(_inference_comparison(comparisons, configurations)),
         **tables}
 
 
@@ -413,17 +497,22 @@ def _heatmaps(output, name, title, rows, row_key, column_key, value_key, *, limi
         _svg(output / f'{name}_{index}.svg', width, 86 + len(labels)*29, lines)
 
 
+def _write_csvs(tables, output, columns=None):
+    for name, rows in tables.items():
+        fields = columns[name] if columns else list(dict.fromkeys(key for row in rows for key in row))
+        if fields:
+            with (output / f'{name}.csv').open('w', newline='') as handle:
+                # CSV retains nested diagnostic actions as compact list representations.
+                writer = csv.DictWriter(handle, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+
+
 def write_reports(paths, output):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     result = summarize(paths)
-    for name, rows in result.items():
-        if rows:
-            with (output / f'{name}.csv').open('w', newline='') as handle:
-                # CSV retains nested diagnostic actions as compact list representations.
-                writer = csv.DictWriter(handle, fieldnames=list(dict.fromkeys(key for row in rows for key in row)))
-                writer.writeheader()
-                writer.writerows(rows)
+    _write_csvs(result, output)
     for index, path in enumerate(paths):
         report = json.loads(Path(path).read_text())
         for episode, record in enumerate(records(report)):
@@ -446,6 +535,132 @@ def write_reports(paths, output):
               (row for row in influence if row['measurement'] == 'relative_norm'),
               'layer', 'measurement', 'mean')
     return result
+
+
+def _continual_values(report):
+    values = {}
+    families = report.get('families', [])
+    evaluations = report.get('evaluations') or []
+    validation = [row for name, row in (evaluations[-1].get('tasks', {}) if evaluations else {}).items()
+                  if name not in families]
+    for score, matrix in report.get('matrices', {}).items():
+        stages = [statistics.fmean(row) if row and None not in row else None for row in matrix[1:]]
+        if stages:
+            values[f'final/{score}'] = stages[-1]
+            values[f'average_continual_performance/{score}'] = (
+                statistics.fmean(stages) if None not in stages else None)
+        observed = [row.get(score) for row in validation]
+        if observed and None not in observed:
+            values[f'final_validation/{score}'] = statistics.fmean(observed)
+    for score, metrics in report.get('metrics', {}).items():
+        for key in ('average_performance', 'fwt', 'bwt', 'forgetting_mean', 'historical_forgetting_mean'):
+            if key in metrics:
+                values[f'continual/{score}/{key}'] = metrics[key]
+    for task in report.get('adaptation', []):
+        for score, thresholds in task.get('first_observed_threshold_steps', {}).items():
+            for threshold, steps in thresholds.items():
+                values[f'adaptation_ll_steps/{task["family"]}/{score}/{threshold}'] = steps
+    for domain, scores in report.get('domain_performance', {}).items():
+        for score, stages in scores.items():
+            if stages:
+                values[f'final_domain/{domain}/{score}'] = stages[-1]
+    for key in ('training_seconds', 'wall_seconds'):
+        values[f'efficiency/{key}'] = report.get('efficiency', {}).get(key)
+    values['efficiency/ll_environment_steps'] = report['completed_stages'][-1]['global_steps']
+    return values
+
+
+def write_multi_seed_reports(paths, output):
+    """Summarize one observation per complete training seed and experimental configuration."""
+    import yaml
+
+    manifests = {}
+
+    def ray_trials(path, rows=None):
+        if path not in manifests:
+            trials = {}
+            for index, row in enumerate(rows if rows is not None else json.loads(path.read_text())):
+                folder = row.get('training_output_dir')
+                source = (Path(folder) / 'continual_results.json').resolve() if folder else (path, index)
+                status = 'completed' if row.get('status') == 'completed' and not row.get('error') else 'failed_or_incomplete'
+                trials[source] = (status, row.get('seed'))
+            manifests[path] = trials
+        return manifests[path]
+
+    candidates = {}
+    for path in (Path(path).resolve() for path in paths):
+        payload = json.loads(path.read_text())
+        if isinstance(payload, list):
+            for source, (status, seed) in ray_trials(path, payload).items():
+                if candidates.get(source, (None, None))[0] != 'failed_or_incomplete':
+                    candidates[source] = (status, seed)
+        else:
+            outcome = (None, None)
+            if path.parent.parent.name == 'trial_runs':
+                manifest = path.parents[2] / 'results.json'
+                if manifest.is_file():
+                    outcome = ray_trials(manifest).get(path, ('failed_or_incomplete', None))
+            candidates.setdefault(path, outcome)
+
+    runs, values, totals = [], [], []
+    groups, seeds = defaultdict(dict), defaultdict(set)
+    for source, (status, seed) in candidates.items():
+        path = source if isinstance(source, Path) else None
+        run = {'path': str(path or source), 'training_seed': seed}
+        runs.append(run)
+        if status == 'failed_or_incomplete' or path is None or not path.is_file():
+            run['status'] = status if status == 'failed_or_incomplete' else 'missing_results'
+            continue
+        report = json.loads(path.read_text())
+        stages = report.get('completed_stages') or []
+        if report.get('complete') is not True or not stages or len(stages) != len(report.get('families', [])):
+            run['status'] = 'incomplete'
+            continue
+        snapshot = path.with_name('config_snapshot.json')
+        if snapshot.is_file():
+            data = json.loads(snapshot.read_text())
+            config = data['config']
+            revision = (data.get('provenance', {}).get('git') or {}).get('commit')
+        else:
+            resolved = path.with_name('resolved_config.yaml')
+            if not resolved.is_file():
+                raise ValueError(f'{path}: a completed run requires config_snapshot.json or resolved_config.yaml')
+            config = yaml.safe_load(resolved.read_text())
+            revision = None
+        experiment = config['experiment']
+        training_seed = experiment.pop('seed', None)
+        if type(training_seed) is not int or (seed is not None and seed != training_seed):
+            raise ValueError(f'{path}: missing or inconsistent training seed')
+        run['training_seed'] = training_seed
+        if stages[-1]['global_steps'] < (experiment.get('total_steps') or 0):
+            run['status'] = 'incomplete'
+            continue
+        config.pop('_configuration', None)
+        config.pop('wandb', None)
+        config.get('checkpoint', {}).pop('resume', None)
+        group = f'{experiment.get("name", "experiment")} [{_fingerprint((config, revision))[:16]}]'
+        if training_seed in seeds[group]:
+            raise ValueError(f'{group}: multiple completed runs for training seed {training_seed}')
+        seeds[group].add(training_seed)
+        run.update(group=group, status='completed')
+        for metric, value in _continual_values(report).items():
+            values.append({**run, 'metric': metric, 'value': value})
+            samples = groups[group].setdefault(metric, [])
+            if value is not None:
+                samples.append(value)
+    for group, metrics in groups.items():
+        for metric, samples in metrics.items():
+            totals.append(dict(group=group, metric=metric, training_seeds=len(seeds[group]),
+                observed_seeds=len(samples), mean=statistics.fmean(samples) if samples else None,
+                sample_std=statistics.stdev(samples) if len(samples) > 1 else None))
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    tables = dict(multi_seed_runs=runs, multi_seed_values=values, multi_seed_summary=totals)
+    run_fields = ('path', 'training_seed', 'group', 'status')
+    _write_csvs(tables, output, columns=dict(multi_seed_runs=run_fields,
+        multi_seed_values=(*run_fields, 'metric', 'value'),
+        multi_seed_summary=('group', 'metric', 'training_seeds', 'observed_seeds', 'mean', 'sample_std')))
+    return tables
 
 
 def validation_best_fixed(paths):
@@ -483,11 +698,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('reports', nargs='+')
     parser.add_argument('--output', required=True)
-    parser.add_argument('--best-fixed', action='store_true', help='Select a fixed skill using composite validation reports only')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--best-fixed', action='store_true', help='Select a fixed skill using composite validation reports only')
+    mode.add_argument('--multi-seed', action='store_true', help='Aggregate continual_results.json or Ray results.json files')
     args = parser.parse_args()
     if args.best_fixed:
         output = Path(args.output)
         output.mkdir(parents=True, exist_ok=True)
         (output / 'best_fixed.json').write_text(json.dumps(validation_best_fixed(args.reports), indent=2))
+    elif args.multi_seed:
+        write_multi_seed_reports(args.reports, args.output)
     else:
         write_reports(args.reports, args.output)

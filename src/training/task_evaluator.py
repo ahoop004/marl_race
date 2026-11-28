@@ -32,7 +32,7 @@ class TaskEvaluator:
             self.task, self.agent.evaluation_actions, episode=episode, seed=self.base_seed + episode,
             reward_mapping=self.reward_mapping, completion=self.completion,
             render=getattr(self, "render", False),
-            include_rewards=False,
+            include_rewards=False, inference_policy=self.agent,
         )
         physics = ({"seed": self.base_seed + episode, "map_bundle": result.map_id,
                     "physics": result.physics} if result.physics is not None else None)
@@ -48,10 +48,9 @@ class TaskEvaluator:
             max_steps=self.task.episode_limits.max_steps, timestep_s=self.task.timestep,
             target_laps=self.task.episode_limits.target_laps, action_repeat=self.action_repeat,
             completion=self.completion)
-        if getattr(self.task, 'hierarchical', False) and not getattr(self.task, 'categorical', True):
-            config = self.agent.hierarchical.get('composition', {})
-            protocol['composition_inference'] = {key: config.get(key) for key in (
-                'inference_strategy', 'inference_samples', 'inference_top_k', 'inference_temperature')}
+        if hasattr(self.agent, 'composition_inference'):
+            protocol['composition_inference'] = {f'inference_{key}': value
+                for key, value in self.agent.composition_inference.items()}
         by_map, physics, records, results = {}, [], [], []
         with evaluation_mode(self.agent, preserve_rng=preserve_rng):
             for episode in range(self.episodes):

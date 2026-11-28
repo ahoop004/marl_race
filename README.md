@@ -70,6 +70,49 @@ This example drives the base alone under the default Dirichlet preset. Independe
 positive and signed presets require a zero base slot. Select fixed weights using
 the selection protocol, then use the chosen weights for final evaluation.
 
+For learned H2 inference, use the checkpoint's training scenario, composition
+distribution, and decision interval. This example uses a Dirichlet K20 checkpoint.
+
+```bash
+python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
+  --eval --eval-protocol selection --checkpoint "$H2_CHECKPOINT" \
+  --output-dir outputs/h2_mc8_selection --set composition_schedule=k20 \
+  --set hierarchical.composition.inference_strategy=monte_carlo \
+  --set hierarchical.composition.inference_samples=8
+```
+
+Under `hierarchical.composition`, use `inference_strategy=representative` (the
+default), `stochastic`, or `monte_carlo`. For Monte Carlo use
+`inference_samples=8`, `32`, or `128`. For representative inference try
+`inference_top_k=1` or `2`. For logistic-normal checkpoints try
+`inference_temperature=0.5` or `2.0`. Give each run its own output directory. Use
+selection maps to choose settings and `--eval-protocol final` for the chosen
+settings or planned final comparisons.
+
+```bash
+PYTHONPATH=src python -m hierarchical.reporting outputs/h2_*_selection/evaluation_report.json \
+  --output outputs/h2_inference_comparison
+```
+
+On a Ray allocation that fits the selected sweep, append
+`--training-seeds 42,43,44` to replicate its configuration. For example, use
+`hierarchical_continual_b.yaml` for H1 K5 or `hierarchical_composition_b.yaml`
+for H2 K20. Use `hierarchical_categorical_k20.yaml` for the matched H1 K20
+control. The default experiment IDs are suffixed with the seed list. Repeat the
+same seed list when restoring. Add more comma-separated seeds to expand the set.
+
+```bash
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_b.yaml \
+  --training-seeds 42,43,44 --trial-timeout 0
+PYTHONPATH=src python -m hierarchical.reporting --multi-seed \
+  outputs/ray_tune_hierarchical-composition-b-seeds-42-43-44/results.json \
+  --output outputs/h2_seed_summary
+```
+
+Pass Ray `results.json` files to include trial outcomes in the report, or pass
+native `continual_results.json` files directly. The summary uses one observation
+per completed training seed and keeps the individual seed values in a separate CSV.
+
 ## Circle PPO pretraining for 20,000 episodes on HPC
 
 `scenarios/ppo_circle_pretrain_20k.yaml` keeps the usual circle-track task,

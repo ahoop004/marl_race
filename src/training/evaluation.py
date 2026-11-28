@@ -1,5 +1,6 @@
 """One task-driven race runner for checkpoint selection and standalone evaluation."""
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Any
 
 from adapters.rewards import RewardMapping
@@ -23,7 +24,7 @@ class EvaluationEpisode:
 
 def run_evaluation_episode(task, actions_fn, *, episode, seed,
                            reward_mapping=RewardMapping(), completion="race",
-                           render=False, progress=None, include_rewards=True):
+                           render=False, progress=None, include_rewards=True, inference_policy=None):
     """Advance the physical race or stop when all exposed policy agents retire.
 
     actions_fn sees local composed observations only. Reward composers, physical
@@ -31,10 +32,12 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     """
     if completion not in {"race", "policy"}:
         raise ValueError("Evaluation completion must be race or policy")
-    if (getattr(task, 'hierarchical', False) and not getattr(task, 'categorical', True)
-            and getattr(task, 'selector', None) is None):
-        import torch
-        torch.manual_seed(seed)
+    hierarchical = getattr(task, 'hierarchical', False)
+    categorical = getattr(task, 'categorical', True)
+    time_high_level = hierarchical and (not categorical or getattr(task, 'selector', None) is None)
+    hl_seconds = 0.
+    begin = getattr(inference_policy, 'begin_evaluation_episode', None)
+    inference_seed = begin(seed) if begin is not None else None
     snapshot = task.reset(seed=seed, options={"map_episode_index": episode,
                                            "spawn_episode_index": episode})
     spawn = task.episode_metadata.spawn_configuration
@@ -63,7 +66,11 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     if progress:
         progress(facts, episode, 0, "starting")
     while not snapshot.episode_done and (completion == "race" or snapshot.agents):
+        if time_high_level:
+            started = perf_counter()
         actions = actions_fn(snapshot.agents, snapshot.observations) if snapshot.agents else {}
+        if time_high_level:
+            hl_seconds += perf_counter() - started
         step = task.step(actions, on_physics_step=observe)
         rewards = reward_mapping.from_step(step, task.possible_agents)
         if reward_mapping.mode == "team_shared" and rewards:
@@ -91,10 +98,15 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
         "collision_observed": any(contacts.values()),
         "boundary_violation_observed": any(boundary_violations.values()),
     }
-    if getattr(task, "hierarchical", False):
-        categorical = getattr(task, 'categorical', True)
-        record['hierarchical'] = {'metrics': task.metrics(), 'skills': task.bank.manifest,
+    if hierarchical:
+        metrics = task.metrics()
+        if time_high_level:
+            metrics['hierarchical/hl_inference_seconds_episode'] = hl_seconds
+            if task.episode_hl:
+                metrics['hierarchical/hl_inference_seconds_per_decision'] = hl_seconds / task.episode_hl
+        record['hierarchical'] = {'metrics': metrics, 'skills': task.bank.manifest,
             'routing_type': 'categorical' if categorical else 'composition',
+            'interval': task.executor.interval,
             'transition_counts': task.transitions.tolist(),
             'dwell_ll_decisions': task.dwell_times + [task.executor.state.since_change],
             'dwell_seconds': task.dwell_durations + [task.dwell_seconds]}
@@ -102,6 +114,8 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             record['hierarchical'].update(distribution=task.distribution,
                 coefficient_constraint=task.action_contract.coefficient_constraint,
                 influence_every=task.influence_every)
+        if inference_seed is not None:
+            record['hierarchical']['inference_seed'] = inference_seed
         if task.config.get('selector', {}).get('type') in ('random', 'random_composition'):
             record['hierarchical']['selector_seed'] = task.selector_seed
         if task.config.get('record_trajectory', False):

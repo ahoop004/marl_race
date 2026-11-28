@@ -475,6 +475,10 @@ def preflight(settings, command_builder, repo):
         validate_search_effect(config, entry["parameters"])
         selection = resolve_evaluation_protocol(config, "selection")
         final = resolve_evaluation_protocol(config, "final")
+        if settings.get("training_seeds_override"):
+            for evaluation in (selection, final):
+                if evaluation["seed"] <= entry["seed"] < evaluation["seed"] + evaluation["episodes"]:
+                    raise ValueError(f"Training seed {entry['seed']} overlaps the {evaluation['name']} evaluation seeds")
         protocols = {"selection": selection, "final": final, "evaluation": config["evaluation"]}
         if bool(config.get("continual")) != spec.get("continual", False):
             raise ValueError("Sweep continual mode must agree with its scenario")

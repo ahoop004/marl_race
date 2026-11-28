@@ -694,6 +694,16 @@ def cluster_nodes(ray):
         time.sleep(2)
 
 
+def training_seed_list(value):
+    try:
+        seeds = [int(part) for part in value.split(",")]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Use comma-separated integer training seeds") from exc
+    if len(set(seeds)) != len(seeds) or any(not 0 <= seed < 2**32 for seed in seeds):
+        raise argparse.ArgumentTypeError("Training seeds must be distinct and in the NumPy seed range")
+    return seeds
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slurm-environment", action="store_true", help=argparse.SUPPRESS)
@@ -713,6 +723,8 @@ def arguments():
     parser.add_argument("--poll-interval", type=float, default=3)
     parser.add_argument("--max-failures", type=int, default=0, help="Tune automatic retries per trial")
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--training-seeds", type=training_seed_list, metavar="SEED,SEED,...",
+                        help="Replicate a sweep with a separate experiment identity")
     parser.add_argument("--wandb-mode", choices=("disabled", "online", "offline"), default=os.getenv("RAY_TUNE_WANDB_MODE", "disabled"))
     for key in ("project", "entity", "group"):
         parser.add_argument(f"--wandb-{key}", default=os.getenv(f"RAY_TUNE_WANDB_{key.upper()}"))
@@ -768,6 +780,8 @@ def prepare_settings(args, spec, root, tune, git_sha):
                         resources_per_trial=spec["resources_per_trial"], max_concurrent_trials=spec["max_concurrent_trials"])
         settings["scenarios"][spec["algorithm"]] = spec["scenario"]
         settings["wandb"].update({"mode": "online", **spec["wandb"]})
+        if getattr(args, "training_seeds", None) is not None:
+            settings["training_seeds_override"] = True
         sys.path.insert(0, str(REPO / "src"))
         settings["trial_plan"] = generate_plan(spec, tune)
         preflight(settings, trainer_command, REPO)
@@ -777,7 +791,13 @@ def prepare_settings(args, spec, root, tune, git_sha):
 def main():
     args = arguments()
     spec = read_spec(args.sweep_spec, REPO) if args.sweep_spec else None
-    args.experiment_id = args.experiment_id or (spec["experiment_id"] if spec else f"slurm_{os.getenv('SLURM_JOB_ID', 'local')}")
+    default_id = spec["experiment_id"] if spec else f"slurm_{os.getenv('SLURM_JOB_ID', 'local')}"
+    if getattr(args, "training_seeds", None) is not None:
+        if spec is None:
+            raise ValueError("--training-seeds requires --sweep-spec")
+        spec["seeds"] = args.training_seeds
+        default_id += "-seeds-" + "-".join(map(str, args.training_seeds))
+    args.experiment_id = args.experiment_id or default_id
     identifier(args.experiment_id)
     root = Path(args.root or REPO / "outputs" / f"ray_tune_{args.experiment_id}").expanduser().resolve()
     if args.slurm_environment:
