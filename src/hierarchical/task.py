@@ -7,6 +7,7 @@ import numpy as np
 
 from env.spaces import SpaceSpec
 from tasks.contracts import TaskStep
+from hierarchical import high_level_reward_contract
 from hierarchical.selectors import SkillExecutor, CompositionExecutor, make_selector, geometry_annotation
 from hierarchical.composition import (CompositionExecution, coefficient_transform, hierarchical_action_spec,
                                       execution_coefficients, valid_duration_index, validate_execution_coefficients)
@@ -19,6 +20,8 @@ class HierarchicalTask:
         if len(task.possible_agents) != 1 or task.fixed_policy_agents:
             raise ValueError('Initial hierarchical task requires one solo racer')
         self.task, self.bank, self.config = task, bank, config
+        self.high_level_reward = high_level_reward_contract(config)
+        self.decision_cost = self.high_level_reward['decision_cost'] if self.high_level_reward else 0.
         self.aid = task.possible_agents[0]
         self.composition = config.get('composition', {})
         self.distribution = self.composition.get('distribution', 'categorical')
@@ -154,7 +157,7 @@ class HierarchicalTask:
         self.trace = []
         if not self.categorical and self.config.get('record_trajectory', False):
             self.composition_trace = []
-        elif self.duration_layout and self.config.get('record_trajectory', False):
+        elif (self.duration_layout or self.decision_cost) and self.config.get('record_trajectory', False):
             self.skill_trace = []
         self.composition_count = 0
         layer_shape = self.action_contract.layer_shape
@@ -184,6 +187,7 @@ class HierarchicalTask:
         self.dwell_durations = []
         self.dwell_seconds = 0.
         self.episode_ll_return = self.episode_macro_return = self.episode_discounted_ll_return = 0.
+        self.episode_discounted_decision_cost = 0.
         self.episode_inference_seconds = 0.
         self.net_progress_m = self.physical_distance_m = 0.
         self.last_position = np.asarray(self.task.env.get_agent_state(self.aid).pose[:2], dtype=float).copy()
@@ -294,7 +298,7 @@ class HierarchicalTask:
         if old >= 0:
             self.transitions[old, skill] += 1
         reward, components, substeps = 0., {}, []
-        if record_trajectory and self.categorical and durations:
+        if record_trajectory and self.categorical and (durations or self.decision_cost):
             self.skill_trace.append({'hl_decision_index': self.episode_hl, 'skill': skill,
                 'timestamp': self.elapsed, 'start_forward_centerline_progress_m': self.distance})
         for i in range(requested):
@@ -340,7 +344,7 @@ class HierarchicalTask:
                 state = result.substeps[-1].facts.agent_states[self.aid]
                 self.trace.append({**annotation,
                     'timestamp': self.elapsed, 'decision_dt': result.elapsed_seconds, 'distance_m': self.distance, 'forward_centerline_progress_m': self.distance, 'before_forward_centerline_progress_m': before_distance, 'x': float(state.pose[0]), 'y': float(state.pose[1]),
-                    **({'skill': skill, **({'hl_decision_index': self.episode_hl} if durations else {})} if self.categorical else
+                    **({'skill': skill, **({'hl_decision_index': self.episode_hl} if durations or self.decision_cost else {})} if self.categorical else
                        {'dominant_option': skill, 'hl_decision_index': self.episode_hl}), 'action': ll_action.tolist(),
                     'physical_action': physical.tolist(),
                     'physical_steering_command_jump': float(abs(physical[0] - physical_previous[0])),
@@ -365,12 +369,14 @@ class HierarchicalTask:
             if decision.terminated or decision.truncated or result.after.episode_done:
                 break
         k = i + 1
-        if record_trajectory and (not self.categorical or durations):
+        if record_trajectory and (not self.categorical or durations or self.decision_cost):
             macro = (self.skill_trace if self.categorical else self.composition_trace)[-1]
             macro.update(duration_ll_decisions=k, duration_seconds=self.elapsed - macro['timestamp'],
                          end_forward_centerline_progress_m=self.distance)
             if durations:
                 macro['requested_duration_ll_decisions'] = requested
+            if self.decision_cost:
+                macro['decision_cost'] = self.decision_cost
         if durations:
             self.requested_durations[requested] += 1
             self.actual_durations[k] += 1
@@ -379,6 +385,11 @@ class HierarchicalTask:
             self.policy_entropy_sums.update(entropies)
             self.policy_entropy_counts.update(entropies.keys())
         self.episode_macro_return += reward
+        if self.decision_cost:
+            # The cost is incurred before any LL decision in this macro.
+            self.episode_discounted_decision_cost += self.gamma ** (self.episode_ll - k) * self.decision_cost
+            reward -= self.decision_cost
+            components['hl_decision_cost'] = -self.decision_cost
         self.last_duration = k
         self.total_ll += k
         self.total_hl += 1
@@ -454,6 +465,10 @@ class HierarchicalTask:
         positive = probabilities[probabilities > 0]
         metrics = {'hierarchical/ll_decisions': self.episode_ll,
             'hierarchical/hl_decisions': self.episode_hl,
+            'hierarchical/hl_decisions_per_ll_decision': self.episode_hl / max(self.episode_ll, 1),
+            'hierarchical/hl_decisions_per_simulated_second': self.episode_hl / self.elapsed if self.elapsed else 0.,
+            'hierarchical/hl_decisions_per_metre': self.episode_hl / self.distance if self.distance else 0.,
+            'hierarchical/mean_actual_macro_duration': self.episode_ll / max(self.episode_hl, 1),
             'hierarchical/selection_entropy': float(-np.sum(positive * np.log(positive))),
             'hierarchical/switches': state.switches,
             'hierarchical/switches_per_metre': state.switches / max(self.distance, 1e-8),
@@ -470,6 +485,17 @@ class HierarchicalTask:
             'hierarchical/elapsed_simulated_seconds': self.elapsed,
             'hierarchical/mean_dwell_seconds': float(np.mean(self.dwell_durations + [self.dwell_seconds])),
             'hierarchical/bank_initialization_seconds': self.bank.initialization_seconds}
+        if self.selector is None:
+            total_cost = self.decision_cost * self.episode_hl
+            metrics.update({
+                'hierarchical/return_macro_unregularized_sum': self.episode_macro_return,
+                'hierarchical/return_macro_regularized_sum': self.episode_macro_return - total_cost,
+                'hierarchical/decision_cost_total': total_cost,
+                'hierarchical/decision_cost_globally_discounted': self.episode_discounted_decision_cost,
+                'hierarchical/return_regularized_globally_discounted': (
+                    self.episode_discounted_ll_return - self.episode_discounted_decision_cost),
+                'hierarchical/decision_cost_per_ll_decision': total_cost / max(self.episode_ll, 1),
+            })
         if hasattr(self.selector, 'last_fallback_reason'):
             metrics['hierarchical/geometry_fallback_fraction'] = sum(self.fallback_counts.values()) / max(self.episode_hl, 1)
             for reason, count in self.fallback_counts.items():

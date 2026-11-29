@@ -271,6 +271,25 @@ def test_restore_uses_saved_settings_and_resume_flags(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "experiment.json").read_text())["total_steps"] == 9
 
 
+def test_decision_cost_identity_and_restore(tmp_path, monkeypatch):
+    control = adapter.read_spec("scripts/sweeps/hierarchical_composition_d.yaml", adapter.REPO)
+    explicit_zero, first, second = (deepcopy(control) for _ in range(3))
+    adapter.apply_decision_cost(explicit_zero, 0.)
+    assert explicit_zero == control
+    adapter.apply_decision_cost(first, .0005)
+    adapter.apply_decision_cost(second, .001)
+    assert len({spec["experiment_id"] for spec in (control, first, second)}) == 3
+    assert len({spec["wandb"]["group"] for spec in (control, first, second)}) == 3
+    assert first["fixed_overrides"] == [*control["fixed_overrides"],
+                                        "++hierarchical.regularization.decision_cost=0.0005"]
+    root = tmp_path / f'ray_tune_{first["experiment_id"]}'
+    monkeypatch.setattr(adapter, "current_revision", lambda: "original-sha")
+    saved = {**settings(root), "experiment_id": first["experiment_id"], "sweep": first}
+    adapter.validate_restoration(saved, first, first["experiment_id"], root)
+    with pytest.raises(ValueError, match="Sweep specification differs"):
+        adapter.validate_restoration(saved, second, first["experiment_id"], root)
+
+
 def test_capacity_must_fit_cpus_and_gpus_on_the_same_node(monkeypatch):
     nodes = [{"cpu": 8, "gpu": 0}, {"cpu": 4, "gpu": 2}]
     adapter.validate_capacity({"cpu": 8, "gpu": 0}, nodes)

@@ -233,6 +233,44 @@ continuous coefficients, and temperature applies to logistic-normal. Training an
 reports use executed low-level decisions for budgets, rewards and discounts.
 The duration histograms count macro decisions. Execution and geometry
 utilization count actual low-level decisions attributed to the requested choice.
+
+### H6a high-level decision cost
+
+Set `--decision-cost` on a matched hierarchical sweep. A nonzero value gets
+its own experiment ID, output root and W&B group. The flag combines with
+`--adaptive-duration`, `--action-mixture`, `--layerwise` and `--training-seeds`
+where supported by the base sweep. Repeat the same flags on restoration. A
+cost of zero uses the original experiment ID. Costs such as `0.0001`,
+`0.0005` and `0.001` are provisional trial values.
+
+```bash
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
+  --decision-cost 0.0005 --training-seeds 42,43,44 --trial-timeout 0
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
+  --adaptive-duration --decision-cost 0.0005 --training-seeds 42,43,44 --trial-timeout 0
+
+python run.py --scenario "$H6_RUN/resolved_config.yaml" \
+  --eval --eval-protocol selection --checkpoint "$H6_RUN" \
+  --output-dir outputs/h6_d_selection --set '++checkpoint.resume=null'
+```
+
+Use the native training output directory for `H6_RUN`. Its resolved
+configuration carries the architecture and evaluation protocol for either
+duration mode. Standalone evaluation inherits the checkpoint's cost when a
+scenario leaves it unspecified. Set
+`++hierarchical.regularization.decision_cost=0.0005` through `--set` to specify
+the objective directly in a native run. Use physical racing metrics and raw
+LL returns for comparisons across costs. Reserve the final protocol for
+evaluation after selecting the cost.
+
+Each executed macro subtracts the cost once from its internally discounted
+LL reward sum. The cost is discounted globally by the number of LL decisions
+before the macro. The existing `return_macro_discounted_sum` and both raw LL
+returns continue to measure racing rewards. The `return_macro_regularized_sum`
+matches the reward summed by `episode/reward`, `training_return` and standalone
+`mean_episode_reward`. Reports include positive cumulative cost, globally
+discounted cost, cost per LL decision, and the globally discounted regularized
+return. Decision rates per metre use positive forward centerline progress.
 The same LL budget can produce different numbers of HL samples and PPO updates.
 
 ## Circle PPO pretraining for 20,000 episodes on HPC

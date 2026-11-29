@@ -49,6 +49,13 @@ def _evaluation_identity(report, record, hierarchy, path, protocol_key, bank):
         bank='|'.join(bank), protocol=report.get('protocol', protocol.get('name', 'custom')),
         evaluation_schedule=protocol_key,
     )
+    trained_reward = actor.get('training_high_level_reward') or provenance.get('high_level_reward') or {}
+    evaluation_reward = hierarchy.get('high_level_reward') or {}
+    if trained_reward or evaluation_reward:
+        fields.update(training_decision_cost=trained_reward.get('decision_cost', 0.),
+                      training_reward_convention=trained_reward.get('convention'),
+                      evaluation_decision_cost=evaluation_reward.get('decision_cost', 0.),
+                      evaluation_reward_convention=evaluation_reward.get('convention'))
     if layout := actor.get('composition_layout') or hierarchy.get('composition_layout'):
         fields.update(granularity=layout['granularity'], adapted_layers='|'.join(layout['adapted_layers']))
     if duration := actor.get('duration') or hierarchy.get('duration'):
@@ -674,7 +681,7 @@ def _continual_values(report):
     for key in ('training_seconds', 'wall_seconds'):
         values[f'efficiency/{key}'] = report.get('efficiency', {}).get(key)
     values['efficiency/ll_environment_steps'] = report['completed_stages'][-1]['global_steps']
-    if report.get('duration'):
+    if report.get('counts'):
         values.update({f'efficiency/{key}': value for key, value in report.get('counts', {}).items()
                        if key != 'll_decisions'})
     return values
@@ -750,6 +757,12 @@ def write_multi_seed_reports(paths, output):
         config.pop('wandb', None)
         config.get('checkpoint', {}).pop('resume', None)
         hierarchy = config.get('hierarchical') or {}
+        from hierarchical import high_level_reward_contract
+
+        reward = report.get('high_level_reward') or high_level_reward_contract(hierarchy)
+        regularization = hierarchy.get('regularization', {})
+        if regularization == {'decision_cost': 0} or regularization == {}:
+            hierarchy.pop('regularization', None)
         backend = report.get('hierarchical_backend')
         if backend is None and hierarchy.get('enabled', False):
             from hierarchical.composition import composition_spec
@@ -760,6 +773,8 @@ def write_multi_seed_reports(paths, output):
         identity = (config, revision, backend, layout) if layout else (config, revision, backend)
         if duration:
             identity += (duration,)
+        if reward:
+            identity += (reward,)
         group = f'{experiment.get("name", "experiment")} [{_fingerprint(identity)[:16]}]'
         if training_seed in seeds[group]:
             raise ValueError(f'{group}: multiple completed runs for training seed {training_seed}')
@@ -769,7 +784,9 @@ def write_multi_seed_reports(paths, output):
                         distribution=(hierarchy.get('composition') or {}).get('distribution', 'categorical') if backend else None,
                         duration_mode=(duration or {}).get('mode', hierarchy.get('duration_mode', 'fixed')) if backend else None,
                         collection_interval=hierarchy.get('interval') if backend else None,
-                        duration_choices='|'.join(map(str, duration['choices_ll_decisions'])) if duration else None)
+                        duration_choices='|'.join(map(str, duration['choices_ll_decisions'])) if duration else None,
+                        decision_cost=(reward or {}).get('decision_cost', 0.) if backend else None,
+                        reward_convention=(reward or {}).get('convention'))
         run.update(group=group, status='completed', **metadata)
         configurations[group] = metadata
         for metric, value in _continual_values(report).items():
@@ -785,7 +802,8 @@ def write_multi_seed_reports(paths, output):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     tables = dict(multi_seed_runs=runs, multi_seed_values=values, multi_seed_summary=totals)
-    grouping = ('group', 'backend', 'distribution', 'granularity', 'duration_mode', 'collection_interval', 'duration_choices')
+    grouping = ('group', 'backend', 'distribution', 'granularity', 'duration_mode', 'collection_interval',
+                'duration_choices', 'decision_cost', 'reward_convention')
     run_fields = ('path', 'training_seed', *grouping, 'status')
     _write_csvs(tables, output, columns=dict(multi_seed_runs=run_fields,
         multi_seed_values=(*run_fields, 'metric', 'value'),

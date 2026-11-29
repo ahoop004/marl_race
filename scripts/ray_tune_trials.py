@@ -705,6 +705,24 @@ def training_seed_list(value):
     return seeds
 
 
+def apply_decision_cost(spec, cost):
+    if spec is None:
+        raise ValueError("--decision-cost requires --sweep-spec")
+    if not math.isfinite(cost) or cost < 0:
+        raise ValueError("--decision-cost must be finite and nonnegative")
+    if not cost:
+        return
+    value = repr(cost)
+    suffix = "-decision-cost-" + value.replace(".", "p").replace("+", "")
+    spec["fixed_overrides"].append(f"++hierarchical.regularization.decision_cost={value}")
+    validate_override_conflicts(spec)
+    spec["experiment_id"] += suffix
+    spec["name"] += f" (decision cost {value})"
+    wandb = spec["wandb"]
+    wandb["group"] = wandb["group"] + suffix if "group" in wandb else spec["experiment_id"]
+    wandb.setdefault("tags", []).append(f"decision-cost={value}")
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slurm-environment", action="store_true", help=argparse.SUPPRESS)
@@ -717,6 +735,8 @@ def arguments():
                              help="Run the matched H4 layer-wise version of an H2 composition sweep")
     parser.add_argument("--adaptive-duration", action="store_true",
                         help="Add learned durations to a matched composition or categorical sweep")
+    parser.add_argument("--decision-cost", type=float,
+                        help="Cost per high-level decision in a matched hierarchical sweep (default 0)")
     parser.add_argument("--preflight-only", action="store_true", help="Validate a sweep in temporary storage without Ray cluster startup or training")
     parser.add_argument("--cluster-nodes", type=int, help="Allocation nodes for preflight resource checks")
     parser.add_argument("--cpus-per-node", type=int, help="Allocation CPUs per node for preflight resource checks")
@@ -837,6 +857,8 @@ def main():
             schedule = categorical.upper() if categorical else "K5" if arm in "aceg" else "K20"
             tags = [tag for tag in tags if tag not in ("K5", "K20")] + [f"{schedule}-collection", "learned-duration"]
         spec["wandb"].update(group=group, tags=[*tags, tag])
+    if args.decision_cost is not None:
+        apply_decision_cost(spec, args.decision_cost)
     default_id = spec["experiment_id"] if spec else f"slurm_{os.getenv('SLURM_JOB_ID', 'local')}"
     if getattr(args, "training_seeds", None) is not None:
         if spec is None:

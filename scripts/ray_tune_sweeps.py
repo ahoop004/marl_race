@@ -381,7 +381,8 @@ def preflight(settings, command_builder, repo):
         path = override.key_or_group
         if path in original.get("_configuration", {}).get("choices", {}) or path.startswith(("network.", "adaptation.")):
             continue  # Checked against the selected Hydra preset below.
-        if (path in {"hierarchical.composition.granularity", "hierarchical.duration_mode", "hierarchical.duration_choices"}
+        if (path in {"hierarchical.composition.granularity", "hierarchical.duration_mode",
+                    "hierarchical.duration_choices", "hierarchical.regularization.decision_cost"}
                 and original.get("hierarchical", {}).get("enabled")):
             continue  # Optional hierarchy fields, validated by native configuration resolution.
         profile_key = path.removeprefix("experiment.") if path.startswith("experiment.") else None

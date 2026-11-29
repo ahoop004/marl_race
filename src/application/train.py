@@ -84,6 +84,9 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     wandb_enabled = wandb_cfg.get("enabled", False) and primary
     wandb_logger: Optional[WandbLogger] = None
     if wandb_enabled:
+        from hierarchical import high_level_reward_contract
+
+        high_level_reward = high_level_reward_contract(hierarchy)
         saved_wandb_id = (resume_payload["metadata"]["provenance"].get("wandb_run_id")
                           if resume_payload else None)
         wandb_identity = {}
@@ -94,7 +97,7 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         wandb_logger = WandbLogger(
             project=wandb_cfg.get("project", "f110"),
             name=wandb_cfg.get("name", exp_cfg.get("name")),
-            config=scenario,
+            config={**scenario, "high_level_reward": high_level_reward} if high_level_reward else scenario,
             tags=wandb_cfg.get("tags", []),
             group=wandb_cfg.get("group"),
             job_type=wandb_cfg.get("job_type", algorithm),

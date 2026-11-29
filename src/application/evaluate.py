@@ -96,6 +96,26 @@ def _run_evaluation(
 
     focal_agent_id = trainable_ids[0]
     focal_cfg = agent_configs[focal_agent_id]
+    from agents.common.checkpoints import read_checkpoint, evaluation_routing
+
+    checkpoint_hash = checkpoint_steps = stored_provenance = training_seed = None
+    trained_reward = None
+    if checkpoint_path is not None:
+        checkpoint_payload = read_checkpoint(checkpoint_path)
+        checkpoint_hash = checkpoint_payload["_identity"]["sha256"]
+        metadata = checkpoint_payload["metadata"]
+        checkpoint_steps = metadata["progress"].get("environment_steps")
+        stored_provenance = metadata["provenance"]
+        training_seed = (metadata.get("configuration") or {}).get("experiment", {}).get("seed",
+            (stored_provenance or {}).get("seed"))
+        trained_reward = (stored_provenance or {}).get("high_level_reward")
+        regularization = hierarchy.get("regularization", {})
+        if (trained_reward and hierarchy.get("enabled", False)
+                and hierarchy.get("selector", {}).get("type", "learned") == "learned"
+                and "decision_cost" not in regularization):
+            scenario = {**scenario, "hierarchical": {**hierarchy, "regularization": {
+                **regularization, "decision_cost": trained_reward["decision_cost"]}}}
+
     provenance_scenario = scenario
     protocol_name = getattr(args, "eval_protocol", None)
     protocol = {}
@@ -140,16 +160,7 @@ def _run_evaluation(
         critic_mode=params.get("critic_mode", "agent_conditioned"),
         team_return_mode=params.get("team_return_mode", "per_agent"), action_repeat=action_repeat,
     )
-    from agents.common.checkpoints import read_checkpoint, evaluation_routing
-    checkpoint_hash = checkpoint_steps = stored_provenance = training_seed = None
     if checkpoint_path is not None:
-        checkpoint_payload = read_checkpoint(checkpoint_path)
-        checkpoint_hash = checkpoint_payload["_identity"]["sha256"]
-        metadata = checkpoint_payload["metadata"]
-        checkpoint_steps = metadata["progress"].get("environment_steps")
-        stored_provenance = metadata["provenance"]
-        training_seed = (metadata.get("configuration") or {}).get("experiment", {}).get("seed",
-            (stored_provenance or {}).get("seed"))
         params.update(evaluation_routing(checkpoint_payload))
 
     hierarchical = getattr(task, "hierarchical", False)
@@ -188,6 +199,8 @@ def _run_evaluation(
                                       coefficient_constraint=task.action_contract.coefficient_constraint)
             elif task.duration_layout:
                 actor_identity["distribution"] = task.distribution
+            if trained_reward:
+                actor_identity["training_high_level_reward"] = trained_reward
     if hierarchical:
         actor_identity["backend"] = task.backend
         if task.composition_layout:

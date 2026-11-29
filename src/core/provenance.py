@@ -163,6 +163,9 @@ def build_run_provenance(
     experiment = scenario.get("experiment", {}) or {}
     likelihood, entropy = "stored_pre_tanh_v1", "squashed_gaussian_quadrature32_v1"
     hierarchy = scenario.get("hierarchical", {})
+    from hierarchical import high_level_reward_contract
+
+    high_level_reward = high_level_reward_contract(hierarchy)
     if hierarchy.get("enabled", False):
         from hierarchical.composition import hierarchical_action_spec
         distribution = hierarchical_action_spec(hierarchy)
@@ -191,6 +194,7 @@ def build_run_provenance(
         pass
     return {
         "version": PROVENANCE_VERSION,
+        **({"high_level_reward": high_level_reward} if high_level_reward else {}),
         "physics_contract": physics_contract(environment),
         "observation_contracts": observation_contracts or {
             aid: scenario.get("agents", {}).get(aid, {}).get("observation", {}) for aid in trainable_agents},

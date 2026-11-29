@@ -36,7 +36,12 @@ CORE = (
     "eval/collision_rate", "eval/team_collision_rate",
     "eval/mean_net_progress", "eval/mean_clean_finish_time_s", "eval/clean_finish_count",
     "eval/mean_return_ll_undiscounted", "eval/mean_return_macro_discounted_sum",
-    "eval/mean_return_ll_globally_discounted",
+    "eval/mean_return_ll_globally_discounted", "eval/mean_return_macro_unregularized_sum",
+    "eval/mean_return_macro_regularized_sum", "eval/mean_return_regularized_globally_discounted",
+    "eval/mean_decision_cost_*", "eval/decision_cost_per_ll_decision",
+    "eval/mean_hl_decisions", "eval/mean_ll_decisions", "eval/hl_decisions_per_*",
+    "eval/mean_actual_macro_duration", "eval/mean_hl_inference_seconds_episode",
+    "eval/mean_ll_inference_seconds_episode",
     "eval/race_count", "eval/evaluation_seconds", "eval/map/*/clean_completion_rate",
 )
 RACING = (

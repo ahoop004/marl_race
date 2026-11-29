@@ -163,6 +163,8 @@ class RaceTrainingReports:
                 "routing_type": "categorical" if getattr(self.task, "categorical", True) else "composition",
                 "backend": self.task.backend,
             }
+            if self.task.high_level_reward:
+                metrics["race_record"]["hierarchical"]["high_level_reward"] = self.task.high_level_reward
             if self.task.composition_layout:
                 metrics["race_record"]["hierarchical"]["composition_layout"] = self.task.composition_layout
             if self.task.duration_layout:

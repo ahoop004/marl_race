@@ -112,6 +112,8 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             'transition_counts': task.transitions.tolist(),
             'dwell_ll_decisions': task.dwell_times + [task.executor.state.since_change],
             'dwell_seconds': task.dwell_durations + [task.dwell_seconds]}
+        if task.high_level_reward:
+            record['hierarchical']['high_level_reward'] = task.high_level_reward
         if not categorical:
             record['hierarchical'].update(distribution=task.distribution,
                 coefficient_constraint=task.action_contract.coefficient_constraint,
@@ -129,7 +131,7 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             record['hierarchical']['trajectory'] = task.trace
             if not categorical:
                 record['hierarchical']['composition_trajectory'] = task.composition_trace
-            elif task.duration_layout:
+            elif task.duration_layout or task.decision_cost:
                 record['hierarchical']['skill_trajectory'] = task.skill_trace
     if include_rewards:
         record.update(reward_mode=reward_mapping.mode,
@@ -143,10 +145,34 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
 
 
 def hierarchical_return_means(records):
-    """Explicit LL-comparable return summaries; legacy reward fields retain their meaning."""
-    rows = [r['hierarchical']['metrics'] for r in records if 'hierarchical' in r]
+    """Summarize racing returns, macro learning returns and decision frequency."""
+    hierarchy = [r['hierarchical'] for r in records if 'hierarchical' in r]
+    rows = [row['metrics'] for row in hierarchy]
     if not rows:
         return {}
-    return {f'mean_{key}': sum(row[f'hierarchical/{key}'] for row in rows) / len(rows)
-            for key in ('return_ll_undiscounted', 'return_macro_discounted_sum',
-                        'return_ll_globally_discounted')}
+    reward = hierarchy[0].get('high_level_reward')
+    if any(row.get('high_level_reward') != reward for row in hierarchy):
+        raise ValueError('Cannot aggregate evaluation episodes with different high-level reward conventions or costs')
+    keys = ('return_ll_undiscounted', 'return_macro_discounted_sum', 'return_ll_globally_discounted',
+            'hl_decisions', 'll_decisions', 'll_inference_seconds_episode')
+    if all('hierarchical/hl_inference_seconds_episode' in row for row in rows):
+        keys += ('hl_inference_seconds_episode',)
+    cost_accounting = all('hierarchical/decision_cost_total' in row for row in rows)
+    if cost_accounting:
+        keys += ('return_macro_unregularized_sum', 'return_macro_regularized_sum',
+                 'decision_cost_total', 'decision_cost_globally_discounted',
+                 'return_regularized_globally_discounted')
+    summary = {f'mean_{key}': sum(row[f'hierarchical/{key}'] for row in rows) / len(rows) for key in keys}
+    hl = sum(row['hierarchical/hl_decisions'] for row in rows)
+    ll = sum(row['hierarchical/ll_decisions'] for row in rows)
+    for rate, exposure in (('ll_decision', 'll_decisions'), ('simulated_second', 'elapsed_simulated_seconds'),
+                           ('metre', 'forward_centerline_progress_m')):
+        total = sum(row[f'hierarchical/{exposure}'] for row in rows)
+        summary[f'hl_decisions_per_{rate}'] = hl / total if total else 0.
+    summary['mean_actual_macro_duration'] = ll / hl if hl else 0.
+    if reward:
+        summary['high_level_reward'] = reward
+    if cost_accounting:
+        total_cost = sum(row['hierarchical/decision_cost_total'] for row in rows)
+        summary['decision_cost_per_ll_decision'] = total_cost / ll if ll else 0.
+    return summary

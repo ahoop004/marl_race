@@ -687,6 +687,9 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
     import json
     import numpy as np
     from adapters.native_torchrl import NativeRaceTorchRLEnv
+    from agents.common.checkpoints import capture_rng, optimization_contract, RESUME_BOUNDARY
+    from application.checkpoints import validate_resume_experiment
+    from core.provenance import collect_map_protocols
     from core.scenario import load_and_expand_scenario
     from core.task_builder import create_race_task
     from hierarchical.composition import CompositionExecution
@@ -694,12 +697,14 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
     from torchrl.collectors import Collector
     from torchrl.envs.utils import check_env_specs
     from training.algorithms import create_learner, learner_params
-    from training.evaluation import run_evaluation_episode
+    from training.evaluation import hierarchical_return_means, run_evaluation_episode
 
     torch.set_num_threads(1)
     source = 'scenarios/ppo_hierarchical_composition.yaml'
     h2 = ['composition_distribution=logistic_normal', 'composition_schedule=k20']
-    scenario = load_and_expand_scenario(source, overrides=[*h2, '++hierarchical.duration_mode=learned'])
+    cost = .0005
+    scenario = load_and_expand_scenario(source, overrides=[*h2, '++hierarchical.duration_mode=learned',
+        f'++hierarchical.regularization.decision_cost={cost}'])
     scenario['environment']['max_steps'] = 8
     scenario['evaluation']['max_steps'] = 8
     scenario['hierarchical']['record_trajectory'] = True
@@ -720,6 +725,7 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
         task.reset(seed=42)
         with pytest.raises(ValueError, match='categorical duration index'):
             task.step({task.aid: np.array([0., 0., 0., 0., 0., .5])})
+        assert task.metrics()['hierarchical/decision_cost_total'] == 0.
         original_step = task.task.step
         rewards = []
 
@@ -730,16 +736,26 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
 
         monkeypatch.setattr(task.task, 'step', low_step)
         for index, requested, actual in ((1, 5, 5), (4, 40, 3)):
-            rewards.clear()
+            start = len(rewards)
             action = np.array([0., 0., 0., 0., 0., index], dtype=np.float32)
             step = task.step({task.aid: action})
             decision = step.decisions[task.aid]
             np.testing.assert_array_equal(decision.action_normalized, action)
-            assert len(rewards) == step.ll_decisions == actual and step.agent_steps == 1
+            assert len(rewards) - start == step.ll_decisions == actual and step.agent_steps == 1
             assert decision.info['hierarchical']['requested_duration'] == requested
             assert decision.info['hierarchical']['discount'] == pytest.approx(task.gamma ** actual)
-            assert decision.individual_reward == pytest.approx(sum(task.gamma ** i * r for i, r in enumerate(rewards)))
+            assert decision.individual_reward == pytest.approx(
+                sum(task.gamma ** i * r for i, r in enumerate(rewards[start:])) - cost)
+            assert decision.reward_components['hl_decision_cost'] == -cost
         assert task.episode_ll == 8 and task.episode_hl == 2
+        accounting = task.metrics()
+        raw_discounted = sum(task.gamma ** i * r for i, r in enumerate(rewards))
+        discounted_cost = cost * (1 + task.gamma ** 5)
+        assert accounting['hierarchical/return_ll_undiscounted'] == pytest.approx(sum(rewards))
+        assert accounting['hierarchical/return_ll_globally_discounted'] == pytest.approx(raw_discounted)
+        assert accounting['hierarchical/decision_cost_total'] == 2 * cost
+        assert accounting['hierarchical/decision_cost_globally_discounted'] == pytest.approx(discounted_cost)
+        assert accounting['hierarchical/return_regularized_globally_discounted'] == pytest.approx(raw_discounted - discounted_cost)
         params = {**learner_params(scenario, spec, 'ppo'), 'device': 'cpu', 'n_epochs': 1,
                   'batch_size': 4, 'n_steps': 4, 'frames_per_batch': 4}
         agent = create_learner('ppo', spec, params)
@@ -761,12 +777,30 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
             collector.shutdown()
 
         path = tmp_path / 'adaptive.pt'
-        agent.save_checkpoint(path)
+        state = {'boundary': RESUME_BOUNDARY, 'optimizer': agent.optimizer.state_dict(),
+                 'optimization_contract': optimization_contract(agent), 'scheduler': None,
+                 'schedule_progress': 0., 'progress': {}, 'budget': {}, 'rng': capture_rng(),
+                 'hooks': {}, 'recovery_seed': 42}
+        agent.save_checkpoint(path, training_state=state, configuration=scenario,
+                              provenance={'map_protocols': collect_map_protocols(scenario['environment'])})
         checkpoint = read_checkpoint(path)
         contract = checkpoint['metadata']['structure']['hierarchy']
         assert contract['duration'] == task.duration_layout and 'interval' not in contract
-        policy = create_learner('ppo', spec, params, training=False)
+        assert checkpoint['metadata']['provenance']['high_level_reward'] == task.high_level_reward
+        validate_resume_experiment(checkpoint['metadata'], scenario)
+        agent.resume_training(checkpoint)
+        unregularized = deepcopy(scenario)
+        del unregularized['hierarchical']['regularization']
+        with pytest.raises(ValueError, match='high_level_reward'):
+            validate_resume_experiment(checkpoint['metadata'], unregularized)
+        policy = create_learner('ppo', spec, {**params, 'hierarchical': unregularized['hierarchical']}, training=False)
         policy.load_for_evaluation(path)
+        with pytest.raises(ValueError, match='high_level_reward'):
+            policy.resume_training(checkpoint)
+        mismatched = deepcopy(checkpoint)
+        mismatched['metadata']['provenance']['high_level_reward']['convention'] = 'different'
+        with pytest.raises(ValueError, match='high_level_reward'):
+            agent.resume_training(mismatched)
         mismatched = deepcopy(checkpoint)
         mismatched['metadata']['structure']['hierarchy']['duration']['choices_ll_decisions'].reverse()
         with pytest.raises(ValueError, match='duration'):
@@ -788,15 +822,22 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
                 learned = policy.evaluation_actions(ids, obs)[task.aid]
                 return {task.aid: CompositionExecution(learned.coefficients, index, learned.joint_entropy)}
 
-            episode = run_evaluation_episode(evaluation, action_fn, episode=0, seed=42).record
+            result = run_evaluation_episode(evaluation, action_fn, episode=0, seed=42)
+            episode = result.record
+            means = hierarchical_return_means([episode])
+            assert result.facts.agents[task.aid].reward_total == pytest.approx(means['mean_return_macro_regularized_sum'])
+            assert means['mean_return_macro_unregularized_sum'] == means['mean_return_macro_discounted_sum']
+            assert means['decision_cost_per_ll_decision'] == 2 * cost / 8
             record = episode['hierarchical']
             assert 'interval' not in record and record['duration'] == task.duration_layout
             trajectory = record['composition_trajectory']
             assert [row['requested_duration_ll_decisions'] for row in trajectory] == [5, 40]
             assert [row['duration_ll_decisions'] for row in trajectory] == [5, 3]
+            assert [row['decision_cost'] for row in trajectory] == [cost, cost]
             report = tmp_path / 'evaluation_report.json'
             report.write_text(json.dumps({'episode_results': [episode]}))
             summary = summarize([report])['evaluation_comparison'][0]
+            assert summary['evaluation_decision_cost'] == cost
             assert summary['duration_mode'] == 'learned' and summary['interval'] is None
             assert summary['duration/early_termination_fraction'] == .5
             assert summary['duration/execution_ll_decisions/40'] == 3
@@ -1255,6 +1296,17 @@ def test_multi_seed_reports_exclude_unsuccessful_trials(tmp_path):
              if row['metric'] == 'final/clean_completion_rate'}
     assert means == pytest.approx({('shared_residual', 'global'): .4, ('action_mixture', 'global'): .2,
                                    ('shared_residual', 'layerwise'): .2})
+    cost_folder = tmp_path / 'regularized'
+    cost_folder.mkdir()
+    cost_config = json.loads(h2_run.with_name('config_snapshot.json').read_text())['config']
+    cost_config['hierarchical']['regularization'] = {'decision_cost': .0005}
+    (cost_folder / 'config_snapshot.json').write_text(json.dumps({'config': cost_config}))
+    cost_run = cost_folder / h2_run.name
+    cost_run.write_text(h2_run.read_text())
+    combined = write_multi_seed_reports([manifest, cost_run], tmp_path / 'aggregate')
+    means = {row['decision_cost']: row['mean'] for row in combined['multi_seed_summary']
+             if row['metric'] == 'final/clean_completion_rate'}
+    assert means == pytest.approx({0.: .4, .0005: .2})
 
 
 def test_composition_baseline_coefficients_and_private_rng():
@@ -1400,7 +1452,8 @@ def test_selectors_and_independent_execution(bank):
     assert g.select(metadata=metadata, s=9.5) == 0
 
 
-def test_macro_trajectory_and_specs(bank):
+@pytest.mark.parametrize('cost', [None, 0., .001])
+def test_macro_trajectory_and_specs(bank, cost):
     import numpy as np
     from core.task_builder import create_race_task
     from core.scenario import load_and_expand_scenario
@@ -1410,7 +1463,10 @@ def test_macro_trajectory_and_specs(bank):
     scenario = load_and_expand_scenario('scenarios/ppo_circle_pretrain_20k.yaml')
     scenario['environment']['max_steps'] = 7
     task = create_race_task(scenario)
-    wrapper = HierarchicalTask(task, bank, {'interval': 5, 'gamma': .99})
+    config = {'interval': 5, 'gamma': .99, 'record_trajectory': True}
+    if cost is not None:
+        config['regularization'] = {'decision_cost': cost}
+    wrapper = HierarchicalTask(task, bank, config)
     plain = create_race_task(scenario)
     try:
         initial = wrapper.reset(seed=42)
@@ -1425,16 +1481,38 @@ def test_macro_trajectory_and_specs(bank):
             state = step.after
         macro = wrapper.step({'car_0': np.array([1], dtype=np.int64)})
         assert macro.ll_decisions == 5 and macro.physics_steps == 5
-        assert macro.decisions['car_0'].individual_reward == pytest.approx(sum(.99**i*r for i,r in enumerate(rewards)))
+        decision = macro.decisions['car_0']
+        assert decision.individual_reward == pytest.approx(sum(.99**i*r for i,r in enumerate(rewards)) - (cost or 0.))
+        assert decision.reward_components.get('hl_decision_cost') == (-cost if cost else None)
+        assert wrapper.metrics()['hierarchical/return_ll_undiscounted'] == sum(rewards)
         assert np.array_equal(macro.after.observations['car_0'][:bank.obs_dim], state.observations['car_0'])
         macro = wrapper.step({'car_0': np.array([2], dtype=np.int64)})
         assert macro.ll_decisions == 2 and macro.decisions['car_0'].truncated
         assert wrapper.total_ll == 7 and wrapper.total_hl == 2
+        metrics = wrapper.metrics()
+        assert metrics['hierarchical/hl_decisions_per_ll_decision'] == 2 / 7
+        assert metrics['hierarchical/mean_actual_macro_duration'] == 3.5
+        if cost:
+            assert macro.decisions['car_0'].reward_components['hl_decision_cost'] == -cost
+            assert [row['decision_cost'] for row in wrapper.skill_trace] == [cost, cost]
+            assert metrics['hierarchical/decision_cost_total'] == 2 * cost
+        else:
+            assert metrics['hierarchical/decision_cost_total'] == 0.
+            assert metrics['hierarchical/return_macro_regularized_sum'] == metrics['hierarchical/return_macro_discounted_sum']
         env = NativeRaceTorchRLEnv(wrapper)
         check_env_specs(env)
     finally:
         task.close()
         plain.close()
+
+
+@pytest.mark.parametrize('value', ['-0.001', 'nan', 'inf', 'true', '"0.001"'])
+def test_invalid_decision_cost_in_scenario(value):
+    from core.scenario import ScenarioError, load_and_expand_scenario
+
+    with pytest.raises(ScenarioError, match='decision_cost must be finite and nonnegative'):
+        load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml',
+                                 overrides=[f'++hierarchical.regularization.decision_cost={value}'])
 
 
 @pytest.mark.parametrize('k', [1, 5, 10, 20])

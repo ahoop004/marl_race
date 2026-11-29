@@ -559,6 +559,9 @@ class ContinualHook(TrainingHook):
                 results["collection_interval"] = self.scenario["hierarchical"]["interval"]
                 results["routing_distribution"] = self.scenario["hierarchical"].get("composition", {}).get(
                     "distribution", "categorical")
+            if reward := self.checkpointer._provenance.get("high_level_reward"):
+                results["high_level_reward"] = reward
+            if duration or reward:
                 results["counts"] = dict(ll_decisions=progress["environment_steps"], hl_decisions=progress["agent_steps"],
                     optimizer_updates=progress["updates"], optimizer_steps=progress["optimizer_steps"],
                     stage_overshoot_ll_decisions=sum(stage["overshoot"] for stage in self.stages))

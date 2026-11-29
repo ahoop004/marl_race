@@ -84,11 +84,18 @@ def policy_metadata(policy):
 
 def save_checkpoint(policy, path, *, provenance=None, configuration=None, training_state=None,
                     progress=None, selection=None):
+    from hierarchical import high_level_reward_contract
+
     require_source = getattr(policy, "_require_lora_source", None)
     if require_source:
         require_source()
     metadata = policy_metadata(policy)
-    metadata.update(provenance=provenance or {}, configuration=configuration or {},
+    provenance = dict(provenance or {})
+    if reward := high_level_reward_contract(getattr(policy, "hierarchical", None) or {}):
+        provenance["high_level_reward"] = reward
+    else:
+        provenance.pop("high_level_reward", None)
+    metadata.update(provenance=provenance, configuration=configuration or {},
                     progress=progress or {}, selection=selection)
     payload = {"format": FORMAT, "schema_version": SCHEMA_VERSION, "metadata": metadata,
                "models": {"actor": policy.actor.state_dict(), "critic": policy.critic.state_dict()},
@@ -528,10 +535,15 @@ def _resume_optimization_contract(state, algorithm):
 
 
 def resume_training(policy, path):
+    from hierarchical import high_level_reward_contract
+
     checkpoint = _payload(path)
     state = checkpoint["training"]
     if not isinstance(state, dict) or state.get("boundary") != RESUME_BOUNDARY:
         raise ValueError("Checkpoint is model-only or has an unsupported resume boundary; use latest.pt")
+    saved_reward = checkpoint["metadata"]["provenance"].get("high_level_reward")
+    if saved_reward != high_level_reward_contract(getattr(policy, "hierarchical", None) or {}):
+        raise ValueError("Recovery requires the same high_level_reward decision cost and convention")
     _validate_models(policy, checkpoint, critic=True)
     contract, legacy = _resume_optimization_contract(state, policy.algorithm)
     validate_checkpoint_compatibility({"optimization_contract": contract}, {

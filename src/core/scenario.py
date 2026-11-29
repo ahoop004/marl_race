@@ -70,6 +70,7 @@ def validate_scenario(scenario: Dict[str, Any]) -> None:
     """Validate physical/task configuration without selecting a learner."""
     from core.agent_builder import fixed_controller_names
     from core.agent_roles import resolve_agent_roles
+    from hierarchical import decision_cost
 
     # --- Required top-level sections ---
     for section in ("experiment", "environment", "agents"):
@@ -81,6 +82,10 @@ def validate_scenario(scenario: Dict[str, Any]) -> None:
     if "name" not in scenario["experiment"]:
         raise ScenarioError("'experiment' section must have a 'name' field.")
     environment = scenario["environment"]
+    try:
+        decision_cost({"enabled": False, **scenario.get("hierarchical", {})})
+    except ValueError as exc:
+        raise ScenarioError(str(exc)) from exc
     
     if any(key in block for block in (scenario, environment)
            for key in ("wheel_actuators", "combined_slip_vehicle")):
