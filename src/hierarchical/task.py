@@ -2,12 +2,13 @@
 from collections import Counter
 from dataclasses import replace
 import json
+from math import expm1, log
 import time
 import numpy as np
 
 from env.spaces import SpaceSpec
 from tasks.contracts import TaskStep
-from hierarchical import high_level_reward_contract
+from hierarchical import COEFFICIENT_COSTS, high_level_reward_contract
 from hierarchical.selectors import SkillExecutor, CompositionExecutor, make_selector, geometry_annotation
 from hierarchical.composition import (CompositionExecution, coefficient_transform, hierarchical_action_spec,
                                       execution_coefficients, valid_duration_index, validate_execution_coefficients)
@@ -21,7 +22,9 @@ class HierarchicalTask:
             raise ValueError('Initial hierarchical task requires one solo racer')
         self.task, self.bank, self.config = task, bank, config
         self.high_level_reward = high_level_reward_contract(config)
-        self.decision_cost = self.high_level_reward['decision_cost'] if self.high_level_reward else 0.
+        costs = self.high_level_reward or {}
+        self.decision_cost = costs.get('decision_cost', 0.)
+        self.coefficient_costs = {key: costs[key] for key in COEFFICIENT_COSTS if key in costs}
         self.aid = task.possible_agents[0]
         self.composition = config.get('composition', {})
         self.distribution = self.composition.get('distribution', 'categorical')
@@ -188,6 +191,9 @@ class HierarchicalTask:
         self.dwell_seconds = 0.
         self.episode_ll_return = self.episode_macro_return = self.episode_discounted_ll_return = 0.
         self.episode_discounted_decision_cost = 0.
+        self.episode_coefficient_costs = {
+            key: dict(penalty=np.zeros(layer_shape), undiscounted_cost=0., macro_cost=0., globally_discounted_cost=0.)
+            for key in self.coefficient_costs}
         self.episode_inference_seconds = 0.
         self.net_progress_m = self.physical_distance_m = 0.
         self.last_position = np.asarray(self.task.env.get_agent_state(self.aid).pose[:2], dtype=float).copy()
@@ -275,7 +281,7 @@ class HierarchicalTask:
                 coefficients = execution_coefficients(coefficients, self.action_contract)
             magnitude = np.abs(coefficients)
             skill = int(np.argmax(magnitude.mean(axis=0) if self.composition_layout else magnitude))
-            self._record_composition(coefficients, skill, record_trajectory)
+            penalties = self._record_composition(coefficients, skill, record_trajectory)
         if self.categorical and self.selector is not None:
             skill = self.selector.select(metadata=self.annotations,
                 s=self._snapshot.infos[self.aid].get('centerline', {}).get('s', 0.0))
@@ -369,6 +375,7 @@ class HierarchicalTask:
             if decision.terminated or decision.truncated or result.after.episode_done:
                 break
         k = i + 1
+        macro = None
         if record_trajectory and (not self.categorical or durations or self.decision_cost):
             macro = (self.skill_trace if self.categorical else self.composition_trace)[-1]
             macro.update(duration_ll_decisions=k, duration_seconds=self.elapsed - macro['timestamp'],
@@ -385,11 +392,14 @@ class HierarchicalTask:
             self.policy_entropy_sums.update(entropies)
             self.policy_entropy_counts.update(entropies.keys())
         self.episode_macro_return += reward
-        if self.decision_cost:
-            # The cost is incurred before any LL decision in this macro.
-            self.episode_discounted_decision_cost += self.gamma ** (self.episode_ll - k) * self.decision_cost
-            reward -= self.decision_cost
-            components['hl_decision_cost'] = -self.decision_cost
+        if self.high_level_reward:
+            start_discount = self.gamma ** (self.episode_ll - k)
+            if self.decision_cost:
+                self.episode_discounted_decision_cost += start_discount * self.decision_cost
+                reward -= self.decision_cost
+                components['hl_decision_cost'] = -self.decision_cost
+            if self.coefficient_costs:
+                reward -= self._charge_coefficient_costs(penalties, k, start_discount, components, macro)
         self.last_duration = k
         self.total_ll += k
         self.total_hl += 1
@@ -458,6 +468,44 @@ class HierarchicalTask:
             if self.composition_layout:
                 self.composition_trace[-1].update(layer_dominant_options=dominant.tolist(),
                     cross_layer_mean_pairwise_l1=disagreement)
+        if not self.coefficient_costs:
+            return None
+        penalties = {}
+        if 'temporal_cost' in self.coefficient_costs:
+            penalties['temporal_cost'] = change if change is not None else np.zeros_like(self.composition_change)
+        if 'sparsity_cost' in self.coefficient_costs:
+            # The simplex may round slightly past a squared sum of one.
+            penalties['sparsity_cost'] = (np.maximum(1. - np.square(c).sum(axis=-1), 0.)
+                                          if self.action_contract.convex else residual_weights.mean(axis=-1))
+        if 'magnitude_cost' in self.coefficient_costs:
+            penalties['magnitude_cost'] = np.square(c[..., 1:]).mean(axis=-1)
+        return penalties
+
+    def _charge_coefficient_costs(self, penalties, duration, start_discount, components, macro):
+        # Stable geometric sum over executed LL decisions, including gamma near one.
+        exposure = duration if self.gamma == 1. else -expm1(duration * log(self.gamma)) / (1. - self.gamma)
+        total = 0.
+        if macro is not None:
+            macro['regularization'] = {}
+        for key, layer_penalties in penalties.items():
+            penalty = float(layer_penalties.mean())
+            unit_cost = self.coefficient_costs[key] * penalty
+            undiscounted = unit_cost if key == 'temporal_cost' else unit_cost * duration
+            applied = unit_cost if key == 'temporal_cost' else unit_cost * exposure
+            discounted = start_discount * applied
+            costs = dict(undiscounted_cost=undiscounted, macro_cost=applied, globally_discounted_cost=discounted)
+            totals = self.episode_coefficient_costs[key]
+            totals['penalty'] += layer_penalties
+            for metric, cost in costs.items():
+                totals[metric] += cost
+            if macro is not None:
+                row = {'penalty': penalty, **costs}
+                if self.composition_layout:
+                    row['layer_penalties'] = layer_penalties.tolist()
+                macro['regularization'][key] = row
+            components[f'hl_{key}'] = -applied
+            total += applied
+        return total
 
     def metrics(self):
         state = self.executor.state
@@ -487,15 +535,36 @@ class HierarchicalTask:
             'hierarchical/bank_initialization_seconds': self.bank.initialization_seconds}
         if self.selector is None:
             total_cost = self.decision_cost * self.episode_hl
+            costs = self.episode_coefficient_costs
+            macro_cost = sum((term['macro_cost'] for term in costs.values()), total_cost)
+            global_cost = sum((term['globally_discounted_cost'] for term in costs.values()),
+                              self.episode_discounted_decision_cost)
             metrics.update({
                 'hierarchical/return_macro_unregularized_sum': self.episode_macro_return,
-                'hierarchical/return_macro_regularized_sum': self.episode_macro_return - total_cost,
+                'hierarchical/return_macro_regularized_sum': self.episode_macro_return - macro_cost,
                 'hierarchical/decision_cost_total': total_cost,
                 'hierarchical/decision_cost_globally_discounted': self.episode_discounted_decision_cost,
                 'hierarchical/return_regularized_globally_discounted': (
-                    self.episode_discounted_ll_return - self.episode_discounted_decision_cost),
+                    self.episode_discounted_ll_return - global_cost),
                 'hierarchical/decision_cost_per_ll_decision': total_cost / max(self.episode_ll, 1),
             })
+            if costs:
+                metrics.update({
+                    'regularization/undiscounted_cost': sum((term['undiscounted_cost'] for term in costs.values()), total_cost),
+                    'regularization/macro_cost': macro_cost,
+                    'regularization/globally_discounted_cost': global_cost,
+                })
+                if self.decision_cost:
+                    metrics['regularization/decision_cost/mean_penalty'] = float(self.episode_hl > 0)
+                for key, term in costs.items():
+                    prefix = f'regularization/{key}/'
+                    mean = term['penalty'] / max(self.episode_hl, 1)
+                    metrics[f'{prefix}mean_penalty'] = float(mean.mean())
+                    for metric in ('undiscounted_cost', 'macro_cost', 'globally_discounted_cost'):
+                        metrics[f'{prefix}{metric}'] = term[metric]
+                    metrics[f'{prefix}cost_per_ll_decision'] = term['undiscounted_cost'] / max(self.episode_ll, 1)
+                    for layer, value in zip(self.action_contract.layers, np.atleast_1d(mean)):
+                        metrics[f'{prefix}layer/{layer}/mean_penalty'] = float(value)
         if hasattr(self.selector, 'last_fallback_reason'):
             metrics['hierarchical/geometry_fallback_fraction'] = sum(self.fallback_counts.values()) / max(self.episode_hl, 1)
             for reason, count in self.fallback_counts.items():
@@ -549,6 +618,7 @@ class HierarchicalTask:
                 'effective_residual_adapters': self.composition_effective / np.maximum(n - self.zero_residual, 1),
                 'zero_residual_fraction': self.zero_residual / n,
                 'negative_fraction': self.negative_count / (n * (self.n_skills - 1)),
+                'mean_squared_residual_coefficient': self.composition_outer.diagonal(axis1=-2, axis2=-1)[..., 1:].mean(axis=-1) / n,
                 'total_absolute_residual_weight': self.composition_abs_sum[..., 1:].sum(axis=-1) / n,
                 'mean_l1_change': self.composition_change / max(n - 1, 1)}
             metrics['composition/dominant_transitions'] = state.switches

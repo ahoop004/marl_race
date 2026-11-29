@@ -4,6 +4,7 @@ from time import perf_counter
 from typing import Any
 
 from adapters.rewards import RewardMapping
+from hierarchical.reporting import regularization_summary
 from metrics.racing_eval import (
     create_episode_facts, update_agent_step_facts, finalize_episode_facts,
     episode_race_record,
@@ -175,4 +176,5 @@ def hierarchical_return_means(records):
     if cost_accounting:
         total_cost = sum(row['hierarchical/decision_cost_total'] for row in rows)
         summary['decision_cost_per_ll_decision'] = total_cost / ll if ll else 0.
+    summary.update(regularization_summary(rows))
     return summary

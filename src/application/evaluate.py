@@ -17,6 +17,7 @@ from core.task_builder import create_race_task
 from core.run_id import resolve_run_id
 from core.provenance import build_run_provenance, provenance_mismatches
 from hierarchical.selectors import COMPOSITION_BASELINES
+from hierarchical import REGULARIZATION_COSTS
 from loggers.console import ConsoleLogger
 from loggers.metric_policy import MetricPolicy
 from loggers.lap_completion import episode_lap_summary
@@ -111,10 +112,12 @@ def _run_evaluation(
         trained_reward = (stored_provenance or {}).get("high_level_reward")
         regularization = hierarchy.get("regularization", {})
         if (trained_reward and hierarchy.get("enabled", False)
-                and hierarchy.get("selector", {}).get("type", "learned") == "learned"
-                and "decision_cost" not in regularization):
-            scenario = {**scenario, "hierarchical": {**hierarchy, "regularization": {
-                **regularization, "decision_cost": trained_reward["decision_cost"]}}}
+                and hierarchy.get("selector", {}).get("type", "learned") == "learned"):
+            inherited = {key: trained_reward[key] for key in REGULARIZATION_COSTS
+                         if key in trained_reward and key not in regularization}
+            if inherited:
+                scenario = {**scenario, "hierarchical": {**hierarchy, "regularization": {
+                    **regularization, **inherited}}}
 
     provenance_scenario = scenario
     protocol_name = getattr(args, "eval_protocol", None)

@@ -43,7 +43,7 @@ def validate_resume_experiment(metadata, scenario):
         raise ValueError("Application resume requires a fully resolved experiment configuration")
     saved_reward = metadata["provenance"].get("high_level_reward")
     if saved_reward != high_level_reward_contract(scenario.get("hierarchical", {})):
-        raise ValueError("Recovery requires the same high_level_reward decision cost and convention")
+        raise ValueError("Recovery requires the same high_level_reward regularization costs and convention")
     # The original schema implied empty kwargs. Add only these unambiguous
     # defaults; learner recovery separately validates the optimization contract.
     if "algorithm" in stored:

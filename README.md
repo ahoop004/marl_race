@@ -273,6 +273,39 @@ discounted cost, cost per LL decision, and the globally discounted regularized
 return. Decision rates per metre use positive forward centerline progress.
 The same LL budget can produce different numbers of HL samples and PPO updates.
 
+### H6b composition coefficient regularization
+
+Set `--temporal-cost`, `--sparsity-cost`, or `--magnitude-cost` on a matched
+learned continuous sweep. They default to zero and can be combined with each
+other and with `--decision-cost`. Native runs accept the same weights under
+`hierarchical.regularization`. The example weights below are illustrative.
+
+```bash
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
+  --action-mixture --sparsity-cost 0.0005 --trial-timeout 0
+
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
+  --adaptive-duration --layerwise --training-seeds 42,43 --trial-timeout 0 \
+  --decision-cost 0.0005 --temporal-cost 0.0005 --magnitude-cost 0.001
+```
+
+Temporal cost applies at macro start using the L1 change in executed
+coefficients, including the base slot. It starts at zero after each reset.
+Convex sparsity uses `1 - sum(c**2)` including the base. Independent-positive
+and signed sparsity use the mean absolute specialist coefficient. These soft
+incentives can encourage concentration or smaller coefficients. Magnitude uses
+the mean squared specialist coefficient and measures coefficient size.
+Layer-wise penalties average the per-layer values.
+
+Sparsity and magnitude accrue across the actual LL decisions in the macro.
+Each term is discounted within the macro and then globally from macro start.
+Episode diagnostics under `regularization/` report unweighted penalty means,
+undiscounted costs, internally discounted macro costs, globally discounted
+costs and undiscounted cost per LL decision. H6a decision-cost fields retain
+their original accounting. Use the H6a evaluation command with the H6b run
+directory. Each unspecified evaluation weight inherits from the checkpoint,
+and the report records the checkpoint's original training objective.
+
 ## Circle PPO pretraining for 20,000 episodes on HPC
 
 `scenarios/ppo_circle_pretrain_20k.yaml` keeps the usual circle-track task,

@@ -365,6 +365,7 @@ def preflight(settings, command_builder, repo):
     from application.cli import parse_args, apply_cli_overrides
     from application.configuration import validate_experiment_scenario
     from core.scenario import load_and_expand_scenario
+    from hierarchical import REGULARIZATION_COSTS
     from training.evaluation_config import resolve_evaluation_protocol
     from training.configuration import PROFILING_DEFAULTS
     from omegaconf import OmegaConf
@@ -376,14 +377,15 @@ def preflight(settings, command_builder, repo):
         raise ValueError("Preflight cannot overwrite an existing experiment; use --preflight-only or --restore")
     spec = settings["sweep"]
     original = load_and_expand_scenario(settings["scenarios"][settings["mode"]], validate=False)
+    optional_hierarchy = {"hierarchical.composition.granularity", "hierarchical.duration_mode",
+                          "hierarchical.duration_choices",
+                          *(f"hierarchical.regularization.{key}" for key in REGULARIZATION_COSTS)}
     optional = set()
     for override in OverridesParser.create().parse_overrides(settings["overrides"]):
         path = override.key_or_group
         if path in original.get("_configuration", {}).get("choices", {}) or path.startswith(("network.", "adaptation.")):
             continue  # Checked against the selected Hydra preset below.
-        if (path in {"hierarchical.composition.granularity", "hierarchical.duration_mode",
-                    "hierarchical.duration_choices", "hierarchical.regularization.decision_cost"}
-                and original.get("hierarchical", {}).get("enabled")):
+        if path in optional_hierarchy and original.get("hierarchical", {}).get("enabled"):
             continue  # Optional hierarchy fields, validated by native configuration resolution.
         profile_key = path.removeprefix("experiment.") if path.startswith("experiment.") else None
         try:

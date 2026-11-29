@@ -543,7 +543,7 @@ def resume_training(policy, path):
         raise ValueError("Checkpoint is model-only or has an unsupported resume boundary; use latest.pt")
     saved_reward = checkpoint["metadata"]["provenance"].get("high_level_reward")
     if saved_reward != high_level_reward_contract(getattr(policy, "hierarchical", None) or {}):
-        raise ValueError("Recovery requires the same high_level_reward decision cost and convention")
+        raise ValueError("Recovery requires the same high_level_reward regularization costs and convention")
     _validate_models(policy, checkpoint, critic=True)
     contract, legacy = _resume_optimization_contract(state, policy.algorithm)
     validate_checkpoint_compatibility({"optimization_contract": contract}, {

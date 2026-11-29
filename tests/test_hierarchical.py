@@ -703,8 +703,10 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
     source = 'scenarios/ppo_hierarchical_composition.yaml'
     h2 = ['composition_distribution=logistic_normal', 'composition_schedule=k20']
     cost = .0005
+    coefficient_costs = {'temporal_cost': .001, 'sparsity_cost': .002, 'magnitude_cost': .003}
     scenario = load_and_expand_scenario(source, overrides=[*h2, '++hierarchical.duration_mode=learned',
         f'++hierarchical.regularization.decision_cost={cost}'])
+    scenario['hierarchical']['regularization'].update(coefficient_costs)
     scenario['environment']['max_steps'] = 8
     scenario['evaluation']['max_steps'] = 8
     scenario['hierarchical']['record_trajectory'] = True
@@ -726,6 +728,7 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
         with pytest.raises(ValueError, match='categorical duration index'):
             task.step({task.aid: np.array([0., 0., 0., 0., 0., .5])})
         assert task.metrics()['hierarchical/decision_cost_total'] == 0.
+        assert task.metrics()['regularization/macro_cost'] == 0.
         original_step = task.task.step
         rewards = []
 
@@ -735,17 +738,26 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
             return result
 
         monkeypatch.setattr(task.task, 'step', low_step)
-        for index, requested, actual in ((1, 5, 5), (4, 40, 3)):
+        expected_costs = {key: [] for key in coefficient_costs}
+        expected_raw_macro = []
+        for index, requested, actual, latent, penalties in (
+                (1, 5, 5, 0., (0., 5 / 6, 1 / 36)),
+                (4, 40, 3, np.log(2.), (5 / 21, 40 / 49, 1 / 49))):
             start = len(rewards)
-            action = np.array([0., 0., 0., 0., 0., index], dtype=np.float32)
+            action = np.array([latent, 0., 0., 0., 0., index], dtype=np.float32)
             step = task.step({task.aid: action})
             decision = step.decisions[task.aid]
             np.testing.assert_array_equal(decision.action_normalized, action)
             assert len(rewards) - start == step.ll_decisions == actual and step.agent_steps == 1
             assert decision.info['hierarchical']['requested_duration'] == requested
             assert decision.info['hierarchical']['discount'] == pytest.approx(task.gamma ** actual)
+            expected_raw_macro.append(sum(task.gamma ** i * r for i, r in enumerate(rewards[start:])))
+            for (key, weight), penalty in zip(coefficient_costs.items(), penalties):
+                exposure = 1 if key == 'temporal_cost' else sum(task.gamma ** i for i in range(actual))
+                expected_costs[key].append(weight * penalty * exposure)
+                assert decision.reward_components[f'hl_{key}'] == pytest.approx(-expected_costs[key][-1])
             assert decision.individual_reward == pytest.approx(
-                sum(task.gamma ** i * r for i, r in enumerate(rewards[start:])) - cost)
+                expected_raw_macro[-1] - cost - sum(values[-1] for values in expected_costs.values()))
             assert decision.reward_components['hl_decision_cost'] == -cost
         assert task.episode_ll == 8 and task.episode_hl == 2
         accounting = task.metrics()
@@ -755,7 +767,14 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
         assert accounting['hierarchical/return_ll_globally_discounted'] == pytest.approx(raw_discounted)
         assert accounting['hierarchical/decision_cost_total'] == 2 * cost
         assert accounting['hierarchical/decision_cost_globally_discounted'] == pytest.approx(discounted_cost)
-        assert accounting['hierarchical/return_regularized_globally_discounted'] == pytest.approx(raw_discounted - discounted_cost)
+        macro_cost = 2 * cost + sum(sum(values) for values in expected_costs.values())
+        global_cost = discounted_cost + sum(first + task.gamma ** 5 * second
+                                            for first, second in expected_costs.values())
+        assert accounting['regularization/macro_cost'] == pytest.approx(macro_cost)
+        assert accounting['regularization/globally_discounted_cost'] == pytest.approx(global_cost)
+        assert accounting['hierarchical/return_macro_unregularized_sum'] == pytest.approx(sum(expected_raw_macro))
+        assert accounting['hierarchical/return_macro_regularized_sum'] == pytest.approx(sum(expected_raw_macro) - macro_cost)
+        assert accounting['hierarchical/return_regularized_globally_discounted'] == pytest.approx(raw_discounted - global_cost)
         params = {**learner_params(scenario, spec, 'ppo'), 'device': 'cpu', 'n_epochs': 1,
                   'batch_size': 4, 'n_steps': 4, 'frames_per_batch': 4}
         agent = create_learner('ppo', spec, params)
@@ -789,6 +808,18 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
         assert checkpoint['metadata']['provenance']['high_level_reward'] == task.high_level_reward
         validate_resume_experiment(checkpoint['metadata'], scenario)
         agent.resume_training(checkpoint)
+        changed = deepcopy(scenario)
+        changed['hierarchical']['regularization']['temporal_cost'] *= 2
+        with pytest.raises(ValueError, match='high_level_reward'):
+            validate_resume_experiment(checkpoint['metadata'], changed)
+        h6a = deepcopy(changed)
+        h6a['hierarchical']['regularization'] = {'decision_cost': cost, **dict.fromkeys(coefficient_costs, 0.)}
+        legacy = deepcopy(checkpoint)
+        legacy['metadata']['provenance']['high_level_reward'] = {
+            'decision_cost': cost, 'convention': 'discounted_ll_sum_minus_cost_at_macro_start_v1'}
+        validate_resume_experiment(legacy['metadata'], h6a)
+        old_policy = create_learner('ppo', spec, {**params, 'hierarchical': h6a['hierarchical']})
+        old_policy.resume_training(legacy)
         unregularized = deepcopy(scenario)
         del unregularized['hierarchical']['regularization']
         with pytest.raises(ValueError, match='high_level_reward'):
@@ -828,16 +859,20 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
             assert result.facts.agents[task.aid].reward_total == pytest.approx(means['mean_return_macro_regularized_sum'])
             assert means['mean_return_macro_unregularized_sum'] == means['mean_return_macro_discounted_sum']
             assert means['decision_cost_per_ll_decision'] == 2 * cost / 8
+            assert means['regularization/temporal_cost/mean_penalty'] >= 0.
             record = episode['hierarchical']
             assert 'interval' not in record and record['duration'] == task.duration_layout
             trajectory = record['composition_trajectory']
             assert [row['requested_duration_ll_decisions'] for row in trajectory] == [5, 40]
             assert [row['duration_ll_decisions'] for row in trajectory] == [5, 3]
             assert [row['decision_cost'] for row in trajectory] == [cost, cost]
+            assert trajectory[0]['regularization']['temporal_cost']['penalty'] == 0.
             report = tmp_path / 'evaluation_report.json'
             report.write_text(json.dumps({'episode_results': [episode]}))
             summary = summarize([report])['evaluation_comparison'][0]
             assert summary['evaluation_decision_cost'] == cost
+            assert summary['evaluation_temporal_cost'] == coefficient_costs['temporal_cost']
+            assert summary['regularization/macro_cost'] == means['regularization/macro_cost']
             assert summary['duration_mode'] == 'learned' and summary['interval'] is None
             assert summary['duration/early_termination_fraction'] == .5
             assert summary['duration/execution_ll_decisions/40'] == 3
@@ -1303,10 +1338,16 @@ def test_multi_seed_reports_exclude_unsuccessful_trials(tmp_path):
     (cost_folder / 'config_snapshot.json').write_text(json.dumps({'config': cost_config}))
     cost_run = cost_folder / h2_run.name
     cost_run.write_text(h2_run.read_text())
-    combined = write_multi_seed_reports([manifest, cost_run], tmp_path / 'aggregate')
-    means = {row['decision_cost']: row['mean'] for row in combined['multi_seed_summary']
+    coefficient_folder = tmp_path / 'coefficient_cost'
+    coefficient_folder.mkdir()
+    cost_config['hierarchical']['regularization']['temporal_cost'] = .001
+    (coefficient_folder / 'config_snapshot.json').write_text(json.dumps({'config': cost_config}))
+    coefficient_run = coefficient_folder / h2_run.name
+    coefficient_run.write_text(h2_run.read_text())
+    combined = write_multi_seed_reports([manifest, cost_run, coefficient_run], tmp_path / 'aggregate')
+    means = {(row['decision_cost'], row['temporal_cost']): row['mean'] for row in combined['multi_seed_summary']
              if row['metric'] == 'final/clean_completion_rate'}
-    assert means == pytest.approx({0.: .4, .0005: .2})
+    assert means == pytest.approx({(0., 0.): .4, (.0005, 0.): .2, (.0005, .001): .2})
 
 
 def test_composition_baseline_coefficients_and_private_rng():
@@ -1506,6 +1547,91 @@ def test_macro_trajectory_and_specs(bank, cost):
         plain.close()
 
 
+@pytest.mark.parametrize('distribution,variant,gamma', [
+    ('dirichlet', 'granularity=layerwise', 1.),
+    ('logistic_normal', None, 0.9999999999999999),
+    ('positive_gaussian', 'backend=action_mixture', .99),
+    ('signed_gaussian', None, .99),
+])
+def test_fixed_composition_coefficient_penalties(distribution, variant, gamma):
+    import numpy as np
+    from core.scenario import load_and_expand_scenario
+    from core.task_builder import create_race_task
+    from hierarchical.composition import CompositionExecution
+    from hierarchical.task import HierarchicalTask
+
+    overrides = [f'composition_distribution={distribution}']
+    if variant:
+        overrides.append(f'++hierarchical.composition.{variant}')
+    scenario = load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml', overrides=overrides)
+    scenario['environment']['max_steps'] = 7
+    costs = {'temporal_cost': .01, 'sparsity_cost': .02, 'magnitude_cost': .03}
+    scenario['hierarchical'].update(gamma=gamma, regularization=costs, record_trajectory=True)
+    task = create_race_task(scenario)
+    try:
+        first, second = np.zeros((2, 6), dtype=np.float32)
+        if task.action_contract.convex:
+            first[:2] = [.5, .5]
+            second[2] = 1.
+            first_stats, next_stats = (0., .5, .05), (2., 0., .2)
+        else:
+            sign = -1. if distribution == 'signed_gaussian' else 1.
+            first[1:3] = [.5, sign * .5]
+            second[2:4] = [sign * .25, .25]
+            first_stats, next_stats = (0., .2, .1), (1., .1, .025)
+        n = len(task.action_contract.layers)
+        vectors = [first, second]
+        if n:
+            first_layers = np.tile(first, (n, 1))
+            second_layers = first_layers.copy()
+            second_layers[0] = second
+            vectors = [first_layers, second_layers]
+        actions = [{task.aid: CompositionExecution(vector)} for vector in vectors]
+        task.reset(seed=42)
+        for i, (action, duration) in enumerate(zip(actions, (5, 2))):
+            step = task.step(action)
+            assert step.ll_decisions == duration
+            trace = task.composition_trace[-1]['regularization']
+            for (key, weight), first_value, next_value in zip(costs.items(), first_stats, next_stats):
+                base = 0. if key == 'temporal_cost' else first_value
+                expected = first_value if i == 0 else next_value
+                layer_values = [expected] + [base] * (n - 1)
+                if n:
+                    assert trace[key]['layer_penalties'] == pytest.approx(layer_values)
+                penalty = np.mean(layer_values)
+                exposure = 1 if key == 'temporal_cost' else sum(gamma ** j for j in range(duration))
+                undiscounted = 1 if key == 'temporal_cost' else duration
+                assert trace[key]['penalty'] == pytest.approx(penalty)
+                assert trace[key]['undiscounted_cost'] == pytest.approx(weight * penalty * undiscounted)
+                assert trace[key]['macro_cost'] == pytest.approx(weight * penalty * exposure)
+                assert step.decisions[task.aid].reward_components[f'hl_{key}'] == -trace[key]['macro_cost']
+        assert step.decisions[task.aid].truncated
+        metrics = task.metrics()
+        magnitude = sum(row['regularization']['magnitude_cost']['undiscounted_cost'] for row in task.composition_trace)
+        assert metrics['regularization/magnitude_cost/cost_per_ll_decision'] == pytest.approx(magnitude / 7)
+        if gamma == 1.:
+            assert metrics['regularization/macro_cost'] == metrics['regularization/undiscounted_cost']
+            assert metrics['regularization/macro_cost'] == metrics['regularization/globally_discounted_cost']
+            for layer in task.action_contract.layers:
+                assert f'regularization/magnitude_cost/layer/{layer}/mean_penalty' in metrics
+            task.reset(seed=42)
+            step = task.step(actions[1])
+            assert step.decisions[task.aid].reward_components['hl_temporal_cost'] == 0.
+
+        if distribution == 'logistic_normal':
+            raw = metrics['hierarchical/return_macro_unregularized_sum']
+            for decision_cost in (0., .001):
+                control = HierarchicalTask(task.task, task.bank, {**task.config, 'regularization': {
+                    **dict.fromkeys(costs, 0.), 'decision_cost': decision_cost}})
+                control.reset(seed=42)
+                rewards = [control.step(action).decisions[task.aid].individual_reward for action in actions]
+                assert control.metrics()['hierarchical/return_macro_unregularized_sum'] == raw
+                assert sum(rewards) == pytest.approx(raw - 2 * decision_cost)
+                assert 'regularization/macro_cost' not in control.metrics()
+    finally:
+        task.close()
+
+
 @pytest.mark.parametrize('value', ['-0.001', 'nan', 'inf', 'true', '"0.001"'])
 def test_invalid_decision_cost_in_scenario(value):
     from core.scenario import ScenarioError, load_and_expand_scenario
@@ -1513,6 +1639,22 @@ def test_invalid_decision_cost_in_scenario(value):
     with pytest.raises(ScenarioError, match='decision_cost must be finite and nonnegative'):
         load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml',
                                  overrides=[f'++hierarchical.regularization.decision_cost={value}'])
+
+
+def test_coefficient_cost_configuration():
+    from core.scenario import ScenarioError, load_and_expand_scenario
+    from hierarchical import high_level_reward_contract
+
+    for key, value in (('temporal_cost', True), ('sparsity_cost', -1.), ('magnitude_cost', float('inf'))):
+        with pytest.raises(ValueError, match=key):
+            high_level_reward_contract({'regularization': {key: value}})
+    with pytest.raises(ScenarioError, match='continuous composition'):
+        load_and_expand_scenario('scenarios/ppo_hierarchical_continual.yaml',
+                                 overrides=['++hierarchical.regularization.temporal_cost=0.1'])
+    with pytest.raises(ScenarioError, match='learned selector'):
+        load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml',
+                                 overrides=['++hierarchical.selector.type=fixed_composition',
+                                            '++hierarchical.regularization.sparsity_cost=0.1'])
 
 
 @pytest.mark.parametrize('k', [1, 5, 10, 20])

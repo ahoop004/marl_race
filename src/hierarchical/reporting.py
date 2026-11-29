@@ -10,6 +10,8 @@ import statistics
 
 import numpy as np
 
+from hierarchical import COEFFICIENT_COSTS, REGULARIZATION_COSTS, high_level_reward_contract
+
 COLORS = ('#777777', '#2a9d8f', '#457b9d', '#e76f51', '#e9c46a', '#9b5de5')
 ACTIVE_THRESHOLD = 1e-6
 COLLISION_WINDOW_LL = 20
@@ -56,6 +58,9 @@ def _evaluation_identity(report, record, hierarchy, path, protocol_key, bank):
                       training_reward_convention=trained_reward.get('convention'),
                       evaluation_decision_cost=evaluation_reward.get('decision_cost', 0.),
                       evaluation_reward_convention=evaluation_reward.get('convention'))
+        if any(key in trained_reward or key in evaluation_reward for key in COEFFICIENT_COSTS):
+            for phase, reward in (('training', trained_reward), ('evaluation', evaluation_reward)):
+                fields.update({f'{phase}_{key}': reward.get(key, 0.) for key in COEFFICIENT_COSTS})
     if layout := actor.get('composition_layout') or hierarchy.get('composition_layout'):
         fields.update(granularity=layout['granularity'], adapted_layers='|'.join(layout['adapted_layers']))
     if duration := actor.get('duration') or hierarchy.get('duration'):
@@ -105,7 +110,21 @@ def _inference_comparison(groups, configurations):
             values, decisions = zip(*disagreement)
             summary['cross_layer_mean_pairwise_l1'] = statistics.fmean(values, decisions)
         summary.update(duration_summary(rows))
+        summary.update(regularization_summary(rows))
         yield {'method': method, 'map': map_id, 'episodes': len(rows), **configurations[method], **summary}
+
+
+def regularization_summary(rows):
+    """Average episode costs and pool penalty means by their decision counts."""
+    keys = dict.fromkeys(key for row in rows for key in row if key.startswith('regularization/'))
+    summary = {}
+    for key in keys:
+        samples = [row for row in rows if key in row]
+        exposure = {'mean_penalty': 'hl_decisions', 'cost_per_ll_decision': 'll_decisions'}.get(key.rsplit('/', 1)[-1])
+        weights = [row.get(f'hierarchical/{exposure}', row.get(exposure)) for row in samples] if exposure else None
+        summary[key] = (statistics.fmean((row[key] for row in samples), weights)
+                        if weights is None or sum(weights) else 0.)
+    return summary
 
 
 def duration_summary(rows):
@@ -281,7 +300,8 @@ def _composition_summaries(groups, tables, configurations):
         stability = {}
         for key in ('effective_residual_adapters', 'zero_residual_fraction', 'active_residual_adapters',
                     'inactive_residual_fraction',
-                    'negative_fraction', 'total_absolute_residual_weight', 'dominant_mean_dwell_ll_decisions',
+                    'negative_fraction', 'total_absolute_residual_weight', 'mean_squared_residual_coefficient',
+                    'dominant_mean_dwell_ll_decisions',
                     'dominant_transitions_per_metre', 'dominant_transitions_per_second', 'mean_l1_change'):
             metric = f'composition/{key}'
             if key == 'mean_l1_change':
@@ -385,6 +405,7 @@ def summarize(paths):
                 'clean_finish_time_s': record.get('mean_clean_finish_time_s'), 'progress': record['mean_net_progress_laps'],
                 'crash': int(record['any_learner_collision_dnf'])}
             metrics = hierarchy.get('metrics', {})
+            row.update({key: value for key, value in metrics.items() if key.startswith('regularization/')})
             if 'granularity' in fields:
                 row['granularity'] = fields['granularity']
             if 'duration_mode' in fields:
@@ -735,10 +756,12 @@ def write_multi_seed_reports(paths, output):
             run['status'] = 'incomplete'
             continue
         snapshot = path.with_name('config_snapshot.json')
+        provenance = {}
         if snapshot.is_file():
             data = json.loads(snapshot.read_text())
             config = data['config']
-            revision = (data.get('provenance', {}).get('git') or {}).get('commit')
+            provenance = data.get('provenance') or {}
+            revision = (provenance.get('git') or {}).get('commit')
         else:
             resolved = path.with_name('resolved_config.yaml')
             if not resolved.is_file():
@@ -757,12 +780,13 @@ def write_multi_seed_reports(paths, output):
         config.pop('wandb', None)
         config.get('checkpoint', {}).pop('resume', None)
         hierarchy = config.get('hierarchical') or {}
-        from hierarchical import high_level_reward_contract
 
-        reward = report.get('high_level_reward') or high_level_reward_contract(hierarchy)
-        regularization = hierarchy.get('regularization', {})
-        if regularization == {'decision_cost': 0} or regularization == {}:
-            hierarchy.pop('regularization', None)
+        reward = (report.get('high_level_reward') or provenance.get('high_level_reward')
+                  or high_level_reward_contract(hierarchy))
+        regularization = {key: value for key, value in hierarchy.pop('regularization', {}).items()
+                          if key not in REGULARIZATION_COSTS or value}
+        if regularization:
+            hierarchy['regularization'] = regularization
         backend = report.get('hierarchical_backend')
         if backend is None and hierarchy.get('enabled', False):
             from hierarchical.composition import composition_spec
@@ -785,8 +809,8 @@ def write_multi_seed_reports(paths, output):
                         duration_mode=(duration or {}).get('mode', hierarchy.get('duration_mode', 'fixed')) if backend else None,
                         collection_interval=hierarchy.get('interval') if backend else None,
                         duration_choices='|'.join(map(str, duration['choices_ll_decisions'])) if duration else None,
-                        decision_cost=(reward or {}).get('decision_cost', 0.) if backend else None,
-                        reward_convention=(reward or {}).get('convention'))
+                        reward_convention=(reward or {}).get('convention'),
+                        **{key: (reward or {}).get(key, 0.) if backend else None for key in REGULARIZATION_COSTS})
         run.update(group=group, status='completed', **metadata)
         configurations[group] = metadata
         for metric, value in _continual_values(report).items():
@@ -803,7 +827,7 @@ def write_multi_seed_reports(paths, output):
     output.mkdir(parents=True, exist_ok=True)
     tables = dict(multi_seed_runs=runs, multi_seed_values=values, multi_seed_summary=totals)
     grouping = ('group', 'backend', 'distribution', 'granularity', 'duration_mode', 'collection_interval',
-                'duration_choices', 'decision_cost', 'reward_convention')
+                'duration_choices', *REGULARIZATION_COSTS, 'reward_convention')
     run_fields = ('path', 'training_seed', *grouping, 'status')
     _write_csvs(tables, output, columns=dict(multi_seed_runs=run_fields,
         multi_seed_values=(*run_fields, 'metric', 'value'),
