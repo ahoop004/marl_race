@@ -9,13 +9,12 @@ from torchrl.modules import IndependentNormal, ProbabilisticActor
 from torchrl.envs.utils import ExplorationType, set_exploration_type
 from torchrl.objectives.value import GAE
 
-from agents.common.outputs import PolicyOutput
 from agents.common.ppo_policy import PPOPolicy
 from agents.common.optimization import make_objective
 from agents.torchrl_rollouts import rollout_groups, transfer_rollout_group, batch_gae
 from agents.torchrl_updates import (PPO_OPTIMIZATION_KEYS, PPO_OPTIONAL_OPTIMIZATION_KEYS,
                                    optimize_ppo)
-from hierarchical.composition import CompositionDirichlet, GaussianCategorical, LayerwiseCompositionDirichlet
+from hierarchical.composition import CompositionDirichlet, LayerwiseCompositionDirichlet, RoutingWithDuration
 
 
 class _PolicyParameters(torch.nn.Module):
@@ -24,9 +23,11 @@ class _PolicyParameters(torch.nn.Module):
         self.actor = actor
 
     def forward(self, observation):
-        if getattr(self.actor, "categorical", False) or getattr(getattr(self.actor, "spec", None), "simplex", False):
-            return self.actor(observation)[0]
-        mean, scale, *extra = self.actor(observation)
+        spec = getattr(self.actor, "spec", None)
+        parameters = self.actor(observation)
+        if getattr(self.actor, "categorical", False) or getattr(spec, "simplex", False):
+            return parameters if getattr(spec, "durations", ()) else parameters[0]
+        mean, scale, *extra = parameters
         return mean, scale.expand_as(mean), *extra
 
 
@@ -86,8 +87,9 @@ class TorchRLPPOAgent(PPOPolicy):
         distribution_class = SkillDistribution if categorical else CompositionDirichlet if dirichlet else IndependentNormal
         distribution_kwargs = None
         if adaptive:
-            distribution_class = GaussianCategorical
-        if dirichlet and self.actor.spec.layerwise:
+            distribution_class = RoutingWithDuration
+            distribution_kwargs = dict(routing_class=self.actor.routing_class, routing_kwargs=self.actor.routing_kwargs)
+        elif dirichlet and self.actor.spec.layerwise:
             distribution_class = LayerwiseCompositionDirichlet
             distribution_kwargs = {"n_layers": len(self.actor.spec.layers)}
         self.probabilistic_actor = ProbabilisticActor(
@@ -144,8 +146,7 @@ class TorchRLPPOAgent(PPOPolicy):
             self.policy(data)
         outputs = torch.cat((data["action"], data["raw_action"], data["raw_log_prob"][:, None],
                              self.critic(observation)[:, None]), dim=1).cpu().numpy()
-        return PolicyOutput(outputs[:, :self.action_dim].astype("int64") if getattr(self.actor, "categorical", False) else outputs[:, :self.action_dim], outputs[:, -2],
-                            outputs[:, self.action_dim:2 * self.action_dim].copy(), outputs[:, -1])
+        return self._unpack_sample_batch(outputs)
 
     def update_rollouts(self, rollouts):
         self._require_lora_source()

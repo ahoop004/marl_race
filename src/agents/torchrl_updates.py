@@ -110,32 +110,41 @@ def optimize_ppo(agent, data, *, group=None):
             old_log_prob = data[key('raw_log_prob')]
             parameters = agent.actor(data[key('observation')][:min(local_samples, 1024)])
             valid = agent.actor.valid_action(actions) & old_log_prob.isfinite().all()
-            coefficient = coefficient_transform(actions, distribution, agent.actor.temperature)
-            names = [entry['name'] for entry in agent.hierarchical['bank']['skills']]
-            if not distribution.convex:
-                names = names[1:]
-            metric_keys = ['distribution_entropy', 'composition/log_probability_mean', 'composition/log_probability_std']
-            overall = [
-                agent.actor.entropy_from_parameters(*parameters).mean(),
-                old_log_prob.mean(), old_log_prob.std(correction=0),
-            ]
-            if not distribution.layerwise:
-                metric_keys += ['composition/coefficient_mean', 'composition/coefficient_std']
-                overall += [coefficient.mean(), coefficient.std(correction=0)]
-            values = [torch.stack(overall), coefficient.mean(dim=0).flatten(), coefficient.std(dim=0, correction=0).flatten()]
-            prefixes = [f'composition/layer/{layer}' for layer in distribution.layers] or ['composition']
-            metric_keys += [f'{prefix}/{stat}/{name}' for stat in ('mean', 'std') for prefix in prefixes for name in names]
-            if distribution.simplex:
-                concentration = coefficient_transform(parameters[0], distribution)
-                metric_keys += [f'{prefix}/concentration_mean' for prefix in prefixes]
-                metric_keys += [f'{prefix}/concentration/{name}' for prefix in prefixes for name in names]
-                values += [concentration.mean(dim=(0, -1)).flatten(), concentration.mean(dim=0).flatten()]
+            likelihood = 'duration/joint' if distribution.categorical else 'composition'
+            metric_keys = [f'{likelihood}/log_probability_mean', f'{likelihood}/log_probability_std']
+            overall = [old_log_prob.mean(), old_log_prob.std(correction=0)]
+            if distribution.durations:
+                routing_entropy, duration_entropy = agent.actor.distribution(*parameters).entropy_parts()
+                joint = (routing_entropy + duration_entropy).mean()
+                metric_keys += ['duration/routing_policy_entropy', 'duration/duration_policy_entropy',
+                                'duration/joint_policy_entropy', 'distribution_entropy']
+                overall += [routing_entropy.mean(), duration_entropy.mean(), joint, joint]
             else:
-                for stat, parameter in zip(('latent_mean', 'latent_std'), parameters[:2]):
-                    metric_keys += [f'composition/{stat}']
-                    metric_keys += [f'composition/{stat}/{i}' for i in range(distribution.composition_dim)]
-                    values += [parameter.mean().reshape(1), parameter.mean(dim=0)]
-            packed = torch.cat([valid.reshape(1), *values]).cpu().tolist()
+                metric_keys.append('distribution_entropy')
+                overall.append(agent.actor.entropy_from_parameters(*parameters).mean())
+            values = []
+            if not distribution.categorical:
+                coefficient = coefficient_transform(actions, distribution, agent.actor.temperature)
+                names = [entry['name'] for entry in agent.hierarchical['bank']['skills']]
+                if not distribution.convex:
+                    names = names[1:]
+                if not distribution.layerwise:
+                    metric_keys += ['composition/coefficient_mean', 'composition/coefficient_std']
+                    overall += [coefficient.mean(), coefficient.std(correction=0)]
+                values = [coefficient.mean(dim=0).flatten(), coefficient.std(dim=0, correction=0).flatten()]
+                prefixes = [f'composition/layer/{layer}' for layer in distribution.layers] or ['composition']
+                metric_keys += [f'{prefix}/{stat}/{name}' for stat in ('mean', 'std') for prefix in prefixes for name in names]
+                if distribution.simplex:
+                    concentration = coefficient_transform(parameters[0], distribution)
+                    metric_keys += [f'{prefix}/concentration_mean' for prefix in prefixes]
+                    metric_keys += [f'{prefix}/concentration/{name}' for prefix in prefixes for name in names]
+                    values += [concentration.mean(dim=(0, -1)).flatten(), concentration.mean(dim=0).flatten()]
+                else:
+                    for stat, parameter in zip(('latent_mean', 'latent_std'), parameters[:2]):
+                        metric_keys += [f'composition/{stat}']
+                        metric_keys += [f'composition/{stat}/{i}' for i in range(distribution.composition_dim)]
+                        values += [parameter.mean().reshape(1), parameter.mean(dim=0)]
+            packed = torch.cat([valid.reshape(1), torch.stack(overall), *values]).cpu().tolist()
             if not packed[0]:
                 raise ValueError('Invalid composition action or nonfinite rollout likelihood')
             composition_stats = {f'train/{name}': value for name, value in zip(metric_keys, packed[1:])}

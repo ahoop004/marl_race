@@ -161,7 +161,8 @@ def validate_configuration(config):
             hierarchy = config["hierarchical"]
             composition = hierarchy.get("composition", {})
             distribution = hierarchical_action_spec(hierarchy)
-            if not distribution.categorical and hierarchy.get("selector", {}).get("type", "learned") == "learned":
+            if (distribution.durations or
+                    not distribution.categorical and hierarchy.get("selector", {}).get("type", "learned") == "learned"):
                 inference_settings(composition)
         except ValueError as exc:
             raise ScenarioError(str(exc)) from exc

@@ -24,7 +24,7 @@ DEFAULT_DURATIONS = (1, 5, 10, 20, 40)
 @dataclass(frozen=True)
 class CompositionSpec:
     action_dim: int
-    sampled_action: str
+    routing_action: str
     coefficient_constraint: str
     backend: str
     entropy_convention: str
@@ -41,10 +41,17 @@ class CompositionSpec:
         return self.action_dim - bool(self.durations)
 
     @property
+    def sampled_action(self):
+        return f'{self.routing_action}_and_duration_index' if self.durations else self.routing_action
+
+    @property
     def duration_layout(self):
         if self.durations:
+            routing = ('categorical_skill_index' if self.categorical else
+                       'layerwise_simplexes' if self.simplex and self.layerwise else
+                       'simplex' if self.simplex else 'gaussian_latents')
             return {'mode': 'learned', 'choices_ll_decisions': list(self.durations),
-                    'layout': ['gaussian_latents', 'categorical_duration_index'],
+                    'layout': [routing, 'categorical_duration_index'],
                     'composition_dim': self.composition_dim, 'action_dim': self.action_dim,
                     'likelihood': self.likelihood, 'entropy_convention': self.entropy_convention}
 
@@ -58,11 +65,11 @@ class CompositionSpec:
 
     @property
     def categorical(self):
-        return self.sampled_action == 'categorical'
+        return self.routing_action == 'categorical'
 
     @property
     def simplex(self):
-        return self.sampled_action == 'simplex'
+        return self.routing_action == 'simplex'
 
     @property
     def convex(self):
@@ -81,7 +88,7 @@ class CompositionSpec:
         if not self.layers:
             raise ValueError('Layer-wise composition requires the frozen bank layer mapping')
         n_layers = len(self.layers)
-        width = self.action_dim // n_layers
+        width = self.composition_dim // n_layers
         action_key = 'sampled_action_shape' if self.simplex else 'latent_shape'
         execution_width = width if self.simplex else width + 1
         return {'granularity': self.granularity, 'adapted_layers': list(self.layers),
@@ -149,19 +156,23 @@ def hierarchical_action_spec(config, *, layers=(), n_skills=None):
         raise ValueError('Duration choices must be an ordered sequence of unique positive integers')
     if mode == 'fixed':
         return spec
-    if spec.sampled_action != 'gaussian_latent' or spec.layerwise or spec.backend != 'shared_residual':
-        raise ValueError('Learned duration requires global Gaussian composition on shared_residual')
     if config.get('selector', {}).get('type', 'learned') != 'learned':
         raise ValueError('Learned duration requires a learned selector')
-    return replace(spec, action_dim=spec.action_dim + 1, durations=tuple(choices),
-                   sampled_action='gaussian_latent_and_duration_index',
-                   likelihood='composition_joint_gaussian_categorical',
-                   entropy='latent_gaussian_plus_categorical_v1',
-                   entropy_convention='latent_gaussian_plus_categorical')
+    likelihood, entropy = ('composition_joint_gaussian_categorical', 'latent_gaussian_plus_categorical')
+    if spec.categorical:
+        likelihood, entropy = 'joint_skill_and_duration_categorical', 'skill_plus_duration_categorical'
+    elif spec.simplex:
+        likelihood = f'{spec.likelihood}_plus_categorical_duration'
+        entropy = f'{spec.entropy_convention}_plus_categorical_duration'
+    return replace(spec, action_dim=spec.action_dim + 1, durations=tuple(choices), likelihood=likelihood,
+                   entropy=f'{entropy}_v1', entropy_convention=entropy)
 
 
 def valid_duration_index(index, n_choices):
-    integral = index.trunc() if isinstance(index, torch.Tensor) else np.trunc(index)
+    if isinstance(index, torch.Tensor):
+        integral = index.trunc() if index.is_floating_point() else index
+    else:
+        integral = np.trunc(index)
     return (index >= 0) & (index < n_choices) & (index == integral)
 
 
@@ -170,7 +181,7 @@ def coefficient_transform(action, spec, temperature=1.):
     if spec.durations:
         action = action[..., :spec.composition_dim]
     if spec.layerwise:
-        action = action.reshape(*action.shape[:-1], len(spec.layers), spec.action_dim // len(spec.layers))
+        action = action.reshape(*action.shape[:-1], len(spec.layers), spec.composition_dim // len(spec.layers))
     if spec.simplex:
         return action
     tensor = isinstance(action, torch.Tensor)
@@ -222,45 +233,58 @@ class LayerwiseCompositionDirichlet(TransformedDistribution):
         return self.base_dist.entropy()
 
 
-class GaussianCategorical(Distribution):
-    """A flat event containing latent Gaussian values and an exact categorical ID."""
+def latent_gaussian(loc, scale, validate_args=None):
+    return Independent(Normal(loc, scale, validate_args=validate_args), 1, validate_args=validate_args)
+
+
+class RoutingWithDuration(Distribution):
+    """Combine an existing routing distribution with one exact duration index."""
     arg_constraints = {}
 
-    def __init__(self, loc, scale, duration_logits):
-        self.composition = Independent(Normal(loc, scale), 1)
-        self.duration = Categorical(logits=duration_logits)
-        if self.composition.batch_shape != self.duration.batch_shape:
+    def __init__(self, duration_logits, *, routing_class, routing_kwargs=None, **parameters):
+        self.routing = routing_class(**parameters, **(routing_kwargs or {}), validate_args=True)
+        self.duration = Categorical(logits=duration_logits, validate_args=True)
+        self.discrete = self.routing.support.is_discrete
+        if self.routing.batch_shape != self.duration.batch_shape:
             raise ValueError('Composition and duration batch shapes must match')
-        super().__init__(self.composition.batch_shape, torch.Size((loc.shape[-1] + 1,)))
+        super().__init__(self.routing.batch_shape, torch.Size((self.routing.event_shape[0] + 1,)))
 
     @property
     def mode(self):
-        return torch.cat((self.composition.mean, self.duration.mode.unsqueeze(-1)), dim=-1)
+        return torch.cat((self.routing.mode, self.duration.mode.unsqueeze(-1)), dim=-1)
 
     deterministic_sample = mode
 
     def sample(self, sample_shape=torch.Size()):
-        return torch.cat((self.composition.sample(sample_shape),
+        return torch.cat((self.routing.sample(sample_shape),
                           self.duration.sample(sample_shape).unsqueeze(-1)), dim=-1)
 
     def log_prob(self, action):
-        if not action.ndim or action.shape[-1:] != self.event_shape or not action.dtype.is_floating_point:
+        dtype_valid = action.dtype == torch.int64 if self.discrete else action.dtype.is_floating_point
+        if not action.ndim or action.shape[-1:] != self.event_shape or not dtype_valid:
             raise ValueError('Invalid mixed composition action shape')
-        latent, index = action[..., :-1], action[..., -1]
-        if not (valid_duration_index(index, self.duration.logits.shape[-1]) & latent.isfinite().all(-1)).all():
-            raise ValueError('Invalid Gaussian latent values or categorical duration index')
-        return self.composition.log_prob(latent) + self.duration.log_prob(index.long())
+        routing, index = action[..., :-1], action[..., -1]
+        if not (valid_duration_index(index, self.duration.logits.shape[-1]) & routing.isfinite().all(-1)).all():
+            raise ValueError('Invalid routing action or categorical duration index')
+        return self.routing.log_prob(routing) + self.duration.log_prob(index.long())
 
     def entropy(self):
-        return self.composition.entropy() + self.duration.entropy()
+        routing, duration = self.entropy_parts()
+        return routing + duration
+
+    def entropy_parts(self):
+        return self.routing.entropy(), self.duration.entropy()
 
 
 @dataclass(frozen=True)
 class CompositionExecution:
     """Evaluation-only execution coefficients, distinct from PPO actions."""
-    coefficients: object
+    coefficients: object = None
     duration_index: int | None = None
     joint_entropy: float | None = None
+    skill: int | None = None
+    routing_entropy: float | None = None
+    duration_policy_entropy: float | None = None
 
 
 def execution_coefficients(coefficients, spec):
@@ -300,6 +324,8 @@ def validate_inference(kind, strategy, samples, top_k, temperature):
         raise ValueError('Unknown composition inference strategy')
     if type(samples) is not int or samples < 1:
         raise ValueError('Monte Carlo sample count must be a positive integer')
+    if kind == 'categorical' and (strategy == 'monte_carlo' or top_k is not None or temperature is not None):
+        raise ValueError('Categorical routing only supports representative and stochastic inference')
     if top_k is not None and (type(top_k) is not int or top_k not in (1, 2)):
         raise ValueError('Sparse inference supports top one or two')
     if temperature is not None:
@@ -316,7 +342,7 @@ def inference_settings(config):
         'top_k': config.get('inference_top_k'),
         'temperature': config.get('inference_temperature'),
     }
-    validate_inference(config['distribution'], **settings)
+    validate_inference(config.get('distribution', 'categorical'), **settings)
     return settings
 
 
@@ -341,6 +367,14 @@ class CompositionActor(nn.Module):
         if not math.isfinite(self.temperature) or self.temperature <= 0:
             raise ValueError('Composition temperature must be finite and positive')
         self.action_dim = self.spec.action_dim
+        self.routing_keys = ('concentration',) if self.spec.simplex else ('loc', 'scale')
+        self.routing_class = latent_gaussian
+        self.routing_kwargs = {}
+        if self.spec.simplex:
+            self.routing_class = CompositionDirichlet
+            if self.spec.layerwise:
+                self.routing_class = LayerwiseCompositionDirichlet
+                self.routing_kwargs = {'n_layers': len(self.spec.layers)}
         self.net = build_head(obs_dim, self.spec.composition_dim + len(self.spec.durations), model_spec(network, 'actor'))
         # Zero the final weights so the requested distribution holds for every
         # observation at initialization, independent of preceding activations.
@@ -358,22 +392,18 @@ class CompositionActor(nn.Module):
 
     def forward(self, observation):
         values = self.net(observation)
+        routing = values[..., :self.spec.composition_dim]
+        duration = (values[..., self.spec.composition_dim:],) if self.spec.durations else ()
         if self.spec.simplex:
-            return (F.softplus(values).clamp(max=100.) + 1e-4,)
-        mean = values[..., :self.spec.composition_dim]
-        scale = self.log_std.clamp(self.LOG_STD_MIN, self.LOG_STD_MAX).exp().expand_as(mean)
-        if self.spec.durations:
-            return mean, scale, values[..., self.spec.composition_dim:]
-        return mean, scale
+            return F.softplus(routing).clamp(max=100.) + 1e-4, *duration
+        scale = self.log_std.clamp(self.LOG_STD_MIN, self.LOG_STD_MAX).exp().expand_as(routing)
+        return routing, scale, *duration
 
     def distribution(self, *parameters):
         if self.spec.durations:
-            return GaussianCategorical(*parameters)
-        if self.spec.simplex:
-            if self.spec.layerwise:
-                return LayerwiseCompositionDirichlet(parameters[0], n_layers=len(self.spec.layers))
-            return CompositionDirichlet(parameters[0])
-        return Independent(Normal(*parameters), 1)
+            return RoutingWithDuration(parameters[-1], routing_class=self.routing_class, routing_kwargs=self.routing_kwargs,
+                                       **dict(zip(self.routing_keys, parameters[:-1], strict=True)))
+        return self.routing_class(*parameters, **self.routing_kwargs)
 
     def entropy_from_parameters(self, *parameters):
         return self.distribution(*parameters).entropy()
@@ -403,11 +433,12 @@ class CompositionActor(nn.Module):
         if self.spec.durations:
             valid &= valid_duration_index(action[..., -1], len(self.spec.durations)).all()
         if self.spec.simplex:
-            total = coefficient_transform(action, self.spec).sum(-1)
-            valid &= (action >= 0).all() & torch.isclose(
+            simplex = coefficient_transform(action, self.spec)
+            total = simplex.sum(-1)
+            valid &= (simplex >= 0).all() & torch.isclose(
                 total, torch.ones_like(total), atol=1e-5, rtol=1e-5).all()
-            if self.spec.layerwise:
-                valid &= (action <= 1).all()
+            if self.spec.layerwise or self.spec.durations:
+                valid &= (simplex <= 1).all()
         return valid
 
     @torch.no_grad()
@@ -427,7 +458,7 @@ class CompositionActor(nn.Module):
 
     @torch.no_grad()
     def inference_action(self, observation, *, strategy='representative', samples=32,
-                         temperature=None, top_k=None):
+                         temperature=None, top_k=None, split_entropy=False):
         validate_inference(self.kind, strategy, samples, top_k, temperature)
         parameters = self(observation)
         monte_carlo = strategy == 'monte_carlo'
@@ -437,14 +468,14 @@ class CompositionActor(nn.Module):
             action = dist.mode if self.spec.durations else self.representative(*parameters)
         elif monte_carlo and self.spec.durations:
             # Only composition is sampled for MC. Each row uses the categorical mode.
-            latent = dist.composition.sample((samples,))
+            latent = dist.routing.sample((samples,))
             index = dist.duration.mode.expand(latent.shape[:-1])
             action = torch.cat((latent, index.unsqueeze(-1)), dim=-1)
         else:
             action = dist.sample((samples,) if monte_carlo else ())
         if self.spec.durations:
             duration = dist.duration.mode if monte_carlo else action[..., -1].long()
-            entropy = dist.entropy()
+            entropy = dist.entropy_parts() if split_entropy else dist.entropy()
         coefficients = self.coefficients(action, temperature=temperature)
         if monte_carlo:
             coefficients = coefficients.mean(0)

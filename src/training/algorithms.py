@@ -62,7 +62,11 @@ def learner_params(scenario, spec, algorithm):
             params["_action_contract"].update(type="layerwise_residual_composition_v1",
                 composition_layout=spec.observation_contracts[focal]["composition_layout"])
         if distribution.durations:
-            params["_action_contract"].update(type="adaptive_residual_composition_v1", duration=distribution.duration_layout)
+            action = params["_action_contract"]
+            if action["type"] == "residual_composition_v1":
+                action["type"] = "adaptive_residual_composition_v1"
+            action.update(sampled_action=distribution.sampled_action,
+                          duration=spec.observation_contracts[focal]["duration"])
     params["_agent_ids"] = list(spec.agent_ids)
     params["_observation_contract"] = spec.observation_contracts[focal]
     if algorithm == "mappo":

@@ -715,8 +715,8 @@ def arguments():
                              help="Run the matched H3 action-space version of an H2 composition sweep")
     composition.add_argument("--layerwise", action="store_true",
                              help="Run the matched H4 layer-wise version of an H2 composition sweep")
-    composition.add_argument("--adaptive-duration", action="store_true",
-                             help="Run H5 adaptive duration with a global Gaussian K20 H2 sweep")
+    parser.add_argument("--adaptive-duration", action="store_true",
+                        help="Add learned durations to a matched composition or categorical sweep")
     parser.add_argument("--preflight-only", action="store_true", help="Validate a sweep in temporary storage without Ray cluster startup or training")
     parser.add_argument("--cluster-nodes", type=int, help="Allocation nodes for preflight resource checks")
     parser.add_argument("--cpus-per-node", type=int, help="Allocation CPUs per node for preflight resource checks")
@@ -803,25 +803,39 @@ def main():
         prefix = "hierarchical-composition-"
         h2_id = spec["experiment_id"] if spec else ""
         arm = h2_id.removeprefix(prefix) if h2_id.startswith(prefix) else None
-        if args.adaptive_duration and arm not in ("d", "f", "h"):
-            raise ValueError("--adaptive-duration requires a Gaussian K20 H2 composition sweep (D, F or H)")
-        if arm not in tuple("abcdefgh"):
+        categorical = {"hierarchical-continual-b": "k5", "hierarchical-categorical-k20": "k20"}.get(h2_id)
+        if arm not in tuple("abcdefgh") and not (categorical and args.adaptive_duration
+                                                  and not (args.action_mixture or args.layerwise)):
+            if args.adaptive_duration:
+                raise ValueError("--adaptive-duration requires a matched composition or categorical sweep")
             flag = "--layerwise" if args.layerwise else "--action-mixture"
             raise ValueError(f"{flag} requires an H2 composition sweep (A–H)")
-        if args.adaptive_duration:
-            family, group, override = "H5", "hierarchical-adaptive-duration", "++hierarchical.duration_mode=learned"
-        elif args.layerwise:
+        overrides = spec["fixed_overrides"]
+        architecture = ("categorical" if categorical else "layerwise" if args.layerwise else
+                        "action-mixture" if args.action_mixture else None)
+        if args.layerwise:
             family, group, override = "H4", "hierarchical-layerwise", "++hierarchical.composition.granularity=layerwise"
-        else:
+            overrides.append(override)
+        elif args.action_mixture:
             family, group, override = "H3", "hierarchical-action-mixture", "hierarchical.composition.backend=action_mixture"
+            overrides.append(override)
+        if args.adaptive_duration:
+            family, group = "H5", "hierarchical-adaptive-duration"
+            if architecture:
+                group += f"-{architecture}"
+            overrides.append("++hierarchical.duration_mode=learned")
+        arm = categorical or arm
         spec["experiment_id"] = f"{group}-{arm}"
         tag = f"{family}-{arm.upper()}"
-        spec["name"] = f"Hierarchical composition {tag}"
-        spec["fixed_overrides"].append(override)
+        subject = "categorical" if categorical else "composition"
+        spec["name"] = f"Hierarchical {subject} {tag}"
+        if args.adaptive_duration and architecture in ("layerwise", "action-mixture"):
+            spec["name"] += f" {architecture}"
         validate_override_conflicts(spec)
         tags = [tag for tag in spec["wandb"].get("tags", []) if tag != f"H2-{arm.upper()}"]
         if args.adaptive_duration:
-            tags = [tag for tag in tags if tag != "K20"] + ["K20-collection", "learned-duration"]
+            schedule = categorical.upper() if categorical else "K5" if arm in "aceg" else "K20"
+            tags = [tag for tag in tags if tag not in ("K5", "K20")] + [f"{schedule}-collection", "learned-duration"]
         spec["wandb"].update(group=group, tags=[*tags, tag])
     default_id = spec["experiment_id"] if spec else f"slurm_{os.getenv('SLURM_JOB_ID', 'local')}"
     if getattr(args, "training_seeds", None) is not None:

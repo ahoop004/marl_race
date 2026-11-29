@@ -6,7 +6,7 @@ from abc import ABCMeta
 import numpy as np
 import torch
 from tensordict import NonTensorData, TensorDict, TensorDictBase
-from torchrl.data import Bounded, Categorical, Composite, NonTensor, Unbounded
+from torchrl.data import Bounded, Categorical, Composite, MultiCategorical, NonTensor, Unbounded
 from torchrl.data.tensor_specs import BoundedContinuous
 from torchrl.envs import EnvBase
 
@@ -20,17 +20,20 @@ class _ContinuousSpecMeta(type(Bounded)):
 
 
 class _Simplex(BoundedContinuous, metaclass=_ContinuousSpecMeta):
+    _duration_tail = 0
+
     def __init__(self, *args, simplex_width=None, **kwargs):
         super().__init__(*args, **kwargs)
         if simplex_width is not None and (
-                not self.ndim or simplex_width < 2 or self.shape[-1] % simplex_width or not self.dtype.is_floating_point):
+                not self.ndim or simplex_width < 2 or (self.shape[-1] - self._duration_tail) % simplex_width
+                or not self.dtype.is_floating_point):
             raise ValueError("Expected a flat floating-point action with complete simplexes")
         self.simplex_width = simplex_width
 
     def _simplexes(self, value):
         if self.simplex_width is None:
             return value
-        return value.unflatten(-1, (self.shape[-1] // self.simplex_width, self.simplex_width))
+        return value.unflatten(-1, (value.shape[-1] // self.simplex_width, self.simplex_width))
 
     def rand(self, shape=None):
         shape = torch.Size() if shape is None else torch.Size(shape)
@@ -45,18 +48,23 @@ class _Simplex(BoundedContinuous, metaclass=_ContinuousSpecMeta):
             return False
         if not super().is_in(value):
             return False
+        return self._normalized(value)
+
+    def _normalized(self, value):
         total = self._simplexes(value).sum(-1)
         return torch.allclose(total, torch.ones_like(total), atol=1e-5, rtol=1e-5)
 
-    def _project(self, value):
-        value = super()._project(value.nan_to_num())
+    def _normalize(self, value):
         simplexes = self._simplexes(value)
         total = simplexes.sum(dim=-1, keepdim=True)
         return torch.where(total > 0, simplexes / total, 1 / simplexes.shape[-1]).reshape_as(value)
 
+    def _project(self, value):
+        return self._normalize(super()._project(value.nan_to_num()))
+
     # Bounded reconstructs specs from bounds and shape during batch operations.
     def _preserve_layout(self, spec):
-        if self.simplex_width is not None:
+        if self.simplex_width is not None or self._duration_tail:
             if not spec.ndim or spec.shape[-1] != self.shape[-1]:
                 raise ValueError("Batch operations must preserve the flattened simplex event dimension")
             spec.simplex_width = self.simplex_width
@@ -91,7 +99,7 @@ class _Simplex(BoundedContinuous, metaclass=_ContinuousSpecMeta):
 
     def to(self, dest):
         spec = super().to(dest)
-        if self.simplex_width is None or spec is self:
+        if (self.simplex_width is None and not self._duration_tail) or spec is self:
             return spec
         return type(self)(spec.low, spec.high, shape=spec.shape, dtype=spec.dtype, device=spec.device,
                           simplex_width=self.simplex_width)
@@ -101,7 +109,7 @@ class _Simplex(BoundedContinuous, metaclass=_ContinuousSpecMeta):
         spec = super().__torch_function__(func, types, args, kwargs)
         if func is torch.index_select and isinstance(spec, cls):
             source = args[0] if args else kwargs["input"]
-            if source.simplex_width is not None:
+            if source.simplex_width is not None or source._duration_tail:
                 dim = args[1] if len(args) > 1 else kwargs["dim"]
                 if dim % source.ndim == source.ndim - 1:
                     raise ValueError("Cannot index-select the flattened simplex event dimension")
@@ -109,33 +117,42 @@ class _Simplex(BoundedContinuous, metaclass=_ContinuousSpecMeta):
         return spec
 
 
-class _CompositionWithDuration(BoundedContinuous, metaclass=_ContinuousSpecMeta):
-    """Gaussian latents followed by one categorical ID in the same float tensor."""
+class _CompositionWithDuration(_Simplex):
+    """Continuous routing followed by one categorical ID in the same float tensor."""
+    _duration_tail = 1
+
     def rand(self, shape=None):
         value = self.zero(shape)
-        value[..., :-1].normal_()
+        routing = value[..., :-1]
+        if self.simplex_width:
+            simplexes = self._simplexes(routing)
+            routing.copy_(torch.distributions.Dirichlet(torch.ones_like(simplexes)).sample().reshape_as(routing))
+        else:
+            routing.normal_()
         n_choices = int(self.high.flatten()[-1]) + 1
         value[..., -1] = torch.randint(n_choices, value.shape[:-1], device=value.device)
+        return value
+
+    def zero(self, shape=None):
+        value = BoundedContinuous.zero(self, shape)
+        if self.simplex_width:
+            value[..., :-1].fill_(1 / self.simplex_width)
         return value
 
     def is_in(self, value):
         if not value.ndim or value.shape[-1] != self.shape[-1]:
             return False
-        return (super().is_in(value) and torch.isfinite(value).all()
-                and (value[..., -1] == value[..., -1].trunc()).all())
+        return (BoundedContinuous.is_in(self, value) and torch.isfinite(value).all()
+                and (value[..., -1] == value[..., -1].trunc()).all()
+                and (not self.simplex_width or self._normalized(value[..., :-1])))
 
     def _project(self, value):
-        result = super()._project(value.nan_to_num())
+        result = BoundedContinuous._project(self, value.nan_to_num())
+        if self.simplex_width:
+            result[..., :-1] = self._normalize(result[..., :-1])
         index = result[..., -1]
         index.masked_fill_(index != index.trunc(), 0)
         return result
-
-    def to(self, dest):
-        spec = super().to(dest)
-        if spec is self:
-            return self
-        return type(self)(spec.low, spec.high, shape=spec.shape, dtype=spec.dtype, device=spec.device)
-
 
 class NativeRaceTorchRLEnv(EnvBase):
     """One unbatched race; agents are a nested batch, never environment batches.
@@ -231,13 +248,18 @@ class NativeRaceTorchRLEnv(EnvBase):
             elapsed_seconds=real((1,)), device=self.device,
         )
         action_shape = (n, self.action_width)
-        if self.categorical:
+        adaptive = self.hierarchical and task.action_contract.durations
+        if self.categorical and adaptive:
+            action_spec = MultiCategorical([task.n_skills, len(adaptive)], shape=action_shape,
+                                           dtype=torch.int64, device=self.device)
+        elif self.categorical:
             action_spec = Categorical(task.n_skills, shape=action_shape, dtype=torch.int64, device=self.device)
         elif self.hierarchical:
             if task.action_contract.durations:
                 bounds = task.action_space(self.agent_ids[0])
                 action_spec = _CompositionWithDuration(
-                    bounds.low[None], bounds.high[None], shape=action_shape, dtype=torch.float32, device=self.device)
+                    bounds.low[None], bounds.high[None], shape=action_shape, dtype=torch.float32, device=self.device,
+                    simplex_width=task.n_skills if task.action_contract.simplex else None)
             elif task.action_contract.simplex:
                 width = task.n_skills if task.action_contract.layerwise else None
                 action_spec = _Simplex(0, 1, shape=action_shape, dtype=torch.float32,

@@ -107,7 +107,8 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
         record['hierarchical'] = {'metrics': metrics, 'skills': task.bank.manifest,
             'routing_type': 'categorical' if categorical else 'composition',
             'backend': task.backend,
-            **({'duration': task.duration_layout} if task.duration_layout else {'interval': task.executor.interval}),
+            **({'duration': task.duration_layout, 'collection_interval': task.executor.interval}
+               if task.duration_layout else {'interval': task.executor.interval}),
             'transition_counts': task.transitions.tolist(),
             'dwell_ll_decisions': task.dwell_times + [task.executor.state.since_change],
             'dwell_seconds': task.dwell_durations + [task.dwell_seconds]}
@@ -118,6 +119,8 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             if task.composition_layout:
                 record['hierarchical'].update(composition_layout=task.composition_layout,
                     layer_transition_counts=task.layer_transition_counts.tolist())
+        elif task.duration_layout:
+            record['hierarchical']['distribution'] = task.distribution
         if inference_seed is not None:
             record['hierarchical']['inference_seed'] = inference_seed
         if task.config.get('selector', {}).get('type') in ('random', 'random_composition'):
@@ -126,6 +129,8 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             record['hierarchical']['trajectory'] = task.trace
             if not categorical:
                 record['hierarchical']['composition_trajectory'] = task.composition_trace
+            elif task.duration_layout:
+                record['hierarchical']['skill_trajectory'] = task.skill_trace
     if include_rewards:
         record.update(reward_mode=reward_mapping.mode,
                       team_reward_reduction=reward_mapping.reduction,

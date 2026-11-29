@@ -177,13 +177,17 @@ def _run_evaluation(
         actions_fn = agent.evaluation_actions
         actor_identity = getattr(agent, "identity", None)
         if hierarchical:
+            trained_hierarchy = ((checkpoint_payload["metadata"].get("configuration") or {}).get("hierarchical") or {})
             actor_identity = {"method": "learned_categorical" if task.categorical else "learned_composition",
                               "skills": task.bank.manifest,
-                              **({"duration": task.duration_layout} if task.duration_layout
+                              **({"duration": task.duration_layout,
+                                  "collection_interval": trained_hierarchy.get("interval", task.executor.interval)} if task.duration_layout
                                  else {"interval": task.executor.interval})}
             if not task.categorical:
                 actor_identity.update(distribution=task.distribution,
                                       coefficient_constraint=task.action_contract.coefficient_constraint)
+            elif task.duration_layout:
+                actor_identity["distribution"] = task.distribution
     if hierarchical:
         actor_identity["backend"] = task.backend
         if task.composition_layout:

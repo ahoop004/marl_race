@@ -748,9 +748,17 @@ def test_training_seed_override_namespaces_the_experiment(tmp_path, monkeypatch,
     monkeypatch.setattr(sys, "argv", adaptive + ["--adaptive-duration", "--training-seeds", "42,43,44"])
     adapter.main()
     assert "EXPERIMENT_ID=hierarchical-adaptive-duration-d-seeds-42-43-44" in capsys.readouterr().out
-    monkeypatch.setattr(sys, "argv", gaussian + ["--adaptive-duration"])
-    with pytest.raises(ValueError, match="requires a Gaussian K20"):
+    for name, flags, suffix in (
+        ("hierarchical_composition_c.yaml", [], "c"),
+        ("hierarchical_composition_b.yaml", ["--action-mixture"], "action-mixture-b"),
+        ("hierarchical_composition_b.yaml", ["--layerwise"], "layerwise-b"),
+        ("hierarchical_categorical_k20.yaml", [], "categorical-k20"),
+        ("hierarchical_continual_b.yaml", [], "categorical-k5"),
+    ):
+        invocation = [*argv[:-1], str(path.with_name(name)), "--adaptive-duration", *flags]
+        monkeypatch.setattr(sys, "argv", invocation)
         adapter.main()
+        assert f"EXPERIMENT_ID=hierarchical-adaptive-duration-{suffix}\n" in capsys.readouterr().out
     spec = sweeps.read_spec(path, adapter.REPO)
     assert spec["seeds"] == [42]
     spec["seeds"] = [20043]  # Inside the expanded per-map held-out seed range.

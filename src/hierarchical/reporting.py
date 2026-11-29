@@ -53,7 +53,8 @@ def _evaluation_identity(report, record, hierarchy, path, protocol_key, bank):
         fields.update(granularity=layout['granularity'], adapted_layers='|'.join(layout['adapted_layers']))
     if duration := actor.get('duration') or hierarchy.get('duration'):
         fields.update(duration_mode=duration['mode'],
-                      duration_choices='|'.join(map(str, duration['choices_ll_decisions'])))
+                      duration_choices='|'.join(map(str, duration['choices_ll_decisions'])),
+                      collection_interval=actor.get('collection_interval', hierarchy.get('collection_interval')))
     # Legacy reports without a policy identity must not pool just because their paths share a directory.
     fallback = None if checkpoint_hash or checkpoint or actor.get('method') else str(Path(path).resolve())
     key = _fingerprint((fields, actor, fallback))[:16]
@@ -115,7 +116,7 @@ def duration_summary(rows):
     result = dict(counts)
     result['duration/selection_entropy'] = -sum((n / decisions) * log(n / decisions) for n in requested)
     for key in ('mean_requested_ll_decisions', 'mean_actual_ll_decisions', 'early_termination_fraction',
-                'joint_policy_entropy'):
+                'routing_policy_entropy', 'duration_policy_entropy', 'joint_policy_entropy'):
         samples = [(row[f'duration/{key}'], row['hierarchical/hl_decisions'])
                    for row in rows if f'duration/{key}' in row]
         if samples:
@@ -765,7 +766,10 @@ def write_multi_seed_reports(paths, output):
         seeds[group].add(training_seed)
         granularity = (layout or hierarchy.get('composition') or {}).get('granularity', 'global')
         metadata = dict(backend=backend, granularity=granularity if backend else None,
-                        duration_mode=(duration or {}).get('mode', hierarchy.get('duration_mode', 'fixed')) if backend else None)
+                        distribution=(hierarchy.get('composition') or {}).get('distribution', 'categorical') if backend else None,
+                        duration_mode=(duration or {}).get('mode', hierarchy.get('duration_mode', 'fixed')) if backend else None,
+                        collection_interval=hierarchy.get('interval') if backend else None,
+                        duration_choices='|'.join(map(str, duration['choices_ll_decisions'])) if duration else None)
         run.update(group=group, status='completed', **metadata)
         configurations[group] = metadata
         for metric, value in _continual_values(report).items():
@@ -781,10 +785,11 @@ def write_multi_seed_reports(paths, output):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     tables = dict(multi_seed_runs=runs, multi_seed_values=values, multi_seed_summary=totals)
-    run_fields = ('path', 'training_seed', 'group', 'backend', 'granularity', 'duration_mode', 'status')
+    grouping = ('group', 'backend', 'distribution', 'granularity', 'duration_mode', 'collection_interval', 'duration_choices')
+    run_fields = ('path', 'training_seed', *grouping, 'status')
     _write_csvs(tables, output, columns=dict(multi_seed_runs=run_fields,
         multi_seed_values=(*run_fields, 'metric', 'value'),
-        multi_seed_summary=('group', 'backend', 'granularity', 'duration_mode', 'metric',
+        multi_seed_summary=(*grouping, 'metric',
                             'training_seeds', 'observed_seeds', 'mean', 'sample_std')))
     return tables
 

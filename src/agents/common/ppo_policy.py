@@ -86,7 +86,8 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                     or distribution.duration_layout != self.observation_contract.get("duration")
                     or distribution.duration_layout != self.action_contract.get("duration")):
                 raise ValueError("Learner action and observation contracts must match the requested duration layout")
-            self.actor = (CategoricalActor(obs_dim, n_skills, self.network_config)
+            self.actor = (CategoricalActor(obs_dim, n_skills, self.network_config,
+                                           spec=distribution if distribution.durations else None)
                           if distribution.categorical else CompositionActor(
                               obs_dim, n_skills, self.network_config, composition, spec=distribution)).to(self.device)
             # References and hashes only: the task owns the frozen actors.
@@ -104,9 +105,10 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                 expected = self.hierarchical["bank"]["skills"][entry["id"]].get("sha256")
                 if expected and expected != entry["sha256"]:
                     raise ValueError(f"Skill {entry['name']}: checkpoint content hash changed")
-            if not distribution.categorical:
+            if not distribution.categorical or distribution.durations:
                 self.composition_inference = inference_settings(composition)
                 self._inference_rng = None
+            if not distribution.categorical:
                 self.hierarchy_contract["composition"] = {
                     **{key: value for key, value in composition.items()
                        if not key.startswith("inference_") and key not in ("influence_every", "granularity")},
@@ -184,8 +186,16 @@ class PPOPolicy(OnPolicyOptimizationSettings):
         values = self.critic(obs_t)
         # One device-to-host transfer for all environments and policy outputs.
         outputs = torch.cat((actions, raw_actions, log_probs[:, None], values[:, None]), dim=1).cpu().numpy()
-        return PolicyOutput(outputs[:, :self.action_dim].astype(np.int64) if getattr(self.actor, "categorical", False) else outputs[:, :self.action_dim], outputs[:, -2],
-                            outputs[:, self.action_dim:2 * self.action_dim].copy(), outputs[:, -1])
+        return self._unpack_sample_batch(outputs)
+
+    def _unpack_sample_batch(self, outputs):
+        actions = outputs[:, :self.action_dim]
+        raw = outputs[:, self.action_dim:2 * self.action_dim].copy()
+        if getattr(self.actor, "categorical", False):
+            actions = actions.astype(np.int64)
+            if getattr(getattr(self.actor, "spec", None), "durations", ()):
+                raw = raw.astype(np.int64)
+        return PolicyOutput(actions, outputs[:, -2], raw, outputs[:, -1])
 
     def act_batch(self, observations, deterministic=False):
         output = self.sample_batch(observations, deterministic)
@@ -204,7 +214,8 @@ class PPOPolicy(OnPolicyOptimizationSettings):
         if len(agent_ids) != 1:
             raise ValueError("PPO inference requires one active policy agent")
         aid = agent_ids[0]
-        if self.hierarchical and not getattr(self.actor, "categorical", False):
+        categorical = getattr(self.actor, "categorical", False)
+        if self.hierarchical and (not categorical or getattr(getattr(self.actor, "spec", None), "durations", ())):
             from contextlib import nullcontext
             from hierarchical.composition import CompositionExecution, execution_coefficients
             from training.runtime import use_inference_rng
@@ -213,10 +224,17 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                 raise RuntimeError("Stochastic composition inference requires an evaluation episode seed")
             obs = torch.as_tensor(np.asarray(observations[aid])[None], dtype=torch.float32, device=self.device)
             with use_inference_rng(self._inference_rng) if self._inference_rng is not None else nullcontext():
-                coefficients, duration, entropy = self.actor.inference_action(obs, **self.composition_inference)
-            coefficients = execution_coefficients(coefficients[0].cpu().numpy(), self.actor.spec)
-            return {aid: CompositionExecution(coefficients, None if duration is None else int(duration[0]),
-                                               None if entropy is None else float(entropy[0]))}
+                routing, duration, entropy = self.actor.inference_action(
+                    obs, split_entropy=True, **self.composition_inference)
+            execution = ({"skill": int(routing[0])} if categorical else
+                         {"coefficients": execution_coefficients(routing[0].cpu().numpy(), self.actor.spec)})
+            if entropy is not None:
+                routing_entropy, duration_entropy = entropy
+                entropies = torch.stack((routing_entropy[0], duration_entropy[0],
+                                         (routing_entropy + duration_entropy)[0])).cpu().tolist()
+                execution.update(duration_index=int(duration[0]), routing_entropy=entropies[0],
+                                 duration_policy_entropy=entropies[1], joint_entropy=entropies[2])
+            return {aid: CompositionExecution(**execution)}
         return {aid: self.predict(observations[aid])}
 
     save_checkpoint = save_checkpoint

@@ -440,6 +440,8 @@ class ContinualHook(TrainingHook):
                 from hierarchical.reporting import duration_summary
 
                 summary["hierarchical_diagnostics"]["duration"] = duration
+                summary["hierarchical_diagnostics"]["collection_interval"] = hierarchy[0].get(
+                    "collection_interval", self.scenario["hierarchical"]["interval"])
                 summary["duration_diagnostics"] = duration_summary([row["metrics"] for row in hierarchy])
             if composition:
                 summary['hierarchical_diagnostics']['mean_dominant_transitions'] = sum(
@@ -554,6 +556,9 @@ class ContinualHook(TrainingHook):
                 results["composition_layout"] = layout
             if duration := observation.get("duration"):
                 results["duration"] = duration
+                results["collection_interval"] = self.scenario["hierarchical"]["interval"]
+                results["routing_distribution"] = self.scenario["hierarchical"].get("composition", {}).get(
+                    "distribution", "categorical")
                 results["counts"] = dict(ll_decisions=progress["environment_steps"], hl_decisions=progress["agent_steps"],
                     optimizer_updates=progress["updates"], optimizer_steps=progress["optimizer_steps"],
                     stage_overshoot_ll_decisions=sum(stage["overshoot"] for stage in self.stages))

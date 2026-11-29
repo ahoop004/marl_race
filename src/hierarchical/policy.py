@@ -3,31 +3,63 @@ import torch
 from torch import nn
 from torch.distributions import Categorical, Independent
 from agents.common.networks import build_head, model_spec
+from hierarchical.composition import RoutingWithDuration, valid_duration_index, validate_inference
 
 
 class SkillDistribution(Independent):
-    def __init__(self, logits):
-        super().__init__(Categorical(logits=logits), 1)
+    def __init__(self, logits, validate_args=None):
+        super().__init__(Categorical(logits=logits, validate_args=validate_args), 1, validate_args=validate_args)
 
 
 class CategoricalActor(nn.Module):
     categorical = True
-    def __init__(self, obs_dim, n_skills, network):
+    routing_class = SkillDistribution
+    routing_kwargs = {}
+
+    def __init__(self, obs_dim, n_skills, network, *, spec=None):
         super().__init__()
-        self.net = build_head(obs_dim, n_skills, model_spec(network, 'actor'))
+        self.spec, self.n_skills = spec, n_skills
+        n_durations = len(spec.durations) if spec is not None else 0
+        self.net = build_head(obs_dim, n_skills + n_durations, model_spec(network, 'actor'))
+        if n_durations:
+            output = [module for module in self.net.modules() if isinstance(module, nn.Linear)][-1]
+            nn.init.zeros_(output.weight[n_skills:])
+            nn.init.zeros_(output.bias[n_skills:])
 
     def forward(self, observation):
-        return (self.net(observation).unsqueeze(-2),)
+        values = self.net(observation)
+        if self.spec is not None and self.spec.durations:
+            return values[..., :self.n_skills].unsqueeze(-2), values[..., self.n_skills:]
+        return (values.unsqueeze(-2),)
 
     def get_action(self, observation, deterministic=False, *, return_raw=False):
-        logits, = self(observation)
-        dist = SkillDistribution(logits)
+        dist = self.distribution(*self(observation))
         action = dist.mode if deterministic else dist.sample()
         output = (action, dist.log_prob(action))
         return (*output, action.clone()) if return_raw else output
 
-    def entropy_from_parameters(self, logits):
-        return SkillDistribution(logits).entropy()
+    def distribution(self, logits, duration_logits=None):
+        if duration_logits is not None:
+            return RoutingWithDuration(duration_logits, routing_class=self.routing_class, logits=logits)
+        return SkillDistribution(logits)
+
+    def entropy_from_parameters(self, *parameters):
+        return self.distribution(*parameters).entropy()
+
+    def valid_action(self, action):
+        if action.ndim == 0 or action.shape[-1] != self.spec.action_dim or action.dtype != torch.int64:
+            raise ValueError('Invalid categorical action shape or dtype')
+        return (valid_duration_index(action[..., 0], self.n_skills)
+                & valid_duration_index(action[..., 1], len(self.spec.durations))).all()
+
+    @torch.no_grad()
+    def inference_action(self, observation, *, strategy='representative', samples=32,
+                         temperature=None, top_k=None, split_entropy=False):
+        validate_inference('categorical', strategy, samples, top_k, temperature)
+        dist = self.distribution(*self(observation))
+        action = dist.mode if strategy == 'representative' else dist.sample()
+        entropy = dist.entropy_parts() if split_entropy else dist.entropy()
+        return action[..., 0], action[..., 1], entropy
 
 
 class DurationGAE(nn.Module):

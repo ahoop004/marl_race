@@ -202,12 +202,14 @@ measure disagreement as the mean pairwise L1 distance between layer coefficient 
 
 ### H5 learned decision intervals
 
-Use `--adaptive-duration` with sweep suffix `d` (logistic-normal), `f`
-(positive Gaussian), or `h` (signed Gaussian). H5 inherits the K20 collection
-and PPO batching schedule. It learns the duration of each macro from the
-ordered choices `[1,5,10,20,40]` in low-level decisions. Runs use the
-`hierarchical-adaptive-duration` experiment prefix and W&B group. Repeat
-the flag and any training seed list when restoring.
+Use `--adaptive-duration` with any H2 composition sweep, or combine it with
+`--action-mixture` for adaptive H3 or `--layerwise` for adaptive H4. For
+categorical routing, use `hierarchical_categorical_k20.yaml` or the K5
+`hierarchical_continual_b.yaml` control. Each run inherits its control's
+collection and PPO batching schedule and chooses a macro duration from
+`[1,5,10,20,40]` in low-level decisions. Experiment IDs and W&B groups
+distinguish the routing architecture. Repeat the flags and any training
+seed list when restoring.
 
 ```bash
 python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
@@ -219,10 +221,15 @@ python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
   --set composition_distribution=logistic_normal --set '++hierarchical.duration_mode=learned'
 ```
 
-Use the checkpoint's composition distribution and, for custom choices, its
-ordered `hierarchical.duration_choices` list. Representative and Monte Carlo
-inference use the categorical mode. Stochastic inference samples the duration.
-Top-k and temperature affect only the composition coefficients. Training and
+For adaptive H3 and H4 checkpoints, also select the matching backend or
+granularity. For the categorical K20 checkpoint, use
+`scenarios/ppo_hierarchical_continual_k20.yaml` with
+`++hierarchical.duration_mode=learned`. Use the checkpoint's ordered
+`hierarchical.duration_choices` list when it differs from the default.
+Representative and Monte Carlo composition inference use the duration mode.
+Stochastic inference samples the routing action and duration. Categorical
+routing supports representative and stochastic inference. Top-k applies to
+continuous coefficients, and temperature applies to logistic-normal. Training and
 reports use executed low-level decisions for budgets, rewards and discounts.
 The duration histograms count macro decisions. Execution and geometry
 utilization count actual low-level decisions attributed to the requested choice.

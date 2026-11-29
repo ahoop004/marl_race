@@ -629,10 +629,11 @@ def test_adaptive_duration_joint_distribution_and_inference(monkeypatch):
         with pytest.raises(ValueError, match='unique positive integers'):
             hierarchical_action_spec({**hierarchy, 'duration_choices': choices})
     assert hierarchical_action_spec({**hierarchy, 'duration_choices': [20, 1]}).durations == (20, 1)
-    for override in ({'distribution': 'categorical'}, {'distribution': 'dirichlet'},
-                     {'granularity': 'layerwise'}, {'backend': 'action_mixture'}):
-        with pytest.raises(ValueError, match='requires global Gaussian composition'):
-            hierarchical_action_spec({**hierarchy, 'composition': {**composition, **override}})
+    for override, width in (({'distribution': 'categorical'}, 2), ({'distribution': 'dirichlet'}, 7),
+                            ({'granularity': 'layerwise'}, 11), ({'backend': 'action_mixture'}, 6)):
+        resolved = hierarchical_action_spec({**hierarchy, 'composition': {**composition, **override}},
+                                            layers=('0', '2'), n_skills=6)
+        assert resolved.action_dim == width
     with pytest.raises(ValueError, match='requires a learned selector'):
         hierarchical_action_spec({**hierarchy, 'selector': {'type': 'uniform_all'}})
 
@@ -673,7 +674,7 @@ def test_adaptive_duration_joint_distribution_and_inference(monkeypatch):
         torch.testing.assert_close(coefficients, actor.coefficients(expected))
         torch.testing.assert_close(chosen, expected[..., -1].long())
         torch.manual_seed(13)
-        latent = distribution.composition.sample((7,))
+        latent = distribution.routing.sample((7,))
         reference = torch.cat((latent, torch.zeros_like(latent[..., :1])), dim=-1).softmax(-1).mean(0)
         torch.manual_seed(13)
         coefficients, chosen, _ = actor.inference_action(obs, strategy='monte_carlo', samples=7)
@@ -811,6 +812,181 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
             np.testing.assert_array_equal(first.coefficients, second.coefficients)
         finally:
             evaluation.close()
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize('kind,architecture,width', [
+    ('categorical', None, 2),
+    ('dirichlet', None, 7),
+    ('dirichlet', 'layerwise', 13),
+    ('signed_gaussian', 'action_mixture', 6),
+    ('logistic_normal', 'layerwise', 11),
+])
+def test_generalized_adaptive_actions_and_cpu_update(kind, architecture, width, monkeypatch, tmp_path):
+    from copy import deepcopy
+    import numpy as np
+    from torch.distributions import Categorical, Dirichlet, Normal
+    from torchrl.collectors import Collector
+    from torchrl.envs.utils import check_env_specs
+    from adapters.native_torchrl import NativeRaceTorchRLEnv
+    from core.scenario import load_and_expand_scenario
+    from core.task_builder import create_race_task
+    from training.algorithms import create_learner, learner_params
+    from training.evaluation import run_evaluation_episode
+
+    torch.set_num_threads(1)
+    categorical = kind == 'categorical'
+    source = 'ppo_hierarchical_continual_k20' if categorical else 'ppo_hierarchical_composition'
+    overrides = ['++hierarchical.duration_mode=learned']
+    if not categorical:
+        overrides.append(f'composition_distribution={kind}')
+    if architecture == 'layerwise':
+        overrides.append('++hierarchical.composition.granularity=layerwise')
+    elif architecture == 'action_mixture':
+        overrides.append('hierarchical.composition.backend=action_mixture')
+    scenario = load_and_expand_scenario(f'scenarios/{source}.yaml', overrides=overrides)
+    scenario['environment']['max_steps'] = scenario['evaluation']['max_steps'] = 8
+    scenario['hierarchical']['record_trajectory'] = True
+    task = create_race_task(scenario)
+    env = NativeRaceTorchRLEnv(task)
+    try:
+        assert task.action_dim == width
+        assert task.dim == (213 if architecture == 'layerwise' else 207)
+        check_env_specs(env, seed=42)
+        action_spec = env.full_action_spec['agents', 'action']
+        derived = torch.stack([action_spec, action_spec]).unbind()[0].clone()
+        if not categorical:
+            derived = derived.to(torch.float64)
+        random = derived.rand((3, 2))
+        assert random.shape == (3, 2, 1, width) and derived.is_in(random)
+        if kind == 'dirichlet':
+            bad = random.clone()
+            bad[..., :-1] = 0.
+            assert not derived.is_in(bad)
+            assert derived.is_in(derived.project(bad))
+        elif categorical:
+            bad = random.clone()
+            bad[..., 0] = task.n_skills
+            assert not derived.is_in(bad)
+        random[..., -1] = len(task.action_contract.durations)
+        assert not derived.is_in(random)
+
+        params = {**learner_params(scenario, task.spec, 'ppo'), 'device': 'cpu', 'n_epochs': 1,
+                  'batch_size': 4, 'n_steps': 4, 'frames_per_batch': 4}
+        agent = create_learner('ppo', task.spec, params)
+        observations = torch.zeros(2, 3, task.dim)
+        with torch.no_grad():
+            parameters = agent.actor(observations)
+            distribution = agent.actor.distribution(*parameters)
+            sample = distribution.sample((4, 2))
+            assert sample.shape == (4, 2, 2, 3, width)
+            assert sample.dtype == (torch.int64 if categorical else torch.float32)
+            assert agent.actor.valid_action(sample)
+            duration = Categorical(logits=parameters[-1])
+            if categorical:
+                route = Categorical(logits=parameters[0].squeeze(-2))
+                log_prob, entropy = route.log_prob(sample[..., 0]), route.entropy()
+            elif kind == 'dirichlet':
+                concentration = parameters[0].unflatten(-1, (-1, task.n_skills))
+                reference = Dirichlet(concentration)
+                routing = sample[..., :-1].unflatten(-1, (-1, task.n_skills))
+                log_prob, entropy = reference.log_prob(routing).sum(-1), reference.entropy().sum(-1)
+                torch.testing.assert_close(distribution.mode[..., :-1], reference.mean.flatten(-2))
+            else:
+                route = Normal(*parameters[:2])
+                log_prob, entropy = route.log_prob(sample[..., :-1]).sum(-1), route.entropy().sum(-1)
+            torch.testing.assert_close(distribution.log_prob(sample), log_prob + duration.log_prob(sample[..., -1].long()))
+            torch.testing.assert_close(distribution.entropy(), entropy + duration.entropy())
+            torch.testing.assert_close(distribution.mode[..., -1].long(), duration.mode)
+            malformed = sample.clone()
+            if categorical:
+                malformed[..., 0] = task.n_skills
+            elif kind == 'dirichlet':
+                malformed[..., 0] = 2
+            else:
+                malformed[..., -1] = 1.5
+            with pytest.raises(ValueError):
+                distribution.log_prob(malformed)
+        if categorical:
+            from hierarchical.composition import validate_inference
+
+            for strategy, k, temperature in (('monte_carlo', None, None), ('representative', 1, None),
+                                              ('representative', None, .5)):
+                with pytest.raises(ValueError, match='only supports representative and stochastic'):
+                    validate_inference(kind, strategy, 4, k, temperature)
+
+        observation = task.reset(seed=42).observations[task.aid]
+        action = agent.predict(observation)
+        if categorical:
+            output = agent.sample_batch(observation[None], deterministic=True)
+            assert output.actions.dtype == output.raw_actions.dtype == np.int64
+            np.testing.assert_array_equal(output.actions[0], action)
+        action[-1] = 4
+        if architecture == 'action_mixture':
+            # Force clipping without depending on a map-specific observation.
+            for actor, values in zip(task.bank.actors, [(0., 0.)] + [(.75, -.75)] * (task.n_skills - 1)):
+                monkeypatch.setattr(actor, 'get_action',
+                                    lambda obs, deterministic, v=values: (obs.new_tensor(v).expand(len(obs), -1),))
+            action[:-1] = 3
+        macro = task.step({task.aid: action})
+        decision = macro.decisions[task.aid]
+        assert decision.info['hierarchical']['requested_duration'] == 40
+        assert decision.info['hierarchical']['duration'] == macro.ll_decisions == 8
+        np.testing.assert_array_equal(decision.action_normalized, action)
+        if architecture == 'action_mixture':
+            assert task.metrics()['composition/action_clipping_fraction'] == 1.
+            assert task.metrics()['hierarchical/ll_policy_forward_passes_per_decision'] == task.n_skills
+        if categorical:
+            agent.composition_inference['strategy'] = 'stochastic'
+            obs = {task.aid: observation}
+            agent.begin_evaluation_episode(123)
+            first = agent.evaluation_actions([task.aid], obs)[task.aid]
+            agent.begin_evaluation_episode(123)
+            again = agent.evaluation_actions([task.aid], obs)[task.aid]
+            assert (first.skill, first.duration_index) == (again.skill, again.duration_index)
+            episode = run_evaluation_episode(task, agent.evaluation_actions, episode=0, seed=42, inference_policy=agent)
+            record = episode.record['hierarchical']
+            assert record['collection_interval'] == 20 and 'composition_trajectory' not in record
+            assert sum(row['duration_ll_decisions'] for row in record['skill_trajectory']) == 8
+            metrics = record['metrics']
+            assert metrics['duration/joint_policy_entropy'] == pytest.approx(
+                metrics['duration/routing_policy_entropy'] + metrics['duration/duration_policy_entropy'])
+
+        collector = Collector(env, agent.collection_policy, backend='direct', frames_per_batch=4, total_frames=4,
+                              use_buffers=True, auto_register_policy_transforms=False)
+        try:
+            batch = next(iter(collector))
+            assert batch['raw_action'].shape == (4, width) and batch['raw_log_prob'].shape == (4,)
+            assert batch['raw_action'].dtype == sample.dtype
+            torch.testing.assert_close(batch['raw_action'], batch['action'])
+            with torch.no_grad():
+                dist = agent.actor.distribution(*agent.actor(batch['agents', 'observation'].squeeze(-2)))
+                torch.testing.assert_close(batch['raw_log_prob'], dist.log_prob(batch['raw_action']))
+            metrics = agent.update(batch)
+            assert metrics['train/rollout_steps'] == int(batch['next', 'steps_to_next_obs'].sum())
+            assert metrics['train/rollout_agent_samples'] == 4
+            assert metrics['train/duration/joint_policy_entropy'] == pytest.approx(
+                metrics['train/duration/routing_policy_entropy'] + metrics['train/duration/duration_policy_entropy'])
+            assert any(name.startswith('train/composition/') for name in metrics) == (not categorical)
+        finally:
+            collector.shutdown()
+        path = tmp_path / 'adaptive.pt'
+        agent.save_checkpoint(path)
+        policy = create_learner('ppo', task.spec, params, training=False)
+        policy.load_for_evaluation(path)
+        checkpoint = deepcopy(read_checkpoint(path))
+        hierarchy = checkpoint['metadata']['structure']['hierarchy']
+        if architecture == 'layerwise':
+            hierarchy['composition_layout']['adapted_layers'].reverse()
+        elif architecture == 'action_mixture':
+            hierarchy['composition']['backend'] = 'shared_residual'
+        elif categorical:
+            hierarchy['duration']['choices_ll_decisions'].reverse()
+        else:
+            hierarchy['composition']['distribution'] = 'logistic_normal'
+        with pytest.raises(ValueError, match='Incompatible checkpoint'):
+            policy.load_for_evaluation(checkpoint)
     finally:
         env.close()
 
