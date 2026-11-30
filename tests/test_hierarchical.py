@@ -906,6 +906,8 @@ def test_generalized_adaptive_actions_and_cpu_update(kind, architecture, width, 
     from torchrl.collectors import Collector
     from torchrl.envs.utils import check_env_specs
     from adapters.native_torchrl import NativeRaceTorchRLEnv
+    from agents.common.checkpoints import RESUME_BOUNDARY, capture_rng, optimization_contract
+    from agents.torchrl_updates import loss_forward, update_metric_names
     from core.scenario import load_and_expand_scenario
     from core.task_builder import create_race_task
     from training.algorithms import create_learner, learner_params
@@ -921,6 +923,12 @@ def test_generalized_adaptive_actions_and_cpu_update(kind, architecture, width, 
         overrides.append('++hierarchical.composition.granularity=layerwise')
     elif architecture == 'action_mixture':
         overrides.append('hierarchical.composition.backend=action_mixture')
+    entropy_weights = {}
+    if kind == 'dirichlet':
+        entropy_weights = ({'routing_entropy_coef': .03, 'duration_entropy_coef': 0., 'normalize_layer_entropy': True}
+                           if architecture == 'layerwise' else {'routing_entropy_coef': 0., 'duration_entropy_coef': .02})
+        overrides.extend(f'++hierarchical.regularization.{key}={str(value).lower()}'
+                         for key, value in entropy_weights.items())
     scenario = load_and_expand_scenario(f'scenarios/{source}.yaml', overrides=overrides)
     scenario['environment']['max_steps'] = scenario['evaluation']['max_steps'] = 8
     scenario['hierarchical']['record_trajectory'] = True
@@ -951,6 +959,11 @@ def test_generalized_adaptive_actions_and_cpu_update(kind, architecture, width, 
         params = {**learner_params(scenario, task.spec, 'ppo'), 'device': 'cpu', 'n_epochs': 1,
                   'batch_size': 4, 'n_steps': 4, 'frames_per_batch': 4}
         agent = create_learner('ppo', task.spec, params)
+        if entropy_weights:
+            head = [module for module in agent.actor.modules() if isinstance(module, torch.nn.Linear)][-1]
+            n_durations = len(task.action_contract.durations)
+            with torch.no_grad():
+                head.bias[-n_durations:].copy_(torch.linspace(-.7, .9, n_durations))
         observations = torch.zeros(2, 3, task.dim)
         with torch.no_grad():
             parameters = agent.actor(observations)
@@ -1039,19 +1052,93 @@ def test_generalized_adaptive_actions_and_cpu_update(kind, architecture, width, 
             with torch.no_grad():
                 dist = agent.actor.distribution(*agent.actor(batch['agents', 'observation'].squeeze(-2)))
                 torch.testing.assert_close(batch['raw_log_prob'], dist.log_prob(batch['raw_action']))
+                route, length = (part.mean().item() for part in dist.entropy_parts())
+            if entropy_weights:
+                data = agent.select_rollout(batch).clone()
+                data['raw_log_prob'] -= torch.tensor([-.25, .1, .25, -.1])
+                data['advantage'] = torch.tensor([[1.], [-1.], [1.], [-1.]])
+                data['value_target'] = torch.zeros(4, 1)
+                dist = agent.actor.distribution(*agent.actor(data['observation']))
+                routing, duration = dist.entropy_parts()
+                routing_coef = entropy_weights['routing_entropy_coef']
+                duration_coef = entropy_weights['duration_entropy_coef']
+                divisor = len(task.action_contract.layers) if architecture == 'layerwise' else 1
+                ratio = (dist.log_prob(data['raw_action']) - data['raw_log_prob']).exp()
+                advantage = data['advantage'].squeeze(-1)
+                clipped = ratio.clamp(1. - agent.clip_range, 1. + agent.clip_range)
+                base = agent.loss_module(data.clone())
+                torch.testing.assert_close(base['loss_objective'], -torch.minimum(ratio * advantage, clipped * advantage).mean())
+                base_loss = base['loss_objective'] + base['loss_critic']
+                expected_bonus = routing_coef * routing.mean() / divisor + duration_coef * duration.mean()
+                with monkeypatch.context() as patch:
+                    patch.setattr(agent, 'target_kl', .1)
+                    forwards = []
+                    with agent.actor.register_forward_hook(lambda *args: forwards.append(True)):
+                        loss, row = loss_forward(agent, data.clone())
+                    assert forwards == [True]
+                    patch.setattr(agent, 'entropy_objective', None)
+                    default_loss, _ = loss_forward(agent, data.clone())
+                torch.testing.assert_close(default_loss, base_loss - agent.ent_coef * (routing + duration).mean(), rtol=0, atol=0)
+                torch.testing.assert_close(loss, base_loss - expected_bonus)
+                actual_gradient, = torch.autograd.grad(loss - base_loss, head.bias)
+                expected_gradient, = torch.autograd.grad(-expected_bonus, head.bias)
+                torch.testing.assert_close(actual_gradient, expected_gradient, atol=1e-6, rtol=1e-5)
+                assert bool(expected_gradient[:-n_durations].abs().max() > 1e-6) == bool(routing_coef)
+                assert bool(expected_gradient[-n_durations:].abs().max() > 1e-6) == bool(duration_coef)
+                from training.distributed import _LossForward
+
+                _, empty = _LossForward(agent)(None)
+                assert row.shape == empty.shape == (len(update_metric_names(agent)),)
+                assert not empty.any()
             metrics = agent.update(batch)
             assert metrics['train/rollout_steps'] == int(batch['next', 'steps_to_next_obs'].sum())
             assert metrics['train/rollout_agent_samples'] == 4
             assert metrics['train/duration/joint_policy_entropy'] == pytest.approx(
                 metrics['train/duration/routing_policy_entropy'] + metrics['train/duration/duration_policy_entropy'])
             assert any(name.startswith('train/composition/') for name in metrics) == (not categorical)
+            if entropy_weights:
+                opt = {key.removeprefix('train/optimizer_entropy/'): value for key, value in metrics.items()
+                       if key.startswith('train/optimizer_entropy/')}
+                assert route < 0
+                assert opt['routing_policy_entropy'] == pytest.approx(route)
+                assert opt['duration_policy_entropy'] == pytest.approx(length)
+                assert opt['joint_policy_entropy'] == metrics['train/entropy'] == pytest.approx(route + length)
+                assert opt['routing_entropy_coef'] == routing_coef and opt['duration_entropy_coef'] == duration_coef
+                assert opt['effective_routing_entropy'] == pytest.approx(route / divisor)
+                assert opt['routing_bonus'] == pytest.approx(routing_coef * route / divisor)
+                assert opt['duration_bonus'] == pytest.approx(duration_coef * length)
+                assert opt['total_bonus'] == pytest.approx(opt['routing_bonus'] + opt['duration_bonus'])
         finally:
             collector.shutdown()
         path = tmp_path / 'adaptive.pt'
-        agent.save_checkpoint(path)
-        policy = create_learner('ppo', task.spec, params, training=False)
+        state = None
+        if entropy_weights:
+            state = {'boundary': RESUME_BOUNDARY, 'optimizer': agent.optimizer.state_dict(),
+                     'optimization_contract': optimization_contract(agent), 'scheduler': None,
+                     'schedule_progress': 0., 'progress': {}, 'budget': {}, 'rng': capture_rng(),
+                     'hooks': {}, 'recovery_seed': 42}
+        agent.save_checkpoint(path, training_state=state)
+        defaults = deepcopy(params)
+        defaults['hierarchical'].pop('regularization', None)
+        policy = create_learner('ppo', task.spec, defaults, training=False)
         policy.load_for_evaluation(path)
         checkpoint = deepcopy(read_checkpoint(path))
+        if entropy_weights:
+            entropy = checkpoint['metadata']['provenance']['entropy_objective']
+            assert entropy == state['optimization_contract']['entropy_objective']
+            assert entropy['routing_entropy_divisor'] == divisor
+            agent.resume_training(checkpoint)
+            default_learner = create_learner('ppo', task.spec, defaults)
+            with pytest.raises(ValueError, match='optimization_contract'):
+                default_learner.resume_training(checkpoint)
+            legacy = deepcopy(checkpoint)
+            del legacy['training']['optimization_contract']['entropy_objective']
+            del legacy['metadata']['provenance']['entropy_objective']
+            default_learner.resume_training(legacy)
+            mismatch = deepcopy(checkpoint)
+            mismatch['training']['optimization_contract']['entropy_objective']['normalize_layer_entropy'] = architecture is None
+            with pytest.raises(ValueError, match='normalize_layer_entropy'):
+                agent.resume_training(mismatch)
         hierarchy = checkpoint['metadata']['structure']['hierarchy']
         if architecture == 'layerwise':
             hierarchy['composition_layout']['adapted_layers'].reverse()
@@ -1348,6 +1435,16 @@ def test_multi_seed_reports_exclude_unsuccessful_trials(tmp_path):
     means = {(row['decision_cost'], row['temporal_cost']): row['mean'] for row in combined['multi_seed_summary']
              if row['metric'] == 'final/clean_completion_rate'}
     assert means == pytest.approx({(0., 0.): .4, (.0005, 0.): .2, (.0005, .001): .2})
+    entropy_folder = tmp_path / 'entropy_objective'
+    entropy_folder.mkdir()
+    cost_config['hierarchical']['regularization']['routing_entropy_coef'] = 0.
+    (entropy_folder / 'config_snapshot.json').write_text(json.dumps({'config': cost_config}))
+    entropy_run = entropy_folder / h2_run.name
+    entropy = dict(routing_entropy_coef=0., normalize_layer_entropy=False, routing_entropy_divisor=1,
+                   convention='independent_policy_entropy_v1')
+    entropy_run.write_text(json.dumps({**json.loads(coefficient_run.read_text()), 'entropy_objective': entropy}))
+    combined = write_multi_seed_reports([coefficient_run, entropy_run], tmp_path / 'aggregate')
+    assert {row['routing_entropy_coef'] for row in combined['multi_seed_summary']} == {None, 0.}
 
 
 def test_composition_baseline_coefficients_and_private_rng():
@@ -1657,6 +1754,24 @@ def test_coefficient_cost_configuration():
                                             '++hierarchical.regularization.sparsity_cost=0.1'])
 
 
+@pytest.mark.parametrize('scenario,overrides,message', [
+    ('ppo_hierarchical_composition', ['++hierarchical.regularization.duration_entropy_coef=0'], 'learned duration'),
+    ('ppo_hierarchical_composition', ['++hierarchical.regularization.normalize_layer_entropy=true'], 'layer-wise'),
+    ('ppo_hierarchical_composition', ['++hierarchical.regularization.normalize_layer_entropy=1'], 'boolean'),
+    ('ppo_hierarchical_composition', ['++hierarchical.regularization.routing_entropy_coef=inf'], 'finite and nonnegative'),
+    ('ppo_hierarchical_composition', ['++hierarchical.duration_mode=learned',
+                                     '++hierarchical.regularization.duration_entropy_coef=-1'], 'finite and nonnegative'),
+    ('ppo_hierarchical_composition', ['++hierarchical.selector.type=fixed_composition',
+                                     '++hierarchical.regularization.routing_entropy_coef=0'], 'learned selector'),
+    ('ppo_lap_completion_pretrain', ['++hierarchical.regularization.routing_entropy_coef=0'], 'enabled hierarchical'),
+])
+def test_invalid_hierarchical_entropy_settings(scenario, overrides, message):
+    from core.scenario import ScenarioError, load_and_expand_scenario
+
+    with pytest.raises(ScenarioError, match=message):
+        load_and_expand_scenario(f'scenarios/{scenario}.yaml', overrides=overrides)
+
+
 @pytest.mark.parametrize('k', [1, 5, 10, 20])
 def test_duration_gae(k):
     from hierarchical.policy import DurationGAE
@@ -1686,7 +1801,7 @@ def test_categorical_training_checkpoint_resume(bank, tmp_path):
     from torchrl.envs.utils import set_exploration_type, ExplorationType
     scenario = load_and_expand_scenario('scenarios/ppo_circle_pretrain_20k.yaml')
     scenario['environment']['max_steps'] = 11
-    config = {'enabled': True, 'interval': 5, 'gamma': .99,
+    config = {'enabled': True, 'interval': 5, 'gamma': .99, 'regularization': {'routing_entropy_coef': 0.},
               'bank': {'skills': [{k:v for k,v in e.items() if k != 'sha256'} for e in bank.manifest]}}
     task = HierarchicalTask(create_race_task(scenario), bank, config)
     params = {'device': 'cpu', '_agent_ids': ['car_0'], 'hierarchical': config,
@@ -1699,6 +1814,9 @@ def test_categorical_training_checkpoint_resume(bank, tmp_path):
         with torch.no_grad():
             rollout = env.rollout(4, agent.collection_policy, break_when_any_done=False)
         metrics = agent.update(rollout)
+        assert metrics['train/optimizer_entropy/routing_bonus'] == metrics['train/optimizer_entropy/total_bonus'] == 0.
+        assert metrics['train/optimizer_entropy/routing_policy_entropy'] == metrics['train/entropy']
+        assert 'train/optimizer_entropy/duration_entropy_coef' not in metrics
         assert metrics and all(np.isfinite(v) for v in metrics.values())
         assert sum(p.grad.abs().sum() for p in agent.actor.parameters() if p.grad is not None) > 0
         assert sum(p.grad.abs().sum() for p in agent.critic.parameters() if p.grad is not None) > 0

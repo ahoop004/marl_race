@@ -95,6 +95,10 @@ def save_checkpoint(policy, path, *, provenance=None, configuration=None, traini
         provenance["high_level_reward"] = reward
     else:
         provenance.pop("high_level_reward", None)
+    if entropy := getattr(policy, "entropy_objective", None):
+        provenance["entropy_objective"] = entropy
+    else:
+        provenance.pop("entropy_objective", None)
     metadata.update(provenance=provenance, configuration=configuration or {},
                     progress=progress or {}, selection=selection)
     payload = {"format": FORMAT, "schema_version": SCHEMA_VERSION, "metadata": metadata,
@@ -502,8 +506,10 @@ def optimization_contract(policy):
     names = ("lr", "lr_end", "lr_schedule", "target_kl", "gamma", "gae_lambda", "clip_range",
              "ent_coef", "vf_coef", "max_grad_norm", "n_steps", "n_epochs", "batch_size",
              "optimizer_name", "optimizer_kwargs", "scheduler_kwargs", "scheduler_clock", "loss", "critic_loss")
+    entropy = getattr(policy, "entropy_objective", None)
     return {**{key: getattr(policy, key) for key in names},
             "min_rollout_steps": getattr(policy, "min_rollout_steps", 1),
+            **({"entropy_objective": entropy} if entropy else {}),
             **({key: getattr(policy, key) for key in ("reward_mode", "team_return_mode", "team_reward_reduction")}
                if hasattr(policy, "reward_mode") else {})}
 

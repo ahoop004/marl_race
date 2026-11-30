@@ -10,13 +10,14 @@ import statistics
 
 import numpy as np
 
-from hierarchical import COEFFICIENT_COSTS, REGULARIZATION_COSTS, high_level_reward_contract
+from hierarchical import COEFFICIENT_COSTS, ENTROPY_SETTINGS, REGULARIZATION_COSTS, high_level_reward_contract
 
 COLORS = ('#777777', '#2a9d8f', '#457b9d', '#e76f51', '#e9c46a', '#9b5de5')
 ACTIVE_THRESHOLD = 1e-6
 COLLISION_WINDOW_LL = 20
 F110_MAPS = {'Budapest_map', 'Hockenheim_map', 'Melbourne_map', 'Montreal_map',
              'Shanghai_map', 'Silverstone_map', 'Spa_map', 'Spielberg_map'}
+_ENTROPY_FIELDS = (*ENTROPY_SETTINGS, 'routing_entropy_divisor')
 
 
 def records(report):
@@ -61,6 +62,9 @@ def _evaluation_identity(report, record, hierarchy, path, protocol_key, bank):
         if any(key in trained_reward or key in evaluation_reward for key in COEFFICIENT_COSTS):
             for phase, reward in (('training', trained_reward), ('evaluation', evaluation_reward)):
                 fields.update({f'{phase}_{key}': reward.get(key, 0.) for key in COEFFICIENT_COSTS})
+    if entropy := provenance.get('entropy_objective'):
+        fields.update({f'training_{key}': entropy.get(key) for key in _ENTROPY_FIELDS})
+        fields['training_entropy_objective_convention'] = entropy['convention']
     if layout := actor.get('composition_layout') or hierarchy.get('composition_layout'):
         fields.update(granularity=layout['granularity'], adapted_layers='|'.join(layout['adapted_layers']))
     if duration := actor.get('duration') or hierarchy.get('duration'):
@@ -783,6 +787,7 @@ def write_multi_seed_reports(paths, output):
 
         reward = (report.get('high_level_reward') or provenance.get('high_level_reward')
                   or high_level_reward_contract(hierarchy))
+        entropy = report.get('entropy_objective') or provenance.get('entropy_objective') or {}
         regularization = {key: value for key, value in hierarchy.pop('regularization', {}).items()
                           if key not in REGULARIZATION_COSTS or value}
         if regularization:
@@ -799,6 +804,8 @@ def write_multi_seed_reports(paths, output):
             identity += (duration,)
         if reward:
             identity += (reward,)
+        if entropy:
+            identity += (entropy,)
         group = f'{experiment.get("name", "experiment")} [{_fingerprint(identity)[:16]}]'
         if training_seed in seeds[group]:
             raise ValueError(f'{group}: multiple completed runs for training seed {training_seed}')
@@ -810,7 +817,9 @@ def write_multi_seed_reports(paths, output):
                         collection_interval=hierarchy.get('interval') if backend else None,
                         duration_choices='|'.join(map(str, duration['choices_ll_decisions'])) if duration else None,
                         reward_convention=(reward or {}).get('convention'),
-                        **{key: (reward or {}).get(key, 0.) if backend else None for key in REGULARIZATION_COSTS})
+                        entropy_objective_convention=entropy.get('convention'),
+                        **{key: (reward or {}).get(key, 0.) if backend else None for key in REGULARIZATION_COSTS},
+                        **{key: entropy.get(key) for key in _ENTROPY_FIELDS})
         run.update(group=group, status='completed', **metadata)
         configurations[group] = metadata
         for metric, value in _continual_values(report).items():
@@ -827,7 +836,8 @@ def write_multi_seed_reports(paths, output):
     output.mkdir(parents=True, exist_ok=True)
     tables = dict(multi_seed_runs=runs, multi_seed_values=values, multi_seed_summary=totals)
     grouping = ('group', 'backend', 'distribution', 'granularity', 'duration_mode', 'collection_interval',
-                'duration_choices', *REGULARIZATION_COSTS, 'reward_convention')
+                'duration_choices', *REGULARIZATION_COSTS, 'reward_convention', *_ENTROPY_FIELDS,
+                'entropy_objective_convention')
     run_fields = ('path', 'training_seed', *grouping, 'status')
     _write_csvs(tables, output, columns=dict(multi_seed_runs=run_fields,
         multi_seed_values=(*run_fields, 'metric', 'value'),

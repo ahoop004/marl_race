@@ -13,16 +13,19 @@ from torch.nn.parallel import DistributedDataParallel
 class _LossForward(torch.nn.Module):
     """DDP sees the actual TorchRL objective, entropy and critic computation."""
     def __init__(self, agent):
+        from agents.torchrl_updates import update_metric_names
+
         super().__init__()
         self.objective = agent.loss_module
         self.agent = agent
+        self.metric_count = len(update_metric_names(agent))
 
     def forward(self, batch, group=None, detail=None):
         if batch is None:
             # An exhausted rank must still enter backward. No fake actor row is
             # introduced; globally unused grads are restored to None afterwards.
             zero = sum(p.sum() * 0 for p in self.parameters() if p.requires_grad)
-            return zero, zero.detach().new_zeros(5)
+            return zero, zero.detach().new_zeros(self.metric_count)
         from agents.torchrl_updates import loss_forward
         return loss_forward(self.agent, batch, group=group, detail=detail)
 

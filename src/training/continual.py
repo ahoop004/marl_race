@@ -561,6 +561,8 @@ class ContinualHook(TrainingHook):
                     "distribution", "categorical")
             if reward := self.checkpointer._provenance.get("high_level_reward"):
                 results["high_level_reward"] = reward
+            if entropy := self.checkpointer._provenance.get("entropy_objective"):
+                results["entropy_objective"] = entropy
             if duration or reward:
                 results["counts"] = dict(ll_decisions=progress["environment_steps"], hl_decisions=progress["agent_steps"],
                     optimizer_updates=progress["updates"], optimizer_steps=progress["optimizer_steps"],

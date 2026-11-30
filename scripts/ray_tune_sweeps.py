@@ -365,7 +365,7 @@ def preflight(settings, command_builder, repo):
     from application.cli import parse_args, apply_cli_overrides
     from application.configuration import validate_experiment_scenario
     from core.scenario import load_and_expand_scenario
-    from hierarchical import REGULARIZATION_COSTS
+    from hierarchical import ENTROPY_SETTINGS, REGULARIZATION_COSTS
     from training.evaluation_config import resolve_evaluation_protocol
     from training.configuration import PROFILING_DEFAULTS
     from omegaconf import OmegaConf
@@ -379,7 +379,7 @@ def preflight(settings, command_builder, repo):
     original = load_and_expand_scenario(settings["scenarios"][settings["mode"]], validate=False)
     optional_hierarchy = {"hierarchical.composition.granularity", "hierarchical.duration_mode",
                           "hierarchical.duration_choices",
-                          *(f"hierarchical.regularization.{key}" for key in REGULARIZATION_COSTS)}
+                          *(f"hierarchical.regularization.{key}" for key in (*REGULARIZATION_COSTS, *ENTROPY_SETTINGS))}
     optional = set()
     for override in OverridesParser.create().parse_overrides(settings["overrides"]):
         path = override.key_or_group

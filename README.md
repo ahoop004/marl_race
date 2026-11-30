@@ -306,6 +306,33 @@ their original accounting. Use the H6a evaluation command with the H6b run
 directory. Each unspecified evaluation weight inherits from the checkpoint,
 and the report records the checkpoint's original training objective.
 
+### H6c routing and duration entropy
+
+`--routing-entropy-coef` and `--duration-entropy-coef` set the PPO entropy
+weights independently. An omitted weight inherits `ent_coef`. An explicit
+zero disables that bonus. Duration overrides require learned duration.
+`--normalize-layer-entropy` divides the routing entropy used in the bonus by
+the number of adapted layers. Native runs accept these settings under
+`hierarchical.regularization`.
+
+```bash
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_categorical_k20.yaml \
+  --adaptive-duration --routing-entropy-coef 0 --duration-entropy-coef 0.02 --trial-timeout 0
+
+python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
+  --adaptive-duration --layerwise --normalize-layer-entropy --training-seeds 42,43 \
+  --routing-entropy-coef 0.015 --duration-entropy-coef 0 --trial-timeout 0
+```
+
+The example weights are illustrative. The entropy flags combine with the
+existing reward cost flags and compatible routing options. Repeat the same
+flags on restoration. `train/optimizer_entropy/` reports the entropy terms
+and bonuses from the PPO minibatches. `train/entropy` retains raw policy
+entropy, including duration for adaptive policies. Restore checks the
+effective entropy objective. The H6a standalone evaluation command works
+with the H6c run directory and preserves the training objective in checkpoint
+provenance.
+
 ## Circle PPO pretraining for 20,000 episodes on HPC
 
 `scenarios/ppo_circle_pretrain_20k.yaml` keeps the usual circle-track task,

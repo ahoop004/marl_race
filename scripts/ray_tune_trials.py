@@ -27,7 +27,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts"))
-from hierarchical import REGULARIZATION_COSTS
+from hierarchical import ENTROPY_COEFFICIENTS, ENTROPY_SETTINGS, REGULARIZATION_COSTS
 from ray_tune_sweeps import (read_spec, generate_plan, trial_settings, preflight, ranking,
                              digest, identifier, select_path, sampled_value, uses_model_groups,
                              validate_override_conflicts)
@@ -707,19 +707,23 @@ def training_seed_list(value):
     return seeds
 
 
-def apply_regularization_costs(spec, **costs):
+def apply_hierarchical_regularization(spec, **settings):
     enabled = {}
-    for key in REGULARIZATION_COSTS:
-        cost = costs.get(key)
-        if cost is None:
+    for key in (*REGULARIZATION_COSTS, *ENTROPY_SETTINGS):
+        value = settings.get(key)
+        if value is None:
             continue
         flag = "--" + key.replace("_", "-")
         if spec is None:
             raise ValueError(f"{flag} requires --sweep-spec")
-        if not math.isfinite(cost) or cost < 0:
+        if key == "normalize_layer_entropy":
+            if value:
+                enabled[key] = "true"
+            continue
+        if not math.isfinite(value) or value < 0:
             raise ValueError(f"{flag} must be finite and nonnegative")
-        if cost:
-            enabled[key] = repr(cost)
+        if value or key in ENTROPY_COEFFICIENTS:
+            enabled[key] = repr(value or 0.)
     if not enabled:
         return
     spec["fixed_overrides"].extend(f"++hierarchical.regularization.{key}={value}" for key, value in enabled.items())
@@ -750,6 +754,10 @@ def arguments():
     parser.add_argument("--temporal-cost", type=float, help="Cost weight for changes in executed coefficients (default 0)")
     parser.add_argument("--sparsity-cost", type=float, help="Cost weight for per-LL coefficient sparsity (default 0)")
     parser.add_argument("--magnitude-cost", type=float, help="Cost weight for per-LL squared residual coefficients (default 0)")
+    parser.add_argument("--routing-entropy-coef", type=float, help="Routing entropy weight (default inherits ent_coef)")
+    parser.add_argument("--duration-entropy-coef", type=float, help="Learned duration entropy weight (default inherits ent_coef)")
+    parser.add_argument("--normalize-layer-entropy", action="store_true", default=None,
+                        help="Average routing policy entropy over the adapted layers for the PPO bonus")
     parser.add_argument("--preflight-only", action="store_true", help="Validate a sweep in temporary storage without Ray cluster startup or training")
     parser.add_argument("--cluster-nodes", type=int, help="Allocation nodes for preflight resource checks")
     parser.add_argument("--cpus-per-node", type=int, help="Allocation CPUs per node for preflight resource checks")
@@ -870,7 +878,8 @@ def main():
             schedule = categorical.upper() if categorical else "K5" if arm in "aceg" else "K20"
             tags = [tag for tag in tags if tag not in ("K5", "K20")] + [f"{schedule}-collection", "learned-duration"]
         spec["wandb"].update(group=group, tags=[*tags, tag])
-    apply_regularization_costs(spec, **{key: getattr(args, key) for key in REGULARIZATION_COSTS})
+    apply_hierarchical_regularization(spec, **{
+        key: getattr(args, key) for key in (*REGULARIZATION_COSTS, *ENTROPY_SETTINGS)})
     default_id = spec["experiment_id"] if spec else f"slurm_{os.getenv('SLURM_JOB_ID', 'local')}"
     if getattr(args, "training_seeds", None) is not None:
         if spec is None:

@@ -23,9 +23,22 @@ MAPPO_OPTIMIZATION_KEYS = tuple(("agents", key) for key in PPO_OPTIMIZATION_KEYS
     ("agents", "index"), "state")
 
 
-def mean_update_metrics(rows, *, profile=None):
+_UPDATE_METRICS = ("train/policy_loss", "train/value_loss", "train/entropy", "train/approx_kl", "train/clip_fraction")
+_ENTROPY_METRIC = "train/optimizer_entropy/"
+_ROUTING_METRICS = tuple(_ENTROPY_METRIC + key for key in (
+    "routing_policy_entropy", "joint_policy_entropy", "effective_routing_entropy", "routing_bonus", "total_bonus"))
+_DURATION_METRICS = tuple(_ENTROPY_METRIC + key for key in ("duration_policy_entropy", "duration_bonus"))
+
+
+def update_metric_names(agent):
+    if not getattr(agent, "hierarchical", None):
+        return _UPDATE_METRICS
+    adaptive = getattr(getattr(agent.actor, "spec", None), "durations", ())
+    return _UPDATE_METRICS + _ROUTING_METRICS + (_DURATION_METRICS if adaptive else ())
+
+
+def mean_update_metrics(rows, *, names=_UPDATE_METRICS, profile=None):
     """Transfer averaged optimizer metrics to the CPU once."""
-    names = ("train/policy_loss", "train/value_loss", "train/entropy", "train/approx_kl", "train/clip_fraction")
     if rows:
         means = torch.stack(rows).mean(dim=0)
         cpu = (profile("metrics_device_to_cpu", means.cpu, device=means.device)
@@ -66,10 +79,34 @@ def loss_forward(agent, batch, *, group=None, detail=None):
             losses = agent.loss_module(batch)
     if parameters is None:
         raise RuntimeError("The PPO objective did not evaluate the current actor")
+    hierarchical = getattr(agent, "hierarchical", None)
+    adaptive = hierarchical and getattr(getattr(agent.actor, "spec", None), "durations", ())
+    entropy_metrics = ()
     with detail("sampled_entropy") if detail else nullcontext():
-        entropy = agent.actor.entropy_from_parameters(*parameters).mean()
+        if adaptive:
+            routing, duration = agent.actor.distribution(*parameters).entropy_parts()
+            # Preserve the legacy joint reduction before weighting the default objective.
+            entropy = (routing + duration).mean()
+            routing_entropy, duration_entropy = routing.mean(), duration.mean()
+        else:
+            entropy = routing_entropy = agent.actor.entropy_from_parameters(*parameters).mean()
+        objective = getattr(agent, "entropy_objective", None)
+        if hierarchical:
+            settings = objective or {}
+            effective_routing = routing_entropy / settings.get("routing_entropy_divisor", 1)
+            routing_bonus = settings.get("routing_entropy_coef", agent.ent_coef) * effective_routing
+            split_bonus = routing_bonus
+            if adaptive:
+                duration_bonus = settings.get("duration_entropy_coef", agent.ent_coef) * duration_entropy
+                split_bonus = routing_bonus + duration_bonus
+            entropy_bonus = split_bonus if objective else agent.ent_coef * entropy
+            entropy_metrics = (routing_entropy, entropy, effective_routing, routing_bonus, entropy_bonus)
+            if adaptive:
+                entropy_metrics += (duration_entropy, duration_bonus)
+        else:
+            entropy_bonus = agent.ent_coef * entropy
     critic_loss = losses.get("loss_critic", torch.zeros((), device=agent.device))
-    loss = losses["loss_objective"] + critic_loss - agent.ent_coef * entropy
+    loss = losses["loss_objective"] + critic_loss - entropy_bonus
     with torch.no_grad():
         if agent.target_kl is None:
             with detail("sampled_kl") if detail else nullcontext():
@@ -88,7 +125,8 @@ def loss_forward(agent, batch, *, group=None, detail=None):
             ratio = (distribution.log_prob(batch[key('raw_action')]) - batch[key('raw_log_prob')]).exp()
             clip_fraction = ((ratio - 1).abs() > agent.clip_range).float().mean()
     clip_fraction = clip_fraction.detach().mean()
-    row = torch.stack((losses["loss_objective"].detach(), value_loss.detach(), entropy.detach(), kl, clip_fraction))
+    row = torch.stack((losses["loss_objective"].detach(), value_loss.detach(), entropy.detach(), kl, clip_fraction,
+                       *(metric.detach() for metric in entropy_metrics)))
     return loss, row
 
 
@@ -232,8 +270,9 @@ def optimize_ppo(agent, data, *, group=None):
         count("optimization_actor_forwards", actor_forwards)
     with region("final_metric_aggregation") if region else nullcontext():
         profile = getattr(agent, "profile_call", None)
-        metrics = (profile("metric_reduction", mean_update_metrics, rows, profile=profile, device=agent.device)
-                   if profile else mean_update_metrics(rows))
+        names = update_metric_names(agent)
+        metrics = (profile("metric_reduction", mean_update_metrics, rows, names=names, profile=profile, device=agent.device)
+                   if profile else mean_update_metrics(rows, names=names))
         log_stds = [p.detach().reshape(-1) for name, p in agent.actor.named_parameters()
                     if name == "log_std" or name.endswith(".log_std") or name.startswith("log_stds.")]
         saturation = ((data[key("action")].abs() >= 1 - 1e-6).float() if local_samples else None)
@@ -254,6 +293,10 @@ def optimize_ppo(agent, data, *, group=None):
     agent.step_update_scheduler(len(rows))
     metrics.update(composition_stats)
     if getattr(agent, "hierarchical", None):
+        objective = getattr(agent, "entropy_objective", None) or {}
+        metrics[_ENTROPY_METRIC + "routing_entropy_coef"] = objective.get("routing_entropy_coef", agent.ent_coef)
+        if getattr(distribution, "durations", ()):
+            metrics[_ENTROPY_METRIC + "duration_entropy_coef"] = objective.get("duration_entropy_coef", agent.ent_coef)
         metrics.pop("train/action_std", None)
         metrics.pop("train/action_saturation", None)
         metrics.update({"hierarchical/" + key.removeprefix("train/"): value

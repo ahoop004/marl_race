@@ -265,6 +265,8 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     if getattr(task, "hierarchical", False):
         provenance["hierarchical"] = {"contract": learner.hierarchy_contract,
                                       "frozen_bank": task.bank.accounting(), "budget_unit": "ll_decisions"}
+        if learner.entropy_objective:
+            provenance["entropy_objective"] = learner.entropy_objective
     provenance["collector"] = {
         "implementation": "torchrl.collectors.Collector",
         "backend": "process" if process_collection and not centralized else "direct",

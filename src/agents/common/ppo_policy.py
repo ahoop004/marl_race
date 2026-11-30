@@ -51,6 +51,7 @@ class PPOPolicy(OnPolicyOptimizationSettings):
         self.gae_lambda = float(params.get("gae_lambda", 0.95))
         self.clip_range = float(params.get("clip_range", 0.2))
         self.ent_coef = float(params.get("ent_coef", 0.01))
+        self.entropy_objective = None
         self.vf_coef = float(params.get("vf_coef", 0.5))
         self.max_grad_norm = float(params.get("max_grad_norm", 0.5))
         self.n_steps = int(params.get("n_steps", 2048))
@@ -74,10 +75,23 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                 raise ValueError("HL PPO cannot adapt the frozen driving skills")
             from hierarchical.policy import CategoricalActor
             from hierarchical.composition import CompositionActor, hierarchical_action_spec, inference_settings
+            from hierarchical import validate_entropy_settings
             composition = self.hierarchical.get("composition", {})
             n_skills = len(self.hierarchical["bank"]["skills"])
             layers = tuple(entry["layer"] for entry in (self.observation_contract or {}).get("residual_layers", ()))
             distribution = hierarchical_action_spec(self.hierarchical, layers=layers, n_skills=n_skills)
+            if entropy := validate_entropy_settings(self.hierarchical):
+                routing = float(entropy.get("routing_entropy_coef", self.ent_coef))
+                duration_coef = float(entropy.get("duration_entropy_coef", self.ent_coef))
+                normalize = entropy.get("normalize_layer_entropy", False)
+                if routing != self.ent_coef or duration_coef != self.ent_coef or normalize:
+                    self.entropy_objective = {
+                        "routing_entropy_coef": routing,
+                        **({"duration_entropy_coef": duration_coef} if distribution.durations else {}),
+                        "normalize_layer_entropy": normalize,
+                        "routing_entropy_divisor": len(distribution.layers) if normalize else 1,
+                        "convention": "independent_policy_entropy_v1",
+                    }
             if distribution.layerwise and (distribution.action_dim != self.action_dim
                     or distribution.layout != self.observation_contract.get("composition_layout")
                     or distribution.layout != self.action_contract.get("composition_layout")):
