@@ -368,7 +368,7 @@ environment. A fresh submission refuses to overwrite an existing run directory.
 
 ## Ray Tune sweeps
 
-Run from a clean, reviewed checkout with Ray 2.59 (`ray[tune,default]`) in the
+Run from a clean, reviewed checkout with Ray 2.60.1 (`ray[tune,default]`) in the
 project’s Python environment. Add `--preflight-only` to validate the sweep on
 CPU without starting Ray or training. A local cluster starts automatically. Set
 `RAY_ADDRESS` to connect to an existing cluster with the same checkout,
@@ -708,14 +708,178 @@ Keep workloads, devices, and warm-up settings fixed when measuring profiler
 overhead. See the [P1](reports/physics_p1.md) and [P2](reports/physics_p2.md)
 reports for physics and collection benchmarks and reproduction commands.
 
-## Slurm scaling matrix
+## HPC benchmarks
+
+Slurm starts one Ray node per allocated host. Tune places independent trials on
+those nodes. Each trial owns a native PPO or MAPPO learner and its TorchRL
+collectors. A CUDA trial uses one GPU. Serial PPO runs collection and learning
+in one trainer process on one CPU thread, with CPU collection in both device
+arms. Multi-node strong scaling measures a fixed ensemble of six seeded
+trials. Weak scaling adds one trial per node with nested seeds. The six-node
+measurement serves both series.
+
+### Build and verify the image
+
+Build from the reviewed commit that will launch the jobs. The image pins
+CPython 3.13.5, PyTorch 2.14.1+cu126 (CUDA 12.6), TorchRL 0.14.1,
+TensorDict 0.14.3 and Ray 2.60.1 with Tune/dashboard. The installed dependency
+inventory is in `/opt/marl/inventory/`.
 
 ```bash
-bash scripts/hpc/submit_ppo_matrix.sh --dry-run
-# On Slurm, use --submit to enqueue the validated profiles in order.
-python scripts/hpc/summarize_ppo_matrix.py /path/to/matrix/jobs.tsv
+REV=$(git rev-parse HEAD)
+IMAGE="marl-race:$REV"
+ARTIFACTS="$PWD/outputs/containers"
+mkdir -p "$ARTIFACTS"
+git archive "$REV" Dockerfile .dockerignore README.md LICENSE run.py configs scenarios scripts src |
+  docker buildx build --platform linux/amd64 --build-arg "REVISION=$REV" --load -t "$IMAGE" -
+docker image inspect --format '{{.Id}} {{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE"
+docker save -o "$ARTIFACTS/marl-race-$REV.tar" "$IMAGE"
+sha256sum "$ARTIFACTS/marl-race-$REV.tar"
+apptainer build "$ARTIFACTS/marl-race-$REV.sif" "docker-archive://$ARTIFACTS/marl-race-$REV.tar"
+export MARL_SIF="$ARTIFACTS/marl-race-$REV.sif"
+sha256sum "$MARL_SIF" > "$MARL_SIF.sha256"
+sha256sum -c "$MARL_SIF.sha256"
+export MARL_CONTAINER_DIGEST="sha256:$(cut -d' ' -f1 "$MARL_SIF.sha256")"
+apptainer exec "$MARL_SIF" cat /opt/marl/.marl-revision
 ```
 
-The matrix preflights each profile against its fixed node layout and records
-the profiles and job IDs in `jobs.tsv`. Use `--suite nodes` or
-`--suite workers` to select a subset.
+For a registry image use its recorded `repository@sha256:…` manifest reference
+with `apptainer build IMAGE.sif docker://repository@sha256:…`. The local
+Docker image ID is a config digest. Archive and SIF checksums verify those
+specific files. Reproducibility is defined by the pinned build inputs.
+
+Bind `maps`, `maps_generated` and `pretrained_models` read-only at their
+matching paths under `/opt/marl`. Bind `outputs` read-write for checkpoints,
+matrix specs, results and W&B runs. `runtime.sh` also binds the host paths so
+frozen absolute paths remain valid across nodes. Set `MARL_SHARED_ROOTS` to a
+colon-separated list of extra absolute shared directories containing specs,
+inputs or results. Native and CRUN use the checkout's data directories.
+Apptainer accepts `MARL_MAPS`, `MARL_GENERATED_MAPS` and `MARL_PRETRAINED` to
+select alternative host mounts. Use real map data and existing checkpoint
+files if the checkout uses Git LFS. Use `--source` for a checkpoint outside the default checkout path.
+
+```bash
+mkdir -p outputs
+mounts=(--mount "type=bind,src=$PWD/maps,dst=/opt/marl/maps,readonly"
+        --mount "type=bind,src=$PWD/outputs,dst=/opt/marl/outputs")
+docker run --rm --read-only --user "$(id -u):$(id -g)" --shm-size=2g --tmpfs /tmp:exec,mode=1777 \
+  "${mounts[@]}" "$IMAGE" python run.py --scenario scenarios/ppo_serial_profile.yaml \
+  --total-steps 512 --no-wandb --output-dir outputs/docker-cpu-smoke
+docker run --rm --gpus all --read-only --user "$(id -u):$(id -g)" --shm-size=2g --tmpfs /tmp:exec,mode=1777 \
+  "${mounts[@]}" "$IMAGE" python -c 'import torch; print(torch.cuda.get_device_name(0))'
+
+MARL_RUNTIME=native VENV="$PWD/.venv" bash scripts/hpc/runtime.sh python run.py --help
+MARL_RUNTIME=crun CRUN=/cm/shared/containers/python3/2025.1-py312/crun.python3 \
+  VENV="$HOME/envs/marl-race" bash scripts/hpc/runtime.sh python run.py --help
+MARL_RUNTIME=apptainer bash scripts/hpc/runtime.sh python run.py --help
+```
+
+Apptainer uses the allocation's NVIDIA devices and host driver via `--nv`.
+For an interactive GPU check outside Slurm, set `MARL_APPTAINER_NV=1` and
+`CUDA_VISIBLE_DEVICES` to the assigned GPU. Ray, Numba, Torch and W&B caches
+use private node-local `MARL_SCRATCH` (defaults to a short job-specific path
+under `/tmp`). Persistent W&B data stays with each benchmark trial. Set
+`--wandb-mode offline` and later run
+`find outputs/hpc_profile_matrix -type d -name 'offline-run-*' -exec wandb sync {} +`.
+
+### Verify a Slurm allocation
+
+Set the site flags for the selected cluster. On Wahab, `main` was observed
+for CPU jobs, `gpu` for homogeneous GPU jobs, and `reserved-q1wang` for
+larger single-node layouts. Check current eligibility with
+`sinfo -o '%P %a %D %c %m %G'` and use the appropriate account and QoS.
+
+```bash
+export MARL_RUNTIME=apptainer
+SITE=(--cpu-partition main --gpu-partition gpu --single-partition reserved-q1wang
+      --account q1wang --gpu-qos normal --single-qos q1wang --mem 48G)
+bash scripts/hpc/runtime.sh python scripts/hpc/validate_cluster.py --local "$PWD/outputs/hardware-local.json"
+MARL_VALIDATE_ONLY=1 MARL_VALIDATION_ROOT="$PWD/outputs/cluster-validation" \
+  MARL_HOMOGENEOUS_GPUS=1 MARL_RAY_TRANSFERS=5 MARL_RAY_OBJECT_MIB=512 \
+  sbatch --partition=gpu --account=q1wang --qos=normal --mem=16G --time=00:20:00 \
+  --nodes=2 --ntasks=2 --ntasks-per-node=1 --cpus-per-task=8 --gres=gpu:1 scripts/hpc/ray_tune.sbatch
+```
+
+For CPU-only validation use a CPU partition and omit `--gres`. The launcher
+validates the scheduler and cgroup memory limits and available `/dev/shm`
+before Ray starts. Use `MARL_RAY_OBJECT_MIB` and `MARL_RAY_SYSTEM_MIB` to tune
+the object-store allocation and system reserve. Keep spare shared memory
+for TorchRL collectors. Ray spills to node-local scratch. Set
+`MARL_RAY_PORT_BASE` and `MARL_RAY_WORKER_PORTS` for a suitable cluster port
+range when necessary. Per-node JSON, allocation TSV, transfer CSV/JSON and
+usage samples are in each run's `attempts/<jobid>/`. Transfers time fresh
+objects between explicitly placed Ray nodes, including task dispatch and
+verification. For optional local NCCL testing, run a site-provided
+`all_reduce_perf -b 8M -e 256M -f 2 -g 2` within a two-GPU Slurm step.
+
+### Preflight and run the suites
+
+`--dry-run` validates all selected native configurations. `--plan-only`
+generates the manifest and specs without importing the training stack.
+Only `--submit` enqueues jobs. Use distinct tags for each command.
+
+```bash
+for suite in smoke core full; do
+  bash scripts/hpc/submit_ppo_matrix.sh --suite "$suite" --dry-run --tag "$suite-preflight" "${SITE[@]}"
+done
+
+# Submit each level when ready.
+bash scripts/hpc/submit_ppo_matrix.sh --suite smoke --submit --tag smoke-run --walltime 00:30:00 "${SITE[@]}"
+bash scripts/hpc/submit_ppo_matrix.sh --suite core  --submit --tag core-run  "${SITE[@]}"
+bash scripts/hpc/submit_ppo_matrix.sh --suite full  --submit --tag full-run  "${SITE[@]}"
+
+# Run strong and weak scaling alone, with six seeds and a shared six-node point.
+bash scripts/hpc/submit_ppo_matrix.sh --suite core --mode strong --mode weak \
+  --nodes 1,2,3,6 --tag ppo-scaling --submit "${SITE[@]}"
+```
+
+Start with the cluster and smoke checks, then collect the core results.
+Use `--independent-jobs` if site policy allows allocations to queue
+independently. Core compares serial CPU/CUDA, collectors, strong and weak
+scaling, pretrained 2v2 MAPPO and PPO LoRA versus full fine-tuning. The
+paired CPU/CUDA arms request the same host class and the CPU learner uses
+zero GPUs. `--learner cpu` selects CPU-only allocations. Full adds environment
+density, 1/2/4-GPU trial concurrency, transfer tests, runtime overhead and
+three repetitions. Use `--mode`, `--profile`, `--steps`, `--repetitions`,
+`--seeds`, `--cpus-per-node`, `--workers` and the other options in `--help`
+to fit site limits. Keep `--profiling light` for throughput. Run a separate
+`--profiling stages` or `--profiling cuda-sync` allocation for GAE,
+optimization, synchronization, transfer and environment/controller timing.
+
+### Monitor, recover and aggregate
+
+```bash
+MANIFEST="$PWD/outputs/hpc_profile_matrix/core-run/jobs.tsv"
+ids=$(awk -F '\t' 'NR>1 && $3 ~ /^[0-9]+$/ {print $3}' "$MANIFEST" | paste -sd, -)
+squeue --jobs "$ids"
+sacct -X -j "$ids" --format=JobID,State,Elapsed,AllocCPUS,AllocTRES,ExitCode
+tail -F ray-tune-JOBID.log
+python3 scripts/hpc/summarize_ppo_matrix.py "$MANIFEST" --figures
+```
+
+For Ray recovery, rerun the failed row's `sbatch` command in `jobs.tsv` from
+the same reviewed checkout and SIF with the same `--root` and spec. Set
+`RESTORE=1` (or append `--restore`) and omit any old dependency. A smoke
+recovery exercise can use the native trainer's update boundary to save and
+resume a short CPU run without interrupting a Slurm job manually.
+
+```bash
+RECOVERY="$PWD/outputs/recovery-smoke"
+common=(run.py --scenario scenarios/ppo_serial_profile.yaml --no-wandb --total-steps 1024
+  --set algorithm.params.n_steps=512 --set algorithm.params.frames_per_batch=256
+  --set algorithm.params.batch_size=128 --set checkpoint.every_steps=512 --output-dir "$RECOVERY")
+bash scripts/hpc/runtime.sh python "${common[@]}" --set ++experiment.stop_after_steps=512
+test -s "$RECOVERY/latest.pt"
+bash scripts/hpc/runtime.sh python "${common[@]}" --resume "$RECOVERY"
+test -s "$RECOVERY/final.pt"
+```
+
+The summarizer writes allocation, trial and repetition tables, JSON and
+optional PNG figures. Allocations are the independent units for uncertainty.
+It reports queue time, allocation wall time, Tune ensemble makespan and
+native steady-state time separately. Workload and GPU identity mismatches
+remain visible, and recovered runs are excluded from scaling. W&B must use
+the same logging mode across each comparison. Container overhead requires
+matching software and hardware, and unavailable environments remain in
+the manifest with their reason. GPU capability, SIF execution, multi-node
+validation and cluster throughput must be verified on the target systems.

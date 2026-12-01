@@ -98,7 +98,7 @@ def verify_source(record):
         raise ValueError(f"PPO source metadata/selection differs from manifest: {path}")
 
 
-def inspect_model(config, source=None):
+def inspect_model(config, source=None, *, benchmark_source=None):
     """Build CPU inference models using the real task specs; no reset or collector.
 
     Native transfer validates the complete PPO actor AND critic, physics, actions,
@@ -125,6 +125,11 @@ def inspect_model(config, source=None):
                     observation_extension=config["adaptation"]["observation_extension"])
                 if learner.source_checkpoint["sha256"] != source["sha256"]:
                     raise ValueError("Loaded PPO source SHA-256 changed during validation")
+            if benchmark_source:
+                learner.initialize_from_checkpoint(benchmark_source["checkpoint"], scope=config["adaptation"]["load_scope"],
+                    observation_extension=config["adaptation"]["observation_extension"])
+                if learner.source_checkpoint["sha256"] != benchmark_source["sha256"]:
+                    raise ValueError("Loaded benchmark checkpoint SHA-256 changed during validation")
             if getattr(task, "hierarchical", False):
                 learner.frozen_bank_accounting = task.bank.accounting()
             counts = learner_parameter_counts(learner)

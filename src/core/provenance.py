@@ -35,6 +35,9 @@ def learner_parameter_counts(policy):
             p.numel() for actor in actors.values() for name, p in actor.named_parameters()
             if p.requires_grad and name == "log_std")
     counts["learner_trainable"] = counts["actor_trainable"] + counts["critic_trainable"]
+    critic = policy.critic
+    counts["learner_total"] = counts["actor_total"] + (sum(p.numel() for p in critic.parameters()) if critic is not None else 0)
+    counts["learner_frozen"] = counts["learner_total"] - counts["learner_trainable"]
     bank = getattr(policy, "frozen_bank_accounting", None)
     if bank:
         counts["frozen_skill_bank_total"] = bank["parameters"]
@@ -124,27 +127,38 @@ def collect_map_protocols(environment: Mapping[str, Any]) -> Dict[str, Dict[str,
     return protocols
 
 
-def _git_state(repo_root: Path) -> Dict[str, Any]:
-    try:
-        commit = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=repo_root,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        dirty = bool(
-            subprocess.run(
-                ["git", "status", "--porcelain"],
-                cwd=repo_root,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
-        )
-        return {"commit": commit, "dirty": dirty}
-    except (OSError, subprocess.CalledProcessError):
+EXPERIMENT_SOURCE_PATHS = ("src", "configs", "scenarios", "scripts", "run.py",
+                           "Dockerfile", ".dockerignore", "pyproject.toml", "requirements.txt")
+
+
+def source_revision(repo_root: Path, *, require_clean=False) -> dict:
+    """Prefer the checkout; use the immutable image's revision file without Git."""
+    if not (repo_root / ".git").exists():
+        marker = repo_root / ".marl-revision"
+        if marker.is_file():
+            revision = marker.read_text().strip()
+            if len(revision) in (40, 64) and all(c in "0123456789abcdef" for c in revision):
+                return {"commit": revision, "dirty": False}
+            raise ValueError("Invalid packaged application revision")
+        if require_clean:
+            raise ValueError("A clean Git checkout or packaged application revision is required")
         return {"commit": None, "dirty": None}
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", *args], cwd=repo_root, text=True, stderr=subprocess.PIPE).strip()
+
+    paths = ("--", *EXPERIMENT_SOURCE_PATHS) if require_clean else ()
+    try:
+        commit = git("rev-parse", "HEAD")
+        dirty = bool(git("status", "--porcelain", "--untracked-files=all", *paths))
+    except (OSError, subprocess.CalledProcessError):
+        if require_clean:
+            raise
+        return {"commit": None, "dirty": None}
+    if require_clean and dirty:
+        raise ValueError("Uncommitted experiment source/configuration; use a reviewed, clean source revision")
+    return {"commit": commit, "dirty": dirty}
 
 
 def build_run_provenance(
@@ -200,6 +214,7 @@ def build_run_provenance(
             aid: scenario.get("agents", {}).get(aid, {}).get("observation", {}) for aid in trainable_agents},
         "runtime": {
             "python": platform.python_version(), "platform": platform.platform(),
+            "container_digest": os.getenv("MARL_CONTAINER_DIGEST"), "execution_runtime": os.getenv("MARL_RUNTIME"),
             "machine": platform.machine(), "processor": platform.processor(), "cpu_count": os.cpu_count(),
             "resources": resources,
             "packages": {name: version(name) for name in ("torch", "torchrl", "tensordict", "numba")},
@@ -244,7 +259,7 @@ def build_run_provenance(
             "eval": list(environment.get("map_bundles_eval") or []),
         },
         "map_protocols": collect_map_protocols(environment),
-        "git": _git_state(repo_root),
+        "git": source_revision(repo_root),
     }
 
 

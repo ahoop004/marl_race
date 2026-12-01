@@ -53,7 +53,7 @@ def read_spec(path, repo):
     spec = yaml.load(Path(path).read_text(), Loader=UniqueLoader)
     keys(spec, {"name", "experiment_id", "algorithm", "scenario", "total_steps", "seeds", "sweep_seed",
                 "fixed_overrides", "search", "max_concurrent_trials", "resources_per_trial", "evaluation",
-                "wandb", "allow_duplicates", "source_manifest", "pretraining_seeds", "continual"},
+                "wandb", "allow_duplicates", "source_manifest", "pretraining_seeds", "continual", "benchmark"},
          {"name", "experiment_id", "algorithm", "scenario", "total_steps", "seeds", "sweep_seed", "search"})
     identifier(spec["experiment_id"])
     if type(spec.get("continual", False)) is not bool:
@@ -90,7 +90,26 @@ def read_spec(path, repo):
     if type(resources["gpu"]) is not int or resources["gpu"] not in {0, 1}:
         raise ValueError("resources_per_trial.gpu must be 0 or 1; multi-GPU/DDP trials are unsupported")
     spec.setdefault("evaluation", {})
-    keys(spec["evaluation"], {"seed", "episodes", "every_steps", "max_steps"}, where="evaluation")
+    benchmark = spec.get("benchmark")
+    keys(spec["evaluation"], {"seed", "episodes", "every_steps", "max_steps"} |
+         ({"enabled"} if benchmark is not None else set()), where="evaluation")
+    if benchmark is not None:
+        keys(benchmark, {"suite", "profile", "modes", "repetition", "runtime", "nodes", "cpus_per_node",
+                         "gpus_per_node", "workers", "envs_per_worker", "reserved_cpus", "source_checkpoint"},
+             {"suite", "profile", "modes", "repetition", "runtime", "nodes", "cpus_per_node", "gpus_per_node",
+              "workers", "envs_per_worker", "reserved_cpus"}, where="benchmark")
+        if "source_manifest" in spec or spec.get("continual"):
+            raise ValueError("Fixed-workload benchmarks require independent trials with a single explicit source")
+        for key in ("repetition", "nodes", "cpus_per_node", "workers", "envs_per_worker", "reserved_cpus"):
+            positive(benchmark[key], f"benchmark.{key}", 0 if key in {"reserved_cpus", "repetition"} else 1)
+        positive(benchmark["gpus_per_node"], "benchmark.gpus_per_node", 0)
+        if type(spec["evaluation"].get("enabled", True)) is not bool:
+            raise ValueError("evaluation.enabled must be boolean")
+        if "source_checkpoint" in benchmark:
+            path = (repo / Path(benchmark["source_checkpoint"])).resolve()
+            if not path.is_file():
+                raise ValueError(f"Missing benchmark source checkpoint: {path}")
+            benchmark["source_checkpoint"] = str(path)
     spec.setdefault("wandb", {})
     keys(spec["wandb"], {"mode", "project", "entity", "group", "tags"}, where="wandb")
     if spec["wandb"].get("mode", "online") not in {"online", "offline", "disabled"}:
@@ -356,6 +375,67 @@ def validate_search_effect(config, parameters):
                 raise ValueError(f"Sampled path is shadowed by another override: {path}")
 
 
+def benchmark_contract(config, entry, *, adaptation_pair=False):
+    """Hash workload semantics, excluding trial seed and permitted placement changes."""
+    from core.provenance import collect_map_protocols
+
+    payload = deepcopy(config)
+    for field in ("_configuration", "paths", "wandb"):
+        payload.pop(field, None)
+    for field in ("seed", "name", "parallel_envs", "envs_per_worker", "checkpoint"):
+        payload["experiment"].pop(field, None)
+    for field in ("execution", "training_defaults"):
+        params = payload[field]["params"] if field == "execution" else payload[field]
+        for key in ("device", "pretrained_actor_checkpoint"):
+            params.pop(key, None)
+    payload["execution"]["experiment"].pop("seed", None)
+    payload["environment"].pop("map_dir", None)
+    payload["maps"].pop("root", None)
+    payload["adaptation"].pop("checkpoint", None)
+    if adaptation_pair:
+        for key in ("mode", "lora"):
+            payload["adaptation"].pop(key, None)
+        payload["training_defaults"].pop("lora", None)
+    protocols = collect_map_protocols(config["environment"])
+    payload["map_protocols"] = {name: {"yaml_sha256": protocol["yaml_sha256"],
+        "assets": {asset: data["sha256"] for asset, data in protocol["assets"].items()}}
+        for name, protocol in protocols.items()}
+    payload["checkpoint_sha256"] = entry.get("benchmark_source", {}).get("sha256")
+    payload["wandb_mode"] = config["wandb"].get("mode")
+    return digest(payload)
+
+
+def validate_benchmark_workload(config, spec):
+    from training.algorithms import resolve_training_params
+
+    benchmark = spec["benchmark"]
+    experiment = config["experiment"]
+    workers, envs = experiment["parallel_envs"], experiment["envs_per_worker"]
+    slots = workers * envs
+    if (workers, envs) != (benchmark["workers"], benchmark["envs_per_worker"]):
+        raise ValueError("Resolved collectors differ from the benchmark layout")
+    params = config["training_defaults"]
+    if (experiment["torch_threads"] != 1 or experiment["async_evaluation"] or
+            experiment.get("collection_backend", "process") != "process" or params["collection_device"] != "cpu"):
+        raise ValueError("Benchmarks require one learner thread and synchronous CPU collection")
+    cpus = 1 if slots == 1 else workers + benchmark["reserved_cpus"]
+    if cpus > spec["resources_per_trial"]["cpu"]:
+        raise ValueError(f"Trial has {spec['resources_per_trial']['cpu']} CPUs, needs at least {cpus}")
+    agent = next(agent for agent in config["agents"].values() if agent.get("trainable"))
+    actual = resolve_training_params(agent, config)
+    frames = actual.get("frames_per_batch", 256)
+    target = actual["n_steps"]
+    batch = actual["batch_size"]
+    budget = spec["total_steps"]
+    if any(actual.get(key) != config["algorithm"]["params"].get(key) for key in
+           ("n_steps", "frames_per_batch", "batch_size", "n_epochs")):
+        raise ValueError("An agent override shadows the benchmark PPO/MAPPO batch or epoch settings")
+    if frames % slots or target % frames or target % batch or budget % frames or budget % target:
+        raise ValueError(f"Unaligned benchmark workload: {budget=} {target=} {frames=} {batch=} {slots=}")
+    if spec["algorithm"] == "ppo" and (actual.get("target_kl") is not None or actual.get("lr_schedule") != "constant"):
+        raise ValueError("Matched PPO benchmarks require constant learning rate and a fixed epoch budget")
+
+
 def preflight(settings, command_builder, repo):
     """Compose every categorical combination, validate native models, freeze inputs.
 
@@ -391,9 +471,14 @@ def preflight(settings, command_builder, repo):
         try:
             reference = select_path(original, path)
         except ValueError:
-            if profile_key not in PROFILING_DEFAULTS:
+            benchmark_defaults = {"algorithm.params.frames_per_batch": 256, "logging.physics_episodes": False}
+            if profile_key in PROFILING_DEFAULTS:
+                reference = PROFILING_DEFAULTS[profile_key]
+            elif spec.get("benchmark") and path in benchmark_defaults:
+                reference = benchmark_defaults[path]
+                validate_value(path, override.value(), reference)
+            else:
                 raise
-            reference = PROFILING_DEFAULTS[profile_key]
             optional.add(path)
         if profile_key in PROFILING_DEFAULTS:
             reference = PROFILING_DEFAULTS[profile_key]
@@ -419,6 +504,13 @@ def preflight(settings, command_builder, repo):
         except Exception as exc:
             raise ValueError(f"Invalid Hydra sweep configuration: {exc}") from exc
 
+    benchmark = spec.get("benchmark")
+    benchmark_source = None
+    if benchmark and benchmark.get("source_checkpoint"):
+        from launch_experiment import sha256
+
+        source_path = Path(benchmark["source_checkpoint"])
+        benchmark_source = {"checkpoint": str(source_path), "sha256": sha256(source_path)}
     sources = read_sources(spec["source_manifest"]) if "source_manifest" in spec else {}
     if "source_manifest" in spec:
         settings["source_manifest_sha256"] = hashlib.sha256(Path(spec["source_manifest"]).read_bytes()).hexdigest()
@@ -453,10 +545,12 @@ def preflight(settings, command_builder, repo):
         entry.update(network_preset=preset, adaptation=config["adaptation"]["mode"])
         if entry["adaptation"] != "scratch":
             key = (preset, entry.get("pretraining_seed"))
-            if settings["mode"] != "mappo" or key not in sources:
-                missing.add(str(key))
-            else:
+            if benchmark_source:
+                entry["benchmark_source"] = benchmark_source
+            elif settings["mode"] == "mappo" and key in sources:
                 entry["source"] = deepcopy(sources[key])
+            else:
+                missing.add(str(key))
         elif config["adaptation"]["checkpoint"] is not None:
             raise ValueError("Scratch trials cannot use pretrained sources")
     if missing:
@@ -488,10 +582,13 @@ def preflight(settings, command_builder, repo):
         protocols = {"selection": selection, "final": final, "evaluation": config["evaluation"]}
         if bool(config.get("continual")) != spec.get("continual", False):
             raise ValueError("Sweep continual mode must agree with its scenario")
-        if (config["evaluation"]["enabled"] == spec.get("continual", False)
-                or config["experiment"].get("distributed")):
+        expected_evaluation = spec["evaluation"].get("enabled", not spec.get("continual", False))
+        if config["evaluation"]["enabled"] != expected_evaluation or config["experiment"].get("distributed"):
             raise ValueError("Sweeps require independent trainers and the appropriate evaluation owner")
-        resolve_collectors(config, spec["resources_per_trial"]["cpu"], frozen=True)
+        if benchmark:
+            validate_benchmark_workload(config, spec)
+        else:
+            resolve_collectors(config, spec["resources_per_trial"]["cpu"], frozen=True)
         if spec.get("continual", False):
             if "tasks" in config["continual"]:
                 from training.continual import map_tasks
@@ -513,7 +610,8 @@ def preflight(settings, command_builder, repo):
                              for aid, agent in config["agents"].items()}, "total_steps": config["experiment"]["total_steps"]}
         model_key = digest({"network": config["network"], "adaptation": config["adaptation"], "common": common, "hierarchical": config.get("hierarchical")})
         if model_key not in model_cache:
-            model_cache[model_key] = inspect_model(config, entry.get("source"))
+            source_kwargs = {"benchmark_source": entry["benchmark_source"]} if entry.get("benchmark_source") else {}
+            model_cache[model_key] = inspect_model(config, entry.get("source"), **source_kwargs)
         return config, protocols, common, model_cache[model_key]
 
     for entry in probes:
@@ -531,18 +629,23 @@ def preflight(settings, command_builder, repo):
                 raise ValueError("All architecture/adaptation trials must use matching environment, rewards, maps and budgets")
             protocol, comparison = protocols, common
             entry["model"] = deepcopy(model)
+            if benchmark:
+                entry["benchmark_contract"] = benchmark_contract(config, entry)
+                entry["benchmark_comparison_contract"] = (benchmark_contract(config, entry, adaptation_pair=True)
+                                                          if "adaptation" in benchmark["modes"] else entry["benchmark_contract"])
             entry["config_digest"] = configuration_digest(config)
             entry["trial_key"] = digest({"experiment": settings["experiment_id"], "algorithm": settings["mode"],
                                          "preset": entry["network_preset"], "config": entry["config_digest"],
-                                         "source": entry.get("source"), "seed": entry["seed"],
+                                         "source": entry.get("source") or entry.get("benchmark_source"), "seed": entry["seed"],
                                          "repeat": [entry["sample_index"], entry["replicate"]] if spec["allow_duplicates"] else None})
             if entry["config_digest"] in seen and not spec["allow_duplicates"]:
                 raise ValueError("Duplicate effective trial configurations; remove shadowed/alias choices or allow_duplicates")
             seen.add(entry["config_digest"])
             entry["schedule"] = {k: config["training_defaults"].get(k) for k in ("lr_schedule", "learning_rate_end", "lr_scheduler_kwargs")}
+            source = entry.get("source") or entry.get("benchmark_source") or {}
             config["wandb"]["tune"].update(network_preset=entry["network_preset"], adaptation=entry["adaptation"],
-                pretraining_seed=entry.get("pretraining_seed"), source_sha256=entry.get("source", {}).get("sha256"),
-                source_checkpoint=entry.get("source", {}).get("checkpoint"), trial_key=entry["trial_key"],
+                pretraining_seed=entry.get("pretraining_seed"), source_sha256=source.get("sha256"),
+                source_checkpoint=source.get("checkpoint"), trial_key=entry["trial_key"],
                 config_digest=entry["config_digest"], **model)
             if uses_model_groups(spec):
                 config["wandb"]["group"] = settings["wandb"].get("group") or settings["experiment_id"] + (

@@ -700,6 +700,11 @@ class OnPolicyTrainer:
         result = {f"perf/{name}_per_second": (value - base) / elapsed
                   for name, value, base in zip(names, self._rate_counters(), self._rate_baseline)}
         result["perf/elapsed_seconds"] = elapsed
+        if self._run_finished is not None:
+            state = getattr(getattr(self.agent, "optimizer", None), "state", {})
+            tensors = (value for parameter in state.values() for value in parameter.values()
+                       if isinstance(value, torch.Tensor))
+            result["perf/optimizer_state_tensor_bytes"] = sum(t.numel() * t.element_size() for t in tensors)
         from agents.common.compilation import compilation_metrics
         compilation = getattr(self.agent, "compilation_config", dict(actor=False, critic=False,
                                                                      backend="inductor", mode="default"))

@@ -23,6 +23,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from core.configuration import compose_configuration
+from core.provenance import source_revision
 from core.scenario import load_and_expand_scenario
 from application.configuration import validate_experiment_scenario
 
@@ -142,10 +143,13 @@ def validate_revision(data, *, allow_code_change=False):
         return
     # Older clean manifests can still prove equivalence against their Git revision.
     if not expected and data.get("git_commit") and data.get("git_dirty") is False and not data.get("legacy_import"):
-        diff = subprocess.run(["git", "diff", "--quiet", data["git_commit"], "--", "src", "run.py"], cwd=REPO)
-        untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "--", "src", "run.py"],
-                                   cwd=REPO, check=True, capture_output=True, text=True).stdout
-        if diff.returncode == 0 and not untracked.strip():
+        if (REPO / ".git").exists():
+            diff = subprocess.run(["git", "diff", "--quiet", data["git_commit"], "--", "src", "run.py"], cwd=REPO)
+            untracked = subprocess.check_output(
+                ["git", "ls-files", "--others", "--exclude-standard", "--", "src", "run.py"], cwd=REPO, text=True)
+            if diff.returncode == 0 and not untracked.strip():
+                return
+        elif source_revision(REPO)["commit"] == data["git_commit"]:
             return
     message = ("Training source changed or revision compatibility cannot be proven "
                f"(original commit={data.get('git_commit')}, dirty={data.get('git_dirty')}). "
@@ -258,12 +262,9 @@ def prepare_manifest(args, cpu_count):
                     temporary.replace(snapshot)
                 snapshot.chmod(snapshot.stat().st_mode & ~0o222)
                 source_record = {"path": str(snapshot), "original": str(original), "sha256": sha256(snapshot)}
-            git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, check=True,
-                                 capture_output=True, text=True).stdout.strip()
-            dirty = bool(subprocess.run(["git", "status", "--porcelain"], cwd=REPO, check=True,
-                                        capture_output=True, text=True).stdout.strip())
+            revision = source_revision(REPO)
             data = dict(version=1, allocation=os.environ.get("SLURM_JOB_ID"), root=str(root),
-                        git_commit=None if legacy else git, git_dirty=None if legacy else dirty,
+                        git_commit=None if legacy else revision["commit"], git_dirty=None if legacy else revision["dirty"],
                         source_code_sha256=None if legacy else source_code_sha256(), legacy_import=legacy,
                         source=source_record, items=configs)
             atomic_yaml(manifest, data)

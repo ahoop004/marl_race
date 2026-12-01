@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ray 2.59 orchestration of native PPO/MAPPO subprocesses on a shared filesystem.
+"""Ray orchestration of native PPO/MAPPO subprocesses on a shared filesystem.
 
 Native loggers own metrics and W&B. Tune iterations are polling/report events;
 ``environment_steps`` is the comparison axis. Recovery uses run.py --resume.
@@ -250,7 +250,8 @@ def checkpoint_payload(path, identity):
         if entry.get("config_digest") and configuration_digest(configuration) != entry["config_digest"]:
             raise ValueError("Checkpoint frozen architecture/adaptation configuration differs")
         source = metadata["adaptation"]["source_checkpoint"]
-        if entry.get("source") and (not source or source.get("sha256") != entry["source"]["sha256"]):
+        expected_source = entry.get("source") or entry.get("benchmark_source")
+        if expected_source and (not source or source.get("sha256") != expected_source["sha256"]):
             raise ValueError("Checkpoint PPO source identity differs from frozen trial")
     return payload
 
@@ -352,6 +353,9 @@ def trainer_command(settings, identity, out):
         evaluation = {"enabled": not continual, "selection_strategy": strategy, **spec["evaluation"]}
         overrides.extend(f"++evaluation.{key}={json.dumps(value)}" for key, value in evaluation.items())
         overrides.append(f"++experiment.name={json.dumps(spec['name'])}")
+        if entry.get("benchmark_source"):
+            source = json.dumps(entry["benchmark_source"]["checkpoint"])
+            overrides.append(f"paths.pretrained_checkpoint={source}")
     wandb = settings["wandb"]
     metadata = {"experiment_id": settings["experiment_id"], "trial_id": identity["trial_id"],
                 "algorithm": identity["algorithm"], "scenario": settings["scenarios"][identity["algorithm"]],
@@ -361,6 +365,8 @@ def trainer_command(settings, identity, out):
                         training_seed=settings["seed"], total_steps=settings["total_steps"],
                         configuration_id=entry["configuration_id"], sampled_parameters=entry["parameters"],
                         sample_index=entry["sample_index"], replicate=entry["replicate"])
+        if settings["sweep"].get("benchmark"):
+            metadata.update(benchmark=settings["sweep"]["benchmark"])
         if entry.get("model") and not entry.get("input_path"):
             metadata.update(**entry["model"], network_preset=entry["network_preset"], adaptation=entry["adaptation"],
                             source_sha256=entry.get("source", {}).get("sha256"),
@@ -479,7 +485,9 @@ def trial(config):
         expected_gpus = settings.get("resources_per_trial", {}).get("gpu", 1)
         if len(allocated) != expected_gpus or expected_gpus and not os.environ.get("CUDA_VISIBLE_DEVICES"):
             raise RuntimeError(f"Expected {expected_gpus} Ray GPU: {allocated}, CVD={os.getenv('CUDA_VISIBLE_DEVICES')!r}")
-        attempt = Path(tempfile.mkdtemp(prefix=f"{os.getenv('SLURM_JOB_ID', 'local')}_", dir=_attempts(out)))
+        trial_attempts = _attempts(out)
+        prior_attempts = any(trial_attempts.iterdir())
+        attempt = Path(tempfile.mkdtemp(prefix=f"{os.getenv('SLURM_JOB_ID', 'local')}_", dir=trial_attempts))
         checkpoint = tune.get_checkpoint()
         resume = restore_native(checkpoint, out, attempt, identity)
         input_path = out / "trial_input.yaml"
@@ -511,6 +519,10 @@ def trial(config):
         atomic_json(attempt / "attempt.json", metadata)
         env = os.environ.copy()
         env["RAY_TUNE_ATTEMPT_PATH"] = str(attempt)
+        benchmark = settings.get("sweep", {}).get("benchmark")
+        if benchmark:
+            env.update(WANDB_DIR=str(out), MARL_BENCHMARK="1",
+                       MARL_SERIAL_CPU=str(int("serial" in benchmark["modes"])))
         env.update({"PYTHONUNBUFFERED": "1", "WEIGHT_SYNC_TIMEOUT": "900", "OMP_NUM_THREADS": "1",
                     "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "NUMBA_NUM_THREADS": "1",
                     "NUMEXPR_NUM_THREADS": "1", "PYGLET_HEADLESS": "true", "F110_SUMMARY_EVERY": "10"})
@@ -543,6 +555,13 @@ def trial(config):
                 pass
             if completed:
                 metrics.summary(out)
+                if settings.get("sweep", {}).get("benchmark"):
+                    summary, _ = verify_native_completion(out, identity)
+                    if summary["environment_steps"] != settings["total_steps"]:
+                        raise ValueError("Benchmark exceeded the requested decision budget")
+                    for key in ("physics_steps", "agent_steps", "optimizer_steps", "perf/elapsed_seconds"):
+                        if not math.isfinite(summary[key]) or summary[key] <= 0:
+                            raise ValueError(f"Invalid benchmark metric: {key}={summary[key]}")
             if stamp is not None and stamp != checkpoint_stamp:
                 with tempfile.TemporaryDirectory(prefix=".ray-checkpoint-", dir=out) as directory:
                     directory = Path(directory)
@@ -566,6 +585,7 @@ def trial(config):
             atomic_json(journal, metrics.values)
             tune.report(values, checkpoint=tune.Checkpoint.from_directory(str(directory)) if directory else None)
 
+        base["recovered_or_retried"] = bool(resume or prior_attempts)
         # A native run can finish before Tune durably records its terminal state.
         if resume and entry and all((out / name).is_file() for name in ("run_summary.json", "final.pt", "latest.pt")):
             verify_native_completion(out, identity)
@@ -605,6 +625,7 @@ def trial(config):
                     raise RuntimeError(f"{label}: original training budget not reached; inspect {attempt / 'train.log'}")
                 if not (out / "latest.pt").is_file():
                     raise RuntimeError(f"{label}: no native recovery checkpoint")
+                base["trainer_wall_seconds"] = time.monotonic() - started
                 report(completed=True)
         finally:
             if process is not None:
@@ -758,6 +779,7 @@ def arguments():
     parser.add_argument("--duration-entropy-coef", type=float, help="Learned duration entropy weight (default inherits ent_coef)")
     parser.add_argument("--normalize-layer-entropy", action="store_true", default=None,
                         help="Average routing policy entropy over the adapted layers for the PPO bonus")
+    parser.add_argument("--preflight-report", type=Path, help="Write benchmark configuration and software identity")
     parser.add_argument("--preflight-only", action="store_true", help="Validate a sweep in temporary storage without Ray cluster startup or training")
     parser.add_argument("--cluster-nodes", type=int, help="Allocation nodes for preflight resource checks")
     parser.add_argument("--cpus-per-node", type=int, help="Allocation CPUs per node for preflight resource checks")
@@ -785,12 +807,9 @@ def arguments():
 
 
 def current_revision():
-    paths = ["src", "scripts", "configs", "scenarios", "run.py"]
-    dirty = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *paths], cwd=REPO)
-    untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard", "--", *paths], cwd=REPO, text=True)
-    if dirty.returncode or untracked.strip():
-        raise ValueError("Uncommitted experiment source/configuration; use a reviewed, clean source revision")
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
+    from core.provenance import source_revision
+
+    return source_revision(REPO, require_clean=True)["commit"]
 
 
 def validate_restoration(settings, spec, experiment_id, root):
@@ -811,6 +830,12 @@ def validate_restoration(settings, spec, experiment_id, root):
             raise ValueError("Frozen sweep configuration was modified")
         if entry.get("source"):
             verify_source(entry["source"])
+        if entry.get("benchmark_source"):
+            from launch_experiment import sha256
+
+            source = entry["benchmark_source"]
+            if sha256(Path(source["checkpoint"])) != source["sha256"]:
+                raise ValueError("Benchmark source checkpoint differs from the frozen experiment")
 
 
 def prepare_settings(args, spec, root, tune, git_sha):
@@ -825,7 +850,7 @@ def prepare_settings(args, spec, root, tune, git_sha):
                 "git_sha": git_sha}
     if spec:
         settings.update(sweep=spec, mode=spec["algorithm"], total_steps=spec["total_steps"],
-                        evaluation=True, overrides=spec["fixed_overrides"],
+                        evaluation=spec["evaluation"].get("enabled", True), overrides=spec["fixed_overrides"],
                         resources_per_trial=spec["resources_per_trial"], max_concurrent_trials=spec["max_concurrent_trials"])
         settings["scenarios"][spec["algorithm"]] = spec["scenario"]
         settings["wandb"].update({"mode": "online", **spec["wandb"]})
@@ -834,7 +859,25 @@ def prepare_settings(args, spec, root, tune, git_sha):
         sys.path.insert(0, str(REPO / "src"))
         settings["trial_plan"] = generate_plan(spec, tune)
         preflight(settings, trainer_command, REPO)
+        if spec.get("benchmark"):
+            expected = os.getenv("MARL_EXPECTED_BENCHMARK_CONTRACT")
+            contracts = sorted({e["benchmark_contract"] for e in settings["trial_plan"]})
+            if expected and ",".join(contracts) != expected:
+                raise ValueError("Effective benchmark workload differs from matrix preflight")
+            expected_software = os.getenv("MARL_EXPECTED_BENCHMARK_SOFTWARE")
+            if expected_software and benchmark_software() != json.loads(expected_software):
+                raise ValueError("Allocated software differs from matrix preflight")
     return settings
+
+
+def benchmark_software():
+    from importlib.metadata import version
+    import platform
+    import torch
+
+    return {"cuda_build": torch.version.cuda, "versions": {"python": platform.python_version(),
+        **{name: version(name) for name in ("torch", "torchrl", "tensordict", "numpy", "numba", "ray",
+                                           "pandas", "scipy", "wandb", "llvmlite", "pillow", "hydra-core")}}}
 
 
 def main():
@@ -920,6 +963,11 @@ def main():
             validate_capacity(spec["resources_per_trial"], [{"cpu": args.cpus_per_node, "gpu": args.gpus_per_node}])
         with tempfile.TemporaryDirectory(prefix="ray-tune-preflight-") as directory:
             checked = prepare_settings(args, spec, Path(directory), tune, "preflight-only")
+            if args.preflight_report:
+                contracts = sorted({e["benchmark_contract"] for e in checked["trial_plan"]})
+                comparison_contracts = sorted({e["benchmark_comparison_contract"] for e in checked["trial_plan"]})
+                atomic_json(args.preflight_report, {"contracts": contracts, "comparison_contracts": comparison_contracts,
+                                                    **benchmark_software()})
             print(f"PREFLIGHT PASSED: {args.experiment_id}; {len(checked['trial_plan'])} trials; "
                   f"resources/trial={spec['resources_per_trial']}; frozen configurations reconstructed", flush=True)
         return
@@ -946,6 +994,7 @@ def main():
                 raise FileExistsError(f"Experiment already exists; use --restore: {root}")
             revision = current_revision()
             resources = spec["resources_per_trial"] if spec else DEFAULT_TRIAL_RESOURCES
+        startup_started = time.monotonic()
         address = os.getenv("RAY_ADDRESS")
         if address and address != "local":
             ray.init(address=address, logging_level="ERROR")
@@ -958,7 +1007,8 @@ def main():
                      include_dashboard=False, logging_level="ERROR")
         try:
             nodes = cluster_nodes(ray)
-            allocation.update(nodes=nodes, ray_node_count=len(nodes), resources_per_trial=resources)
+            allocation.update(nodes=nodes, ray_node_count=len(nodes), resources_per_trial=resources,
+                              driver_connect_seconds=time.monotonic() - startup_started)
             validate_capacity(resources, nodes)
             print(f"Ray allocation: {nodes}; resources/trial={resources}", flush=True)
             if not args.restore:
@@ -992,25 +1042,32 @@ def main():
                 previous_signal = signal.signal(signal.SIGUSR1, lambda *_: os.kill(os.getpid(), signal.SIGINT))
             else:
                 previous_signal = None
+            ensemble_started = time.monotonic()
+            allocation["ensemble_started_unix"] = time.time()
+            atomic_json(allocation_path, allocation)
             try:
                 fitted = tuner.fit()
             finally:
+                allocation["ensemble_makespan_seconds"] = time.monotonic() - ensemble_started
+                allocation["ensemble_finished_unix"] = time.time()
                 if previous_signal is not None:
                     signal.signal(signal.SIGUSR1, previous_signal)
             for result in fitted:
                 metrics = result.metrics or {}
-                row = {key: metrics.get(key) for key in ("algorithm", "hostname", "status", "environment_steps", "training_output_dir")}
+                row = {key: metrics.get(key) for key in ("algorithm", "hostname", "status", "environment_steps", "training_output_dir",
+                           "recovered_or_retried", "trainer_wall_seconds")}
                 row.update(tune_result_path=str(result.path), error=str(result.error) if result.error else None)
                 if "trial_plan" in settings:
                     entry = (getattr(result, "config", {}) or {}).get("sweep_trial", {})
                     row.update({key: metrics.get(key, entry.get(key)) for key in
                                 ("seed", "configuration_id", "sample_index", "replicate", "schedule", "network_preset", "adaptation",
-                                 "pretraining_seed", "source", "model", "trial_key", "config_digest")})
+                                 "pretraining_seed", "source", "model", "trial_key", "config_digest", "benchmark_contract")})
                     row.update(algorithm=settings["mode"], hyperparameters=entry.get("parameters", metrics.get("hyperparameters")),
                                total_steps=settings["total_steps"], last_attempt_training_seconds=metrics.get("perf/elapsed_seconds"))
                 results.append(row)
             atomic_json(root / "results.json", results)
-            if "trial_plan" in settings and not settings.get("sweep", {}).get("continual", False):
+            if ("trial_plan" in settings and not settings["sweep"].get("continual", False)
+                    and settings["evaluation"]):
                 sys.path.insert(0, str(REPO / "src"))
                 atomic_json(root / "ranked_summary.json", {"experiment_id": settings["experiment_id"],
                                                           "evaluation_protocol": settings["evaluation_protocol"], **ranking(results)})

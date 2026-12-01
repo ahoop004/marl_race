@@ -6,15 +6,13 @@ trap 'echo "Slurm termination received; recover from latest.pt" >&2; exit 143' T
 trap 'exit 130' INT
 
 REPO_DIR=${REPO_DIR:-"$HOME/marl_race"}
-ENV_PATH=${ENV_PATH:-"$HOME/envs/marl-race"}
 cd "$REPO_DIR"
-if command -v module >/dev/null 2>&1; then
+runtime=(bash "$PWD/scripts/hpc/runtime.sh")
+export MARL_RUNTIME="${MARL_RUNTIME:-auto}"
+if [[ "$MARL_RUNTIME" == auto && -z "${MARL_SIF:-}${CRUN:-}" ]] &&
+   command -v module >/dev/null 2>&1 && module is-avail container_env/0.1; then
   module load container_env/0.1 python3/2025.1-py312
 fi
-CRUN=${CRUN:-$(command -v crun.python3 || command -v crun || true)}
-[[ -x "$CRUN" ]] || { echo 'Python container launcher unavailable' >&2; exit 2; }
-export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-export NUMBA_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 PYGLET_HEADLESS=true PYTHONUNBUFFERED=1
 export WEIGHT_SYNC_TIMEOUT=${WEIGHT_SYNC_TIMEOUT:-900}
 CPU_INDEPENDENT=${CPU_INDEPENDENT:-0}
 if [[ "$CPU_INDEPENDENT" == 1 ]]; then
@@ -58,7 +56,7 @@ exec 9<>"$RUN_ROOT/.allocation.lock"
 flock -n 9 || { echo 'Experiment already has an active allocation' >&2; exit 3; }
 printf 'Root=%s; scenario=%s; tasks=%s; CPUs/task=%s\n' \
   "$RUN_ROOT" "$SCENARIO" "${SLURM_NTASKS:-1}" "${SLURM_CPUS_PER_TASK:-affinity}"
-COMMAND=("$CRUN" -p "$ENV_PATH" python3 scripts/launch_experiment.py
+COMMAND=("${runtime[@]}" python scripts/launch_experiment.py
   --scenario "$SCENARIO" --root "$RUN_ROOT" "${EXTRA[@]}" "$@")
 if [[ "$CPU_INDEPENDENT" == 1 ]]; then
   scontrol -o show partition "${SLURM_JOB_PARTITION:?}"
@@ -73,5 +71,13 @@ if [[ "$CPU_INDEPENDENT" == 1 ]]; then
   "${SRUN[@]}" "${COMMAND[@]}"
 else
   # Slurm sets task-local GPU visibility. The learner uses cuda:0.
-  srun --exact --gpu-bind=single:1 --cpu-bind=cores --kill-on-bad-exit=0 "${COMMAND[@]}"
+  SRUN=(srun --exact --cpu-bind=cores --kill-on-bad-exit=0)
+  if [[ "${SLURM_GPUS_ON_NODE:-${SLURM_GPUS_PER_TASK:-0}}" != 0 || -n "${SLURM_JOB_GPUS:-}" ]]; then
+    SRUN+=(--gpu-bind=single:1)
+  fi
+  if [[ "${PREFLIGHT_ONLY:-0}" == 1 ]]; then
+    "${SRUN[@]}" "${COMMAND[@]}" --verify-allocation
+  else
+    "${SRUN[@]}" "${COMMAND[@]}"
+  fi
 fi

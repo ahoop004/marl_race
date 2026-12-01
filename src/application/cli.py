@@ -1,5 +1,6 @@
 """CLI parsing and effective scenario validation."""
 import argparse
+import os
 import sys
 from pathlib import Path
 from core.scenario import ScenarioError, load_and_expand_scenario, resolve_max_speed
@@ -134,6 +135,10 @@ def main() -> None:
         sys.exit(1)
     if scenario["experiment"].get("torch_threads") is not None:
         import torch
+        if os.getenv("MARL_BENCHMARK") == "1":
+            torch.set_num_interop_threads(1)
+            if os.getenv("MARL_SERIAL_CPU") == "1":
+                os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
         torch.set_num_threads(scenario["experiment"]["torch_threads"])
     args.scenario = str(source_path(args.scenario))
     scenario_dir = Path(args.scenario).parent
