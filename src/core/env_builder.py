@@ -179,12 +179,13 @@ def validate_environment_feature_requirements(
 
     centerline_agents = tuple(requirements.get("centerline_progress_agents", ()))
     preview_agents = tuple(requirements.get("track_preview_agents", ()))
+    preview_geometry = bool(requirements.get("track_preview_geometry"))
     neighbor_agents = tuple(requirements.get("frenet_neighbor_agents", ()))
     render_requested = bool(requirements.get("centerline_render", False))
 
     centerline_available = env.centerline_points is not None
     geometry_required = bool(
-        centerline_agents or preview_agents or neighbor_agents or render_requested
+        centerline_agents or preview_agents or preview_geometry or neighbor_agents or render_requested
     )
     if geometry_required and not centerline_available:
         consumers = []
@@ -192,6 +193,8 @@ def validate_environment_feature_requirements(
             consumers.append(f"centerline facts for agents {centerline_agents}")
         if preview_agents:
             consumers.append(f"track preview for agents {preview_agents}")
+        if preview_geometry:
+            consumers.append("hierarchical selector track preview")
         if neighbor_agents:
             consumers.append(f"Frenet neighbors for agents {neighbor_agents}")
         if render_requested:
@@ -209,10 +212,10 @@ def validate_environment_feature_requirements(
             f"agents {centerline_agents}. Set environment.centerline_features: true."
         )
 
-    if preview_agents and not env.track_preview_available:
+    if (preview_agents or preview_geometry) and not env.track_preview_available:
         raise ValueError(
             "Environment feature setup could not construct track-preview geometry "
-            f"for agents {preview_agents}; verify that the centerline contains at "
+            "for configured consumers; verify that the centerline contains at "
             "least three finite points."
         )
 

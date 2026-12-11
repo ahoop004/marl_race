@@ -257,6 +257,9 @@ class RaceEnv:
             self._frenet_neighbor_agents = frozenset(self.possible_agents)
         if self.track_limits_enabled:
             self._track_preview_agents = frozenset(self.possible_agents)
+        self._needs_track_preview_geometry = bool(self._track_preview_agents) or (
+            isinstance(requirements_cfg, Mapping) and bool(requirements_cfg.get("track_preview_geometry"))
+        )
         self._track_preview_geometry_cache = TrackPreviewGeometryCache(
             self._map_scheduler.configured_bundle_count
         )
@@ -1330,7 +1333,7 @@ class RaceEnv:
     def _build_track_preview_geometry(
         self, centerline: Optional[np.ndarray]
     ) -> Optional[TrackPreviewGeometry]:
-        if not self._track_preview_agents:
+        if not self._needs_track_preview_geometry:
             return None
         cache_key = build_track_preview_cache_key(
             map_identity=self.yaml_path,
