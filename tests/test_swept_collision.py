@@ -103,6 +103,11 @@ def test_occupancy_sweep_includes_rotation_cells_and_map_exterior(yaw):
     assert swept_map_contact(boundary, EXTENTS, occupancy, .05) == pytest.approx((.7 - .29) / 1.7, abs=1e-6)
 
 
+def rolling_speed(agent, velocity):
+    wheels = agent.params["wheel_actuators"]
+    return np.clip(velocity / wheels["wheel_radius"], wheels["wheel_speed_min"], wheels["wheel_speed_max"])
+
+
 def make_sim(tmp_path, params, poses, velocities, pixels=None, **kwargs):
     pixels = np.full((120, 120), 255, dtype=np.uint8) if pixels is None else pixels
     path = write_map(tmp_path, pixels, resolution=.05)
@@ -112,7 +117,7 @@ def make_sim(tmp_path, params, poses, velocities, pixels=None, **kwargs):
     for agent, velocity in zip(sim.agents, velocities):
         if agent.nonlinear:
             agent._physics.reset(pose=agent.state[[0, 1, 4]], velocity=velocity,
-                                 wheel_speed=np.clip(velocity[0] / .05, -400., 160.))
+                                 wheel_speed=rolling_speed(agent, velocity[0]))
             agent._sync_physics_view()
         else:
             agent.state[3] = velocity[0]
@@ -120,7 +125,7 @@ def make_sim(tmp_path, params, poses, velocities, pixels=None, **kwargs):
 
 
 def actions_for(sim):
-    return np.array([[0., np.clip(agent.body_velocity[0] / .05, -400., 160.)
+    return np.array([[0., rolling_speed(agent, agent.body_velocity[0])
                      if agent.nonlinear else agent.state[3]] for agent in sim.agents])
 
 
@@ -231,7 +236,7 @@ def test_recording_dense_trace_preserves_unconstrained_dynamics_bit_for_bit():
     recorded = CombinedSlipVehicle(config, params["wheel_actuators"])
     reference.reset(velocity=(2., .1), yaw_rate=.2)
     recorded.reset(velocity=(2., .1), yaw_rate=.2)
-    trace = np.zeros((50, 4, 6))
+    trace = np.zeros((int(np.ceil(.05 / config["max_integration_step"])), 4, 6))
     for steer, wheel in ((.1, 50.), (-.1, 40.)):
         reference.command(steer, wheel)
         recorded.command(steer, wheel)

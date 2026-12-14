@@ -104,6 +104,7 @@ def test_solo_actor_extraction_preserves_identity_and_native_deterministic_actio
     payload = read_checkpoint(checkpoint)
     for aid in ids:
         solo = solo_scenario(config, aid)
+        assert solo["environment"]["max_steps"] == 16000
         task = create_race_task(solo, mode="eval")
         try:
             assert task.physical_agents == (aid,) and task.env.n_agents == 1
@@ -137,25 +138,16 @@ def test_solo_actor_extraction_preserves_identity_and_native_deterministic_actio
     import json
     import application.evaluate as evaluator
     from loggers.console import ConsoleLogger
-    native_episode = evaluator.run_evaluation_episode
-    def short_episode(task, *args, **kwargs):
-        maximum = task.env.max_steps
-        task.env.max_steps = 2
-        try:
-            return native_episode(task, *args, **kwargs)
-        finally:
-            task.env.max_steps = maximum
-    monkeypatch.setattr(evaluator, "run_evaluation_episode", short_episode)
     evaluation_config = deepcopy(config)
     evaluation_config["training_defaults"]["device"] = "cpu"
     folder = tmp_path / "solo_report"
     evaluator.run_evaluation(evaluation_config, SimpleNamespace(checkpoint=str(checkpoint), eval_actor=ids[-1],
-        eval_protocol="final", eval_episodes=1, scenario=config["_configuration"]["source"], run_id="solo-test", output_dir=str(folder)),
+        eval_protocol="final", eval_episodes=1, max_steps=2, scenario=config["_configuration"]["source"], run_id="solo-test", output_dir=str(folder)),
         ConsoleLogger(verbose=False), ROOT / "scenarios")
     report = json.loads((folder / "evaluation_report.json").read_text())
     assert report["checkpoint_sha256"] == payload["_identity"]["sha256"]
     assert report["actor_identity"]["source_actor"] == ids[-1]
-    assert report["target_laps"] == 3 and report["max_steps"] == 16000
+    assert report["target_laps"] == 3 and report["max_steps"] == 2
     assert report["seeds"] == [30042]
     assert report["episode_results"][0]["race_record"]["physics_steps"] == 2
     assert "stationary" in report["episode_results"][0]["race_record"]["agents"][ids[-1]]

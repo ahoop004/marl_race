@@ -152,6 +152,16 @@ def test_time_aligned_emergency_brakes_for_closing_car_but_allows_safe_pass(fixt
     assert not f.controller.last_plan["emergency_brake"]
 
 
+def test_crawling_past_parked_car_preserves_physical_clearance(fixture):
+    controller = fixture.controller
+    velocity = np.array([.01, 0.])
+    controller._traffic = [(np.array([.55, .4]), np.zeros(2), 0.)]
+    assert not controller._traffic_emergency(velocity, 0.)
+    # The same slow closing speed would cause actual contact directly ahead.
+    controller._traffic = [(np.array([.585, 0.]), np.zeros(2), 0.)]
+    assert controller._traffic_emergency(velocity, 0.)
+
+
 @pytest.mark.parametrize("map_id", ["circle_map", "Budapest_map"])
 @pytest.mark.parametrize("max_speed", [5., 8.])
 def test_real_simulation_completes_lap_and_avoids_stationary_vehicle(map_id, max_speed, monkeypatch):

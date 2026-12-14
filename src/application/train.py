@@ -37,6 +37,8 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     primary = distributed is None or distributed.primary
     agent_configs = scenario["agents"]
     exp_cfg = scenario["experiment"]
+    total_steps = exp_cfg.get("total_steps")
+    episodes = 0 if total_steps is not None else int(exp_cfg.get("episodes", 1000))
     env_cfg = scenario["environment"]
     trainable_ids = list(roles.policy_agents)
     resume_path = scenario.get("checkpoint", {}).get("resume")
@@ -44,7 +46,12 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     resume_payload = read_checkpoint(resume_path) if resume_path else None
     if resume_payload:
         validate_resume_experiment(resume_payload["metadata"], scenario)
-        saved = (resume_payload.get("training") or {}).get("distributed")
+        training = resume_payload.get("training") or {}
+        if "budget" in training:
+            from utils.torch_io import validate_checkpoint_compatibility
+            validate_checkpoint_compatibility(training["budget"], {
+                "total_steps": total_steps, "n_episodes": episodes})
+        saved = training.get("distributed")
         if bool(saved) != bool(distributed):
             raise ValueError("Recovery must retain distributed execution mode; use transfer to change mode")
         if distributed:
@@ -389,8 +396,6 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     trainer.initialization_seconds = time.perf_counter() - initialization_started
     if recovery_state is not None:
         trainer.restore_training_state(recovery_state)
-    total_steps = exp_cfg.get("total_steps")
-    episodes = 0 if total_steps is not None else int(exp_cfg.get("episodes", 1000))
     budget = f"{total_steps} joint environment decisions" if total_steps is not None else f"{episodes} episodes"
     console.print_info(f"Starting {algorithm.upper()} training for {budget}")
     options = {"total_steps": total_steps} if total_steps is not None else {}

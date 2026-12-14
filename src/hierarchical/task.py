@@ -9,7 +9,8 @@ import numpy as np
 from env.spaces import SpaceSpec
 from tasks.contracts import TaskStep
 from hierarchical import COEFFICIENT_COSTS, high_level_reward_contract
-from hierarchical.selectors import SkillExecutor, CompositionExecutor, make_selector, geometry_annotation
+from hierarchical.selectors import (SkillExecutor, CompositionExecutor, PreviewGeometrySelector,
+                                    make_selector, geometry_annotation)
 from hierarchical.composition import (CompositionExecution, coefficient_transform, hierarchical_action_spec,
                                       execution_coefficients, valid_duration_index, validate_execution_coefficients)
 
@@ -66,6 +67,7 @@ class HierarchicalTask:
             self.preview['samples'] = count
         self.action_dim = self.action_contract.action_dim
         self.selector = self._make_selector()
+        self.preview_geometry_selector = isinstance(self.selector, PreviewGeometrySelector)
         if not self.categorical and self.selector is not None and not evaluation:
             raise ValueError('Composition baselines are evaluation-only')
         history_dim = self.n_skills * (len(self.action_contract.layers) or 1)
@@ -158,10 +160,15 @@ class HierarchicalTask:
         self.executor.reset()
         self.last_duration = 0
         self.trace = []
-        if not self.categorical and self.config.get('record_trajectory', False):
-            self.composition_trace = []
-        elif (self.duration_layout or self.decision_cost) and self.config.get('record_trajectory', False):
-            self.skill_trace = []
+        record_trajectory = self.config.get('record_trajectory', False)
+        if record_trajectory:
+            if not self.categorical:
+                self.composition_trace = []
+            elif self.duration_layout or self.decision_cost or self.preview_geometry_selector:
+                self.skill_trace = []
+        if self.preview_geometry_selector:
+            self.selector_seconds = self.selector_confidence = 0.
+            self.selector_holds = 0
         self.composition_count = 0
         layer_shape = self.action_contract.layer_shape
         shape = (*layer_shape, self.n_skills)
@@ -209,8 +216,8 @@ class HierarchicalTask:
         self.selector_seed = int(self.selector_rng.integers(0, 2**63))
         self.selector = self._make_selector(self.selector_seed)
         self.annotations = None
-        if ((self.categorical and self.selector is not None) or self.duration_layout
-                or self.config.get('record_trajectory', False)):
+        if (record_trajectory or self.duration_layout
+                or (self.categorical and self.selector is not None and not self.preview_geometry_selector)):
             path = self.task.env.yaml_path.with_name(self.task.env.yaml_path.stem + '_metadata.json')
             if path.exists():
                 self.annotations = json.loads(path.read_text())
@@ -224,6 +231,8 @@ class HierarchicalTask:
             raise ValueError('Supply exactly the active solo skill action')
         selected = actions[self.aid]
         record_trajectory = self.config.get('record_trajectory', False)
+        record_skill = record_trajectory and self.categorical and (
+            self.duration_layout or self.decision_cost or self.preview_geometry_selector)
         evaluation = isinstance(selected, CompositionExecution)
         evaluation_coefficients = selected.coefficients if evaluation else None
         action = np.asarray(evaluation_coefficients if evaluation_coefficients is not None else selected)
@@ -283,8 +292,19 @@ class HierarchicalTask:
             skill = int(np.argmax(magnitude.mean(axis=0) if self.composition_layout else magnitude))
             penalties = self._record_composition(coefficients, skill, record_trajectory)
         if self.categorical and self.selector is not None:
-            skill = self.selector.select(metadata=self.annotations,
-                s=self._snapshot.infos[self.aid].get('centerline', {}).get('s', 0.0))
+            if self.preview_geometry_selector:
+                env = self.task.env
+                state = env.get_agent_state(self.aid)
+                started = time.perf_counter()
+                skill = self.selector.select(geometry=env._track_preview_geometry,
+                    position=state.pose[:2], speed=state.velocity[0])
+                self.selector_seconds += time.perf_counter() - started
+                diagnostics = self.selector.last_diagnostics
+                self.selector_confidence += diagnostics['confidence']
+                self.selector_holds += diagnostics['hysteresis_held']
+            else:
+                skill = self.selector.select(metadata=self.annotations,
+                    s=self._snapshot.infos[self.aid].get('centerline', {}).get('s', 0.0))
             reason = getattr(self.selector, 'last_fallback_reason', None)
             if reason:
                 self.fallback_counts[reason] = self.fallback_counts.get(reason, 0) + 1
@@ -304,9 +324,11 @@ class HierarchicalTask:
         if old >= 0:
             self.transitions[old, skill] += 1
         reward, components, substeps = 0., {}, []
-        if record_trajectory and self.categorical and (durations or self.decision_cost):
+        if record_skill:
             self.skill_trace.append({'hl_decision_index': self.episode_hl, 'skill': skill,
                 'timestamp': self.elapsed, 'start_forward_centerline_progress_m': self.distance})
+            if self.preview_geometry_selector:
+                self.skill_trace[-1]['preview_geometry'] = diagnostics
         for i in range(requested):
             previous_action = self.executor.last_action.copy()
             inference_started = time.perf_counter()
@@ -350,7 +372,7 @@ class HierarchicalTask:
                 state = result.substeps[-1].facts.agent_states[self.aid]
                 self.trace.append({**annotation,
                     'timestamp': self.elapsed, 'decision_dt': result.elapsed_seconds, 'distance_m': self.distance, 'forward_centerline_progress_m': self.distance, 'before_forward_centerline_progress_m': before_distance, 'x': float(state.pose[0]), 'y': float(state.pose[1]),
-                    **({'skill': skill, **({'hl_decision_index': self.episode_hl} if durations or self.decision_cost else {})} if self.categorical else
+                    **({'skill': skill, **({'hl_decision_index': self.episode_hl} if record_skill else {})} if self.categorical else
                        {'dominant_option': skill, 'hl_decision_index': self.episode_hl}), 'action': ll_action.tolist(),
                     'physical_action': physical.tolist(),
                     'physical_steering_command_jump': float(abs(physical[0] - physical_previous[0])),
@@ -376,7 +398,7 @@ class HierarchicalTask:
                 break
         k = i + 1
         macro = None
-        if record_trajectory and (not self.categorical or durations or self.decision_cost):
+        if record_skill or (record_trajectory and not self.categorical):
             macro = (self.skill_trace if self.categorical else self.composition_trace)[-1]
             macro.update(duration_ll_decisions=k, duration_seconds=self.elapsed - macro['timestamp'],
                          end_forward_centerline_progress_m=self.distance)
@@ -410,6 +432,8 @@ class HierarchicalTask:
                            {'dominant_option': skill, 'dominant_transitions': self.executor.state.switches})
         if durations:
             transition_info['requested_duration'] = requested
+        if self.preview_geometry_selector:
+            transition_info['preview_geometry'] = diagnostics
         executed = np.array([skill], dtype=np.int64) if self.categorical and not durations else action.copy()
         final = replace(decision, observation=before.observations[self.aid],
             action_normalized=executed, individual_reward=reward,
@@ -569,6 +593,14 @@ class HierarchicalTask:
             metrics['hierarchical/geometry_fallback_fraction'] = sum(self.fallback_counts.values()) / max(self.episode_hl, 1)
             for reason, count in self.fallback_counts.items():
                 metrics[f'hierarchical/geometry_fallback_count/{reason}'] = count
+        if self.preview_geometry_selector:
+            decisions = max(self.episode_hl, 1)
+            metrics.update({
+                'hierarchical/hl_inference_seconds_episode': self.selector_seconds,
+                'hierarchical/hl_inference_seconds_per_decision': self.selector_seconds / decisions,
+                'hierarchical/preview_geometry_mean_confidence': self.selector_confidence / decisions,
+                'hierarchical/preview_geometry_hysteresis_hold_fraction': self.selector_holds / decisions,
+            })
         metrics['hierarchical/bank_tensor_storage_bytes'] = self.bank.accounting()['tensor_bytes']
         if self.duration_layout and self.episode_hl:
             n = self.episode_hl
@@ -600,6 +632,8 @@ class HierarchicalTask:
             metrics[f'hierarchical/selection_count/{name}'] = int(self.selection_counts[i])
             metrics[f'hierarchical/selection_fraction/{name}'] = float(self.selection_counts[i] / max(self.episode_hl, 1))
             metrics[f'hierarchical/execution_ll_decisions/{name}'] = int(self.execution_counts[i])
+            if self.preview_geometry_selector:
+                metrics[f'hierarchical/execution_fraction/{name}'] = float(self.execution_counts[i] / max(self.episode_ll, 1))
             metrics[f'hierarchical/forward_centerline_progress_m/{name}'] = float(self.skill_distance[i])
             # Legacy alias: this has always measured positive centerline progress.
             metrics[f'hierarchical/distance_m/{name}'] = float(self.skill_distance[i])

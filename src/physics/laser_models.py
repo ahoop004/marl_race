@@ -36,7 +36,7 @@ from utils.map_loader import MapLoader
 
 
 # Independent of vehicle geometry and dynamics versions.
-MAP_LIDAR_VERSION = 2
+MAP_LIDAR_VERSION = 4
 
 
 def get_dt(bitmap, resolution):
@@ -142,7 +142,7 @@ def trace_ray(x, y, theta_index, sines, cosines, eps, orig_x, orig_y, orig_c, or
         Args:
             x (float): current x coordinate of the ego (scan) frame
             y (float): current y coordinate of the ego (scan) frame
-            theta_index(int): current index of the scan beam in the scan range
+            theta_index(float): fractional direction index in the periodic lookup table
             sines (numpy.ndarray (n, )): pre-calculated sines of the angle array
             cosines (numpy.ndarray (n, )): pre-calculated cosines ...
 
@@ -150,31 +150,54 @@ def trace_ray(x, y, theta_index, sines, cosines, eps, orig_x, orig_y, orig_c, or
             total_distance (float): the distance to first obstacle on the current scan beam
     """
     
-    # int casting, and index precal trigs
-    theta_index_ = int(theta_index)
-    s = sines[theta_index_]
-    c = cosines[theta_index_]
+    # Interpolate across the wrap point as well as interior bins. Normalize
+    # the chord so distances along the ray remain in metres.
+    index = int(theta_index)
+    fraction = theta_index - index
+    s, c = sines[index], cosines[index]
+    if fraction:
+        following = index + 1 if index + 1 < len(sines) else 0
+        s += fraction * (sines[following] - s)
+        c += fraction * (cosines[following] - c)
+        scale = 1. / np.sqrt(s * s + c * c)
+        s *= scale
+        c *= scale
     ray_limit = min(max_range, _map_boundary_range(
         x, y, c, s, orig_x, orig_y, orig_c, orig_s, height, width, resolution))
     if ray_limit <= 0.0:
         return 0.0
 
-    # distance to nearest initialization
-    dist_to_nearest = distance_transform(x, y, orig_x, orig_y, orig_c, orig_s, height, width, resolution, dt)
-    total_dist = min(dist_to_nearest, ray_limit)
-
-    # ray tracing iterations
-    while dist_to_nearest > eps and total_dist < ray_limit:
-        # move in the direction of the ray by dist_to_nearest
-        x += dist_to_nearest * c
-        y += dist_to_nearest * s
-
-        # update dist_to_nearest for current point on ray
-        # also keeps track of total ray length
-        dist_to_nearest = distance_transform(x, y, orig_x, orig_y, orig_c, orig_s, height, width, resolution, dt)
-        total_dist = min(total_dist + dist_to_nearest, ray_limit)
-    
-    return total_dist
+    local_x = (x - orig_x) * orig_c + (y - orig_y) * orig_s
+    local_y = -(x - orig_x) * orig_s + (y - orig_y) * orig_c
+    dx, dy = c * orig_c + s * orig_s, -c * orig_s + s * orig_c
+    step_col, step_row = (1 if dx > 0 else -1), (1 if dy > 0 else -1)
+    col, row = int(local_x / resolution), int(local_y / resolution)
+    cell_diagonal = np.sqrt(2.) * resolution
+    distance = 0.
+    while distance < ray_limit and 0 <= col < width and 0 <= row < height:
+        nearest = dt[row, col]
+        if nearest <= eps:
+            return distance
+        # The distance transform measures between cell centers. Subtract one
+        # diagonal to bound the distance from this exact point to occupied pixels.
+        safe = nearest - cell_diagonal
+        if safe > resolution:
+            if safe >= ray_limit - distance:
+                return ray_limit
+            distance += safe
+            col = int((local_x + distance * dx) / resolution)
+            row = int((local_y + distance * dy) / resolution)
+        else:
+            # Near a wall, visit the next cell exactly so a grazing beam
+            # cannot skip the interior of a one-pixel obstacle.
+            x_edge = ((col + (dx > 0)) * resolution - local_x) / dx if dx else np.inf
+            y_edge = ((row + (dy > 0)) * resolution - local_y) / dy if dy else np.inf
+            distance = min(x_edge, y_edge)
+            if x_edge <= y_edge:
+                col += step_col
+            if y_edge <= x_edge:
+                row += step_row
+    return ray_limit
 
 @njit(cache=True)
 def get_scan(pose, theta_dis, fov, num_beams, theta_index_increment, sines, cosines, eps, orig_x, orig_y, orig_c, orig_s, height, width, resolution, dt, max_range):
@@ -194,13 +217,11 @@ def get_scan(pose, theta_dis, fov, num_beams, theta_index_increment, sines, cosi
     # empty scan array init
     scan = np.empty((num_beams,))
 
-    # make theta discrete by mapping the range [-pi, pi] onto [0, theta_dis]
-    theta_index = theta_dis * (pose[2] - fov/2.)/(2. * np.pi)
-
-    # make sure it's wrapped properly
-    theta_index = np.fmod(theta_index, theta_dis)
-    while (theta_index < 0):
-        theta_index += theta_dis
+    # Keep the fractional bin for interpolation. A tiny negative angle can
+    # round up to theta_dis after wrapping, which is equivalent to bin zero.
+    theta_index = (theta_dis * (pose[2] - fov/2.) / (2. * np.pi)) % theta_dis
+    if theta_index >= theta_dis:
+        theta_index = 0.
 
     # sweep through each beam
     for i in range(0, num_beams):
@@ -412,6 +433,8 @@ class ScanSimulator2D(object):
         self.num_beams = num_beams
         self.fov = fov
         self.eps = eps
+        if theta_dis < 3:
+            raise ValueError("LiDAR direction interpolation requires at least three angular bins")
         self.theta_dis = theta_dis
         self.max_range = float(max_range)
         if not np.isfinite(self.max_range) or self.max_range <= 0:
@@ -428,7 +451,7 @@ class ScanSimulator2D(object):
         self.dt = None
         
         # precomputing corresponding cosines and sines of the angle array
-        theta_arr = np.linspace(0.0, 2*np.pi, num=theta_dis)
+        theta_arr = np.linspace(0.0, 2*np.pi, num=theta_dis, endpoint=False)
         self.sines = np.sin(theta_arr)
         self.cosines = np.cos(theta_arr)
     

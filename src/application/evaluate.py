@@ -28,7 +28,7 @@ from training.evaluation import run_evaluation_episode
 from training.runtime import evaluation_mode, preserve_random_state, seed_process
 
 
-def solo_scenario(scenario, agent_id):
+def solo_scenario(scenario, agent_id, *, max_steps=None):
     """Use the existing solo spawn/termination protocol with the saved actor inputs."""
     from core.scenario import load_and_expand_scenario
     if agent_id not in resolve_agent_roles(scenario["agents"]).policy_agents:
@@ -48,11 +48,12 @@ def solo_scenario(scenario, agent_id):
     for key in ("spawn_points", "start_poses", "spawn_policy", "spawn_centerline", "spawn_offsets",
                 "spawn_target", "spawn_ego", "controlled_agents", "trainable_agents", "fixed_policy_agents"):
         env.pop(key, None)
+    horizon = 16000 if max_steps is None else max_steps
     env.update(physical_agent_ids=[agent_id], agent_teams={agent_id: "learners"},
-               target_laps=3, max_steps=16000)
-    result["evaluation"].update(target_laps=3, max_steps=16000, episode_termination_mode="any_agent",
+               target_laps=3, max_steps=horizon)
+    result["evaluation"].update(target_laps=3, max_steps=horizon, episode_termination_mode="any_agent",
         lap_completion=True, terminate_on_collision=True,
-        final_test={"seed": 30042, "episodes": 100, "target_laps": 3, "max_steps": 16000})
+        final_test={"seed": 30042, "episodes": 100, "target_laps": 3, "max_steps": horizon})
     return result
 
 
@@ -82,7 +83,7 @@ def _run_evaluation(
 
     checkpoint_path = resolve_checkpoint_path(checkpoint) if checkpoint else None
     if solo_actor:
-        scenario = solo_scenario(scenario, solo_actor)
+        scenario = solo_scenario(scenario, solo_actor, max_steps=getattr(args, "max_steps", None))
     compact_laps = MetricPolicy(scenario.get("wandb", {}).get("logging"), scenario).lap_completion
 
     agent_configs = scenario.get("agents", {})

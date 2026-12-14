@@ -45,11 +45,17 @@ def resolve_environment_config(scenario, *, mode="train", scenario_dir=None, rol
             centerline_render=bool(env_config.get("centerline_render", False)),
         )
         env_config["feature_requirements"] = requirements.as_dict()
+        hierarchy = scenario.get("hierarchical", {})
+        selector_preview = (hierarchy.get("enabled", False)
+                            and hierarchy.get("selector", {}).get("type") == "preview_geometry")
+        if selector_preview:
+            env_config["feature_requirements"]["track_preview_geometry"] = True
         geometry_required = bool(
             requirements.requires_centerline_facts
             or requirements.requires_track_preview
             or requirements.requires_frenet_neighbors
             or requirements.centerline_render
+            or selector_preview
         )
         if geometry_required:
             env_config["centerline_autoload"] = True

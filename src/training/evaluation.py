@@ -132,7 +132,7 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             record['hierarchical']['trajectory'] = task.trace
             if not categorical:
                 record['hierarchical']['composition_trajectory'] = task.composition_trace
-            elif task.duration_layout or task.decision_cost:
+            elif task.duration_layout or task.decision_cost or task.preview_geometry_selector:
                 record['hierarchical']['skill_trajectory'] = task.skill_trace
     if include_rewards:
         record.update(reward_mode=reward_mapping.mode,

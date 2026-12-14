@@ -209,8 +209,12 @@ class HybridPPFTGAgent:
         else:
             ego = times[:, None] * velocity
         half_length = float(self.env.params["length"]) / 2
-        hl, hw = half_length + self.margin / 2, self.half_width + self.margin / 2
         for relative, other_velocity, other_heading in self._traffic:
+            # At a crawl, fixed padding can hold two separated cars in an
+            # indefinite braking loop. Limit only the extra buffer to their
+            # relative travel over the prediction horizon.
+            padding = min(self.margin, np.linalg.norm(velocity - other_velocity) * times[-1]) / 2
+            hl, hw = half_length + padding, self.half_width + padding
             predicted = relative + times[:, None] * other_velocity - ego
             delta = other_heading - theta
             cd, sd = np.abs(np.cos(delta)), np.abs(np.sin(delta))

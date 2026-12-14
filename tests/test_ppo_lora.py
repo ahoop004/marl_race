@@ -199,7 +199,7 @@ def test_ppo_lora_warm_start_rejects_incompatible_adapter_without_mutation(tmp_p
     _, trained = initialized(tmp_path)
     path = tmp_path / "adapter.pt"
     trained.save_checkpoint(path)
-    target = agent(hidden_dims=[8], lora={**LORA, "rank": 2})
+    target = agent(hidden_dims=[8], lora={**LORA, "alpha": 2.})
     actor, critic = deepcopy(target.actor.state_dict()), deepcopy(target.critic.state_dict())
     with pytest.raises(ValueError, match="Incompatible"):
         target.initialize_from_checkpoint(path, scope="actor_and_critic")

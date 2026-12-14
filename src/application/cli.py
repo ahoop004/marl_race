@@ -71,6 +71,9 @@ def apply_cli_overrides(scenario: dict, args: argparse.Namespace) -> dict:
         scenario.setdefault("environment", {})["max_steps"] = max_steps
         if scenario.get("evaluation"):
             scenario["evaluation"]["max_steps"] = max_steps
+            final = scenario["evaluation"].get("final_test")
+            if isinstance(final, dict) and "max_steps" in final:
+                final["max_steps"] = max_steps
     if args.wandb:
         scenario.setdefault("wandb", {})["enabled"] = True
     elif args.no_wandb:

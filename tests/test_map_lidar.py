@@ -7,7 +7,7 @@ import yaml
 from PIL import Image
 
 from env.map_schedule import MapScheduler
-from physics.laser_models import ScanSimulator2D, distance_transform, trace_ray, xy_2_rc
+from physics.laser_models import ScanSimulator2D, distance_transform, get_dt, trace_ray, xy_2_rc
 from physics.simulaton import ENV_COLLISION_IDX, Simulator
 from utils.map_loader import MapLoader
 from wrappers.observations.ego import LidarComponent
@@ -82,6 +82,15 @@ def test_rays_stop_at_each_edge_and_corner(yaw, target):
 def test_boundary_origin_outward_ray_is_zero(point, direction):
     assert trace_ray(*point, 0., np.array([direction[1]]), np.array([direction[0]]),
                      .0001, 0., 0., 1., 0., 4, 6, .5, np.full((4, 6), 99.), 30.) == 0.
+
+
+def test_grazing_ray_hits_one_pixel_obstacle():
+    bitmap = np.ones((6, 6), dtype=bool)
+    bitmap[2, 2] = False
+    direction = np.array([np.sqrt(.5)])
+    distance = trace_ray(.19, .28, 0., direction, direction, .0001,
+                         0., 0., 1., 0., 6, 6, .1, get_dt(bitmap, .1), 30.)
+    assert distance == pytest.approx(.01 * np.sqrt(2.))
 
 
 @pytest.mark.parametrize("threshold,inverted", [(None, False), (127, False), (128, False),
@@ -309,3 +318,24 @@ def test_rotated_map_pose_bounds_contain_world_coordinates_on_reset_and_switch(t
         np.testing.assert_allclose(env.observation_space("car_0").spaces["pose"].high[:2], [2., 7.], atol=1e-6)
     finally:
         env.close()
+
+
+def test_angle_table_hits_distant_single_pixel_on_negative_x_axis(tmp_path):
+    pixels = np.full((10, 700), 255, dtype=np.uint8)
+    pixels[5, 100] = 0  # World row 4 after image inversion.
+    path = write_map(tmp_path, pixels, resolution=.05)
+    scanner = ScanSimulator2D(3, np.pi / 2)
+    scanner.set_map(str(path), ".png", map_data=load_map(MapLoader(), path))
+    # Both sides of the bin center must select the same due-west beam.
+    for offset in (-1e-10, 0., 1e-10):
+        pose = np.array([25.025, .225, np.pi + offset])
+        assert scanner.scan(pose, None)[1] == pytest.approx(25.025 - 101 * .05)
+
+
+def test_fractional_direction_wraps_and_preserves_metric_distance():
+    scanner = ScanSimulator2D(3, np.pi / 2, theta_dis=8)
+    # Halfway between the last and first bins, the ray reaches the right
+    # edge before the bottom. Interpolating without normalization is too long.
+    distance = trace_ray(1., 2., 7.5, scanner.sines, scanner.cosines, scanner.eps,
+                         0., 0., 1., 0., 4, 4, 1., np.full((4, 4), 99.), 30.)
+    assert distance == pytest.approx(3. / np.cos(np.pi / 8))

@@ -712,7 +712,10 @@ class OnPolicyTrainer:
         result["perf/compilation/cuda_graphs"] = False
         result["perf/compilation/gae_deactivate_vmap"] = compilation["critic"]
         if compilation["actor"] or compilation["critic"]:
-            result.update({"perf/compilation/" + key: value for key, value in compilation_metrics().items()})
+            counters = self._final_compilation_metrics
+            if counters is None:
+                counters = compilation_metrics()
+            result.update({"perf/compilation/" + key: value for key, value in counters.items()})
             result["perf/compilation/first_call_includes_execution"] = True
             result["perf/compilation/first_call_excludes_backward_and_later_recompiles"] = True
         result["perf/end_to_end_env_steps_per_second"] = result["perf/environment_steps_per_second"]
@@ -1155,6 +1158,7 @@ class OnPolicyTrainer:
 
     def train(self, n_episodes=0, *, total_steps=None, finalize=True):
         self._run_started, self._run_finished = time.perf_counter(), None
+        self._final_compilation_metrics = None
         self._process_placement = cpu_placement()
         self._process_placement.pop("cpu_topology")
         self._collection_batches = self._last_collection_batch_frames = 0
@@ -1550,6 +1554,11 @@ class OnPolicyTrainer:
             shutdown_started = time.perf_counter()
             try:
                 if collector is not None:
+                    # The collector may own the only CPU copy of a CUDA actor.
+                    # Snapshot scalar counters while its weak references are live.
+                    if self.centralized_collection and getattr(self.agent, "compilation_config", {}).get("actor"):
+                        from agents.common.compilation import compilation_metrics
+                        self._final_compilation_metrics = compilation_metrics()
                     collector.shutdown()
                     if self.measure_collector_startup:
                         self.collector_startup["shutdown_returned"] = True

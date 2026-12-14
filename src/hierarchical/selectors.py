@@ -1,5 +1,7 @@
-"""Baseline selectors. Geometry annotations are privileged diagnostics only."""
+"""Deterministic and stochastic baselines for frozen driving skills."""
 from dataclasses import dataclass
+from math import ceil
+
 import numpy as np
 
 from hierarchical.composition import (CompositionExecution, coefficient_transform, composition_initialization,
@@ -102,6 +104,160 @@ class GeometrySelector:
         return self.fallback
 
 
+class PreviewGeometrySelector:
+    """Classify the first significant turn or turn pair in a centerline preview."""
+
+    # Starting points measured on the Phase5 V2 specialist training tracks.
+    DEFAULT_THRESHOLDS = {
+        'turn_curvature_inv_m': .04,
+        'straight_max_heading_rad': .18,
+        'turn_min_heading_rad': .25,
+        'sweeper_min_length_m': 4.2,
+        'sweeper_max_curvature_inv_m': .16,
+        'hairpin_min_heading_rad': 1.75,
+        'hairpin_min_mean_curvature_inv_m': .15,
+        'hairpin_max_mean_curvature_inv_m': .38,
+        'hairpin_max_length_m': 13.,
+        'opposing_min_peak_curvature_inv_m': .12,
+        'opposing_max_gap_m': 2.4,
+        'chicane_max_spacing_m': 4.25,
+        'chicane_min_curvature_rate_inv_m2': .17,
+        's_curve_min_spacing_m': 4.4,
+        's_curve_max_curvature_rate_inv_m2': .41,
+    }
+
+    def __init__(self, skills, config):
+        self.ids = {entry['name']: entry['id'] for entry in skills}
+        self.names = {entry['id']: entry['name'] for entry in skills}
+        self.distance = config.get('distance_m', 12.)
+        self.spacing = config.get('spacing_m', .6)
+        self.anticipation = config.get('anticipation_seconds', 0.)
+        self.max_anticipation = config.get('max_anticipation_m', 4.)
+        self.confirmations = config.get('switch_confirmations', 2)
+        if (any(type(value) not in (int, float) or not np.isfinite(value) or value <= 0
+                for value in (self.distance, self.spacing)) or self.spacing >= self.distance):
+            raise ValueError('Preview geometry requires 0 < spacing_m < distance_m')
+        if any(type(value) not in (int, float) or not np.isfinite(value) or value < 0
+               for value in (self.anticipation, self.max_anticipation)):
+            raise ValueError('Preview geometry anticipation must be finite and nonnegative')
+        if type(self.confirmations) is not int or self.confirmations < 1:
+            raise ValueError('Preview geometry switch_confirmations must be a positive integer')
+        overrides = config.get('thresholds', {})
+        if (not isinstance(overrides, dict) or overrides.keys() - self.DEFAULT_THRESHOLDS.keys()
+                or any(type(value) not in (int, float) or not np.isfinite(value) or value <= 0
+                       for value in overrides.values())):
+            raise ValueError('Preview geometry thresholds must use known names and finite positive values')
+        self.thresholds = {**self.DEFAULT_THRESHOLDS, **overrides}
+        self.active = self.pending = None
+        self.pending_count = 0
+        self.last_fallback_reason = None
+        self.last_diagnostics = None
+
+    def select(self, *, geometry, position, speed):
+        reason, features, confidence = None, {}, 0.
+        family = 'base'
+        if geometry is None:
+            reason = 'missing_preview_geometry'
+        elif not np.isfinite(position).all() or not np.isfinite(speed):
+            reason = 'invalid_vehicle_state'
+        else:
+            lead = min(self.max_anticipation, max(0., float(speed)) * self.anticipation)
+            distance = self.distance + lead
+            count = ceil(distance / self.spacing)
+            spacing = distance / count
+            preview = geometry.preview(position, count, spacing=spacing)
+            curvature, width = preview['curvature'], preview['width']
+            if not np.isfinite(curvature).all() or not np.isfinite(width).all() or np.any(width <= 0):
+                reason = 'invalid_preview'
+            else:
+                family, confidence, reason, features = self._classify(curvature, spacing)
+                features.update(preview_distance_m=distance, sample_spacing_m=spacing,
+                                anticipation_m=lead, forward_speed_m_s=float(speed),
+                                min_width_m=float(width.min()), mean_width_m=float(width.mean()))
+        candidate = self.ids.get(family, self.ids['base'])
+        if family not in self.ids:
+            reason = 'missing_bank_skill'
+        if candidate != self.pending:
+            self.pending, self.pending_count = candidate, 0
+        self.pending_count += 1
+        if self.active is None or not features or self.pending_count >= self.confirmations:
+            self.active = candidate
+        self.last_fallback_reason = reason
+        self.last_diagnostics = {
+            'classified_specialist': family, 'selected_specialist': self.names[self.active],
+            'confidence': confidence, 'fallback_reason': reason,
+            'hysteresis_held': self.active != candidate, 'features': features,
+        }
+        return self.active
+
+    def _classify(self, curvature, spacing):
+        t = self.thresholds
+        magnitude = np.abs(curvature)
+        curvature_rate = np.abs(np.diff(curvature)) / spacing
+        peak = float(magnitude.max())
+        absolute_heading = float(magnitude.sum()) * spacing
+        signs = np.where(magnitude >= t['turn_curvature_inv_m'], np.sign(curvature), 0)
+        boundaries = np.r_[0, np.flatnonzero(np.diff(signs)) + 1, len(curvature)]
+        turns = []
+        for start, end in zip(boundaries[:-1], boundaries[1:]):
+            if signs[start] == 0:
+                continue
+            heading = float(magnitude[start:end].sum()) * spacing
+            if heading >= t['turn_min_heading_rad']:
+                turns.append((int(start), int(end), heading))
+        features = {
+            'peak_curvature_inv_m': peak,
+            'signed_heading_rad': float(curvature.sum()) * spacing,
+            'absolute_heading_rad': absolute_heading,
+            'sign_reversals': sum(int(signs[a[0]] != signs[b[0]]) for a, b in zip(turns, turns[1:])),
+            'max_curvature_rate_inv_m2': float(curvature_rate.max()),
+        }
+        straight = max(peak / t['turn_curvature_inv_m'], absolute_heading / t['straight_max_heading_rad'])
+        if straight <= 1.:
+            return 'straight', 1. - .5 * straight, None, features
+        if not turns:
+            return 'base', 0., 'insufficient_turn_evidence', features
+
+        start, end, heading = turns[0]
+        length = (end - start) * spacing
+        turn_peak = float(magnitude[start:end].max())
+        mean = heading / length
+        features.update(first_turn_start_m=(start + 1) * spacing, first_turn_length_m=length,
+                        first_turn_heading_rad=heading, first_turn_peak_curvature_inv_m=turn_peak,
+                        first_turn_mean_curvature_inv_m=mean)
+        hairpin = min(heading / t['hairpin_min_heading_rad'], mean / t['hairpin_min_mean_curvature_inv_m'],
+                      t['hairpin_max_length_m'] / length)
+        if hairpin >= 1.:
+            curvature_margin = t['hairpin_max_mean_curvature_inv_m'] / mean
+            if curvature_margin < 1.:
+                return 'base', 0., 'hairpin_curvature_out_of_range', features
+            return 'hairpin', min(.5 * hairpin, .5 * curvature_margin, 1.), None, features
+
+        if len(turns) > 1 and signs[start] != signs[turns[1][0]]:
+            next_start, next_end, next_heading = turns[1]
+            gap = (next_start - end) * spacing
+            separation = (next_start + next_end - start - end) * spacing / 2
+            rate = float(curvature_rate[start:next_end - 1].max())
+            pair_peak = min(turn_peak, float(magnitude[next_start:next_end].max()))
+            features.update(turn_spacing_m=separation, turn_gap_m=gap, second_turn_heading_rad=next_heading,
+                            opposing_curvature_rate_inv_m2=rate, opposing_min_peak_curvature_inv_m=pair_peak)
+            if gap <= t['opposing_max_gap_m']:
+                evidence = pair_peak / t['opposing_min_peak_curvature_inv_m']
+                chicane = min(evidence, t['chicane_max_spacing_m'] / separation,
+                              rate / t['chicane_min_curvature_rate_inv_m2'])
+                s_curve = min(evidence, separation / t['s_curve_min_spacing_m'],
+                              t['s_curve_max_curvature_rate_inv_m2'] / max(rate, 1e-8))
+                if chicane >= 1. and s_curve < 1.:
+                    return 'chicane', min(.5 * chicane, 1.), None, features
+                if s_curve >= 1. and chicane < 1.:
+                    return 's_curve', min(.5 * s_curve, 1.), None, features
+                return 'base', 0., 'ambiguous_opposing_turns', features
+
+        sweeper = min(length / t['sweeper_min_length_m'], t['sweeper_max_curvature_inv_m'] / turn_peak)
+        if sweeper >= 1.:
+            return 'sweeper', min(.5 * sweeper, 1.), None, features
+        return 'base', 0., 'unclassified_single_turn', features
+
 
 class CompositionSelector:
     """State-independent execution coefficients, with a private stream for random selection."""
@@ -203,6 +359,8 @@ def make_selector(config, skills, seed=0, *, composition=None, layers=()):
         if type(fallback) is not int or not 0 <= fallback < len(skills):
             raise ValueError('Invalid geometry fallback skill')
         return GeometrySelector(skills, config.get('anticipation', 1.0), fallback)
+    if kind == 'preview_geometry':
+        return PreviewGeometrySelector(skills, config.get('preview_geometry', {}))
     raise ValueError(f'Unknown hierarchical selector: {kind}')
 
 
