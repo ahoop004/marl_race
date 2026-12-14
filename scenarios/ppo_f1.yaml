@@ -1,0 +1,9 @@
+# @package _global_
+defaults:
+- ppo_l1
+- override /adaptation: full_finetune
+- _self_
+phase2:
+  id: F1
+experiment:
+  name: F1-straight-full-s${experiment.seed}

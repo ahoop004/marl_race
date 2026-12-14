@@ -10,6 +10,8 @@ AXES = {
     "perf": "train/environment_steps",
     "eval": "eval/environment_steps",
     "cl": "cl/global_steps",
+    "adaptation": "eval/environment_steps",
+    "transfer": "eval/environment_steps",
 }
 
 CORE = (
@@ -82,6 +84,8 @@ class MetricPolicy:
                          "train/map/*", "train/episodes/*", "eval/map/*", "eval/best_*",
                          "eval/policy_version", "eval/clean_completion_rate", "eval/earned_normalized_progress",
                          "eval/successful_lap_time_s")
+        if scenario.get("phase2"):
+            patterns += ("adaptation/*", "transfer/*")
         self._names = set(patterns)
         self._patterns = tuple(pattern for pattern in patterns if "*" in pattern)
 

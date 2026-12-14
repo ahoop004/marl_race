@@ -384,6 +384,7 @@ class EvaluationCheckpointHook(CheckpointHook):
         configuration: Optional[Dict[str, Any]] = None,
         background: Optional[BackgroundSelectionEvaluator] = None,
         recovery_checkpoint: Optional[CheckpointHook] = None,
+        backbone=None,
     ) -> None:
         if selection_strategy not in EVALUATION_STRATEGIES:
             raise ValueError(f"Unknown checkpoint selection strategy: {selection_strategy!r}")
@@ -406,6 +407,9 @@ class EvaluationCheckpointHook(CheckpointHook):
         self._policy_version = 0
         self._background = background
         self._recovery_checkpoint = recovery_checkpoint
+        self._backbone = backbone
+        self._transfer = {}
+        self._started = time.perf_counter()
         self._pending = deque()
         self._active = False
         if console is not None and selection_strategy == "team_completion":
@@ -425,12 +429,16 @@ class EvaluationCheckpointHook(CheckpointHook):
     def state_dict(self):
         return {"best_score": self._best_score, "evaluation_count": self._evaluation_count,
                 "evaluation_seconds": self.evaluation_seconds,
+                **({"transfer": self._transfer, "training_seconds": time.perf_counter() - self._started}
+                   if self._backbone is not None else {}),
                 **({"pending_evaluations": list(self._pending)} if self._background is not None else {})}
 
     def load_state_dict(self, state):
         self._best_score = state["best_score"]
         self._evaluation_count = state["evaluation_count"]
         self.evaluation_seconds = state["evaluation_seconds"]
+        self._transfer = state.get("transfer", {})
+        self._started = time.perf_counter() - state.get("training_seconds", 0.)
         if self._background is not None:
             self._pending = deque(state.get("pending_evaluations", ()))
             self._restore_evaluation_outputs()
@@ -453,6 +461,7 @@ class EvaluationCheckpointHook(CheckpointHook):
                     offset += len(line)
                     records.append(json.loads(line))
         if records:
+            self._transfer = records[-1].get("transfer", {})
             self._evaluation_count = max(self._evaluation_count, records[-1].get("evaluation_index", len(records)))
             self.evaluation_seconds = max(self.evaluation_seconds, records[-1]["evaluation_seconds_total"])
         best = self._dir / "best.pt"
@@ -557,9 +566,16 @@ class EvaluationCheckpointHook(CheckpointHook):
                 self._pending.append(dict(environment_steps=self._environment_steps,
                                           policy_version=self._policy_version, snapshot_sha256=checkpoint_sha256(path),
                                           evaluation_queued_unix=time.time(), evaluation_queue_depth=len(self._pending) + 1))
+                if self._backbone is not None:
+                    self._pending[-1]["adaptation"] = dict(self._diagnostics(), checkpoint_bytes=path.stat().st_size)
                 if self._recovery_checkpoint is not None:
                     self._recovery_checkpoint.request_recovery_checkpoint()
             self._next_evaluation_step = (self._environment_steps // self._evaluate_every_steps + 1) * self._evaluate_every_steps
+
+    def _diagnostics(self):
+        from training.transfer import adaptation_metrics
+        return adaptation_metrics(self._agent, self._backbone, self._trainer.checkpoint_progress(),
+                                  max(1e-9, time.perf_counter() - self._started))
 
     def _start_evaluation(self):
         if self._pending and not self._active:
@@ -660,6 +676,12 @@ class EvaluationCheckpointHook(CheckpointHook):
             "is_best": is_best,
             **summary,
         }
+        if self._backbone is not None:
+            from training.transfer import transfer_metrics
+            diagnostics = self._pending[0]["adaptation"] if self._background else self._diagnostics()
+            self._transfer = transfer_metrics(self._transfer, score, score if is_best else self._best_score,
+                                               environment_steps, self._evaluate_every_steps)
+            record.update(transfer=self._transfer, adaptation=dict(diagnostics, evaluation_seconds=self.evaluation_seconds))
         if self._trainer is not None:
             record["recorded_unix"] = time.time()
             record["training_attempt"] = os.environ.get("RAY_TUNE_ATTEMPT_PATH")
@@ -684,6 +706,8 @@ class EvaluationCheckpointHook(CheckpointHook):
             if completed_episodes is not None:
                 scalar_metrics["eval/training_episode"] = completed_episodes
             scalar_metrics["eval/environment_steps"] = environment_steps
+            for group in ("transfer", "adaptation"):
+                scalar_metrics.update({f"{group}/{k}": v for k, v in record.get(group, {}).items()})
             if self._selection_strategy == "clean_progress":
                 best = score if is_best else self._best_score
                 scalar_metrics.update({"eval/policy_version": policy_version,

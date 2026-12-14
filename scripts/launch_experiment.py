@@ -183,10 +183,16 @@ def prepare_configs(args, cpu_count):
     overrides = cli_overrides(args)
     template = compose_configuration(args.scenario, overrides)
     items, configs = work_items(template), {}
+    planning = getattr(args, "plan", False)
     sources = set()
     for name, item_overrides in items.items():
         config = load_and_expand_scenario(args.scenario, overrides=[*overrides, *item_overrides])
         source = args.source or config["adaptation"].get("checkpoint")
+        if "phase2" in config:
+            pin = args.root.parent / "source/p0.pt"
+            source = args.source or pin
+            if Path(source) != pin or (not planning and args.root.name != config["phase2"]["id"]):
+                raise ValueError("Phase 2 expects ROOT/ID and ROOT/source/p0.pt")
         if source:
             source = Path(source).expanduser().resolve()
             sources.add(str(source))
@@ -196,6 +202,11 @@ def prepare_configs(args, cpu_count):
                 f"adaptation.checkpoint={json.dumps(snapshot)}",
                 f"paths.pretrained_checkpoint={json.dumps(snapshot)}"])
             config["experiment"]["checkpoint"] = snapshot
+            if "phase2" in config and not planning:
+                identity = json.loads(source.with_suffix(".json").read_text())["snapshot"]
+                if identity["path"] != str(source) or sha256(source) != identity["sha256"]:
+                    raise ValueError("Phase 2 pin changed or moved")
+                config["phase2"]["source_sha256"] = identity["sha256"]
         config["environment"]["render"] = False
         config["checkpoint"]["resume"] = None
         config = resolve_collectors(config, cpu_count)
@@ -265,6 +276,9 @@ def prepare_manifest(args, cpu_count):
                     temporary.replace(snapshot)
                 snapshot.chmod(snapshot.stat().st_mode & ~0o222)
                 source_record = {"path": str(snapshot), "original": str(original), "sha256": sha256(snapshot)}
+            for config in configs.values():
+                if "phase2" in config and config["phase2"]["source_sha256"] != source_record["sha256"]:
+                    raise ValueError("Phase 2 snapshot differs from the pinned source")
             revision = source_revision(REPO)
             data = dict(version=1, allocation=os.environ.get("SLURM_JOB_ID"), root=str(root),
                         git_commit=None if legacy else revision["commit"], git_dirty=None if legacy else revision["dirty"],
@@ -278,6 +292,10 @@ def prepare_manifest(args, cpu_count):
             raise ValueError("Frozen source checkpoint content changed; restore the original snapshot")
         for name, config in data["items"].items():
             source = config["adaptation"].get("checkpoint")
+            if "phase2" in config:
+                digest = config["phase2"]["source_sha256"]
+                if digest != data["source"]["sha256"] or digest != sha256(root.parent / "source/p0.pt"):
+                    raise ValueError("Experiment does not match the pinned P0")
             if source and (data["source"] is None or source != data["source"]["path"]):
                 raise ValueError(f"{name}: frozen source path differs from the root snapshot")
         return data
@@ -364,6 +382,21 @@ def run_item(args, name, config, identity):
             if any(p.name != ".training.lock" for p in out.iterdir()):
                 raise ValueError(f"{out}: missing original launch_config.yaml; refusing to overwrite history")
             atomic_yaml(frozen, config)
+        extension = out / "extension.yaml"
+        if getattr(args, "extend_specialist", False) or ("phase2" in config and extension.exists()):
+            if (not args.resume or not config.get("phase2", {}).get("family") or not latest.exists()
+                    or config["experiment"]["total_steps"] != 6144000
+                    or config["training_defaults"]["lr_schedule"] != "constant"):
+                raise ValueError("Extension requires a resumable Phase 2 specialist")
+            if not extension.exists():
+                if not completed(out, config):
+                    raise ValueError("Finish the original specialist budget first")
+                atomic_yaml(extension, {"total_steps": 12288000})
+            config = deepcopy(config)
+            config["experiment"]["total_steps"] = 12288000
+            marker = out / "completed.json"
+            if marker.exists() and not (out / "completed_6144000.json").exists():
+                marker.rename(out / "completed_6144000.json")
         if args.resume and completed(out, config):
             print(f"{name}: already completed; skipping", flush=True)
             return
@@ -378,6 +411,8 @@ def run_item(args, name, config, identity):
                    "--output-dir", str(out), "--run-id", run_id, "--no-render"]
         if args.resume and latest.exists():
             command += ["--resume", str(latest)]
+            if "phase2" in config and extension.exists():
+                command += ["--total-steps", "12288000"]
         elif args.resume:
             # Initialization can fail before the first recovery checkpoint. Keep
             # its artifacts before run.py opens fresh CSV/config output files.
@@ -421,6 +456,7 @@ def main(argv=None):
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--source", type=Path, help="Source to freeze; defaults to the scenario checkpoint")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--extend-specialist", action="store_true")
     parser.add_argument("--allow-code-change", action="store_true",
                         help="Explicitly accept unproven training-code compatibility on recovery; preserves frozen settings")
     parser.add_argument("--set", dest="overrides", action="append", default=[])
@@ -438,6 +474,8 @@ def main(argv=None):
     parser.add_argument("--verify-allocation", action="store_true", help="Verify the assigned work item before training")
     args = parser.parse_args(argv)
     args.root = args.root.expanduser().resolve()
+    if args.extend_specialist and not args.resume:
+        parser.error("--extend-specialist requires --resume")
     if not args.scenario and not args.resume:
         parser.error("New experiments require --scenario")
     if args.allow_code_change and not args.resume:

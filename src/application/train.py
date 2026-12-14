@@ -42,6 +42,9 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     env_cfg = scenario["environment"]
     trainable_ids = list(roles.policy_agents)
     unified = scenario.get("protocol") == "ppo-unified-v1"
+    phase = scenario.get("phase2")
+    if phase and not unified:
+        raise ValueError("Phase 2 requires the unified protocol")
     if unified:
         p = scenario["training_defaults"]
         slots = exp_cfg["parallel_envs"] * exp_cfg["envs_per_worker"]
@@ -49,7 +52,16 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
                 or p["frames_per_batch"] % slots or p["n_steps"] % p["frames_per_batch"]
                 or total_steps % p["n_steps"] or p["n_steps"] % p["batch_size"]):
             raise ValueError("Unified PPO needs aligned grouped process collection and whole updates")
-        if args.checkpoint or getattr(args, "pretrained_actor", None) or scenario["adaptation"]["mode"] != "scratch":
+        if phase:
+            from application.phase2 import pinned_source
+            source = Path(scenario["adaptation"]["checkpoint"])
+            if (source.name != "source.pt" or source.parent.name != phase["id"]
+                    or getattr(args, "pretrained_actor", None) or not phase["source_sha256"]):
+                raise ValueError("Use launch_experiment.py with a pinned Phase 2 root")
+            backbone = pinned_source(source.parent.parent)
+            if backbone["_identity"]["sha256"] != phase["source_sha256"]:
+                raise ValueError("Phase 2 P0 identity changed")
+        elif args.checkpoint or getattr(args, "pretrained_actor", None) or scenario["adaptation"]["mode"] != "scratch":
             raise ValueError("P0–P4 require scratch initialization or recovery")
     resume_path = scenario.get("checkpoint", {}).get("resume")
     resume_path = resolve_checkpoint_path(resume_path, operation="resume") if resume_path else None
@@ -222,6 +234,12 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         learner.initialize_from_checkpoint(pretrained_actor_path, scope=scenario["adaptation"]["load_scope"],
             observation_extension=params.get("pretrained_actor_observation_extension"))
         console.print_info(f"Initialized MAPPO actors from checkpoint: {pretrained_actor_path}")
+    if phase:
+        if (learner.source_checkpoint or {}).get("sha256") != phase["source_sha256"]:
+            raise ValueError("Phase 2 learner does not originate from pinned P0")
+        if not resume_payload:
+            # Adapter construction consumes draws independently of environment scheduling.
+            seed_process(exp_cfg["seed"])
     tune_metadata = wandb_cfg.get("tune")
     expected_source = tune_metadata.get("source_sha256") if isinstance(tune_metadata, dict) else None
     if expected_source and (learner.source_checkpoint or {}).get("sha256") != expected_source:
@@ -393,8 +411,11 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
                                                           device=device)
                 resources.callback(background.close)
                 evaluator = None
-                episodes = resolve_evaluation_protocol(scenario, "selection")["episodes"]
-                console.print_info(f"Selection evaluation: {episodes} fixed-seed races in a background process "
+                validation_episodes = resolve_evaluation_protocol(scenario, "selection")["episodes"]
+                if not phase:
+                    # Preserve the historical budget field in pre-Phase 2 snapshots.
+                    episodes = validation_episodes
+                console.print_info(f"Selection evaluation: {validation_episodes} fixed-seed races in a background process "
                                    f"with policy inference on {device}")
             else:
                 evaluator = create_selection_evaluator(algorithm, scenario, scenario_dir, spec, params)
@@ -410,6 +431,7 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
                 evaluate_every_steps=eval_cfg.get("every_steps"), provenance=provenance,
                 console=console, wandb_logger=wandb_logger, configuration=scenario, background=background,
                 recovery_checkpoint=recovery_checkpoint,
+                backbone=backbone["models"]["actor"] if phase else None,
             ))
         if continual_enabled:
             if unified:
@@ -454,7 +476,11 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     if primary and (trainer.measure_services or trainer.measure_stages or trainer.measure_mpc or trainer.measure_hybrid
                     or trainer.measure_collector_startup):
         # Include end-of-run service work, especially latest/final checkpoint saves.
-        csv_logger.save_summary({**trainer.checkpoint_progress(), **trainer.service_metrics(),
+        extra = {}
+        if phase:
+            extra["checkpoint_bytes"] = {p.name: p.stat().st_size for p in Path(output_dir).glob("*.pt")}
+            extra["phase2"] = phase
+        csv_logger.save_summary({**extra, **trainer.checkpoint_progress(), **trainer.service_metrics(),
                                  **trainer.performance_metrics(),
                                  **({"mpc_profile": trainer.mpc_summary()} if trainer.measure_mpc else {}),
                                  **({"hybrid_profile": trainer.hybrid_summary()} if trainer.measure_hybrid else {})})

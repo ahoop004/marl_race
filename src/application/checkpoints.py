@@ -39,6 +39,8 @@ def validate_resume_experiment(metadata, scenario):
     from utils.torch_io import validate_checkpoint_compatibility
     from copy import deepcopy
     stored = deepcopy(metadata["configuration"])
+    if stored.get("phase2") != scenario.get("phase2"):
+        raise ValueError("Recovery requires the same Phase 2 experiment, family and P0 hash")
     if not stored:
         raise ValueError("Application resume requires a fully resolved experiment configuration")
     # Legacy snapshots predate behavior versioning. Check every recorded

@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+- /ppo_p1
+- /phase2
+- override /adaptation: ppo_lora
+- _self_
+experiment:
+  total_steps: 6144000
+evaluation:
+  every_steps: 614400
+  episodes: 20
+checkpoint:
+  milestones: [1228800, 2457600, 3686400, 4915200, 6144000]

@@ -259,6 +259,9 @@ def apply_map_split(
     return apply_map_bundle(env_config, chosen)
 
 
+SPECIALISTS = ("straight", "sweeper", "hairpin", "chicane", "s_curve")
+
+
 def unified_maps(config):
     """Pin manifest membership and proposed geometry order at composition time."""
     import hashlib
@@ -266,6 +269,20 @@ def unified_maps(config):
     from utils.characteristics import load_characteristics
 
     maps, env = config["maps"], config["environment"]
+    phase = config.get("phase2")
+    family = None
+    if phase is not None:
+        code = phase.get("id", "")
+        expected = {f"{prefix}{i}": name for prefix in "LF" for i, name in enumerate(SPECIALISTS, 1)}
+        expected.update({f"P{i}": None for i in range(5, 9)})
+        family = phase["family"]
+        mode = "lora" if code.startswith("L") else "full_finetune"
+        if (code not in expected or family != expected[code] or config["adaptation"]["mode"] != mode
+                or maps["train"] == ["circle_map"] or config["evaluation"].get("final_test") is not None):
+            raise ValueError("Invalid Phase 2 identity, adaptation or map protocol")
+        if family and (config.get("continual") or not env["epoch_shuffle"]
+                       or env["map_pick"] != "round_robin" or env["map_cycle"] != "per_episode"):
+            raise ValueError("Specialists require shuffled per-episode round robin")
     if maps["train"] == ["circle_map"]:
         if env["map_bundles_train"] != maps["train"] or env["map_bundles_eval"] != maps["train"]:
             raise ValueError("Circle environment must use circle only")
@@ -278,9 +295,16 @@ def unified_maps(config):
     rows = manifest["accepted"]
     if len(set(r["map"] for r in rows)) != 60 or len(set(r["slot_id"] for r in rows)) != 60:
         raise ValueError("Invalid generated dataset membership")
+    if family:
+        rows = [r for r in rows if r["target_family"] == family and r["generation_mode"] == "specialist"]
+        if (len(rows) != 6 or [r["map"] for r in rows] != maps["available"] or env["map_bundles"] != maps["available"]
+                or any(not (root / r["map"]).is_file() for r in rows)):
+            raise ValueError("Specialist bundles differ from the manifest")
     for key, split, counts in (("train", "train", (20, 20)), ("selection", "validation", (5, 3)),
                                ("final_test", "test", (5, 7))):
         subset = [r for r in rows if r["split"] == split]
+        if family:
+            counts = (4 if key == "train" else 1, 0)
         if ([r["map"] for r in subset] != maps[key] or
                 tuple(sum(r["generation_mode"] == mode for r in subset)
                       for mode in ("specialist", "composite")) != counts):

@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+- ppo_p2
+- /phase2
+- override /adaptation: full_finetune
+- _self_
+phase2:
+  id: P6
+experiment:
+  name: P6-sequential-finetune-s${experiment.seed}

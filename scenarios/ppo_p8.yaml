@@ -1,0 +1,10 @@
+# @package _global_
+defaults:
+- ppo_p4
+- /phase2
+- override /adaptation: full_finetune
+- _self_
+phase2:
+  id: P8
+experiment:
+  name: P8-gated-rehearsal-finetune-s${experiment.seed}
