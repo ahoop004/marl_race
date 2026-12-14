@@ -612,6 +612,9 @@ class EvaluationCheckpointHook(CheckpointHook):
 
     def _evaluate_checkpoint(self, completed_episodes: Optional[int]) -> None:
         started = time.perf_counter()
+        if getattr(self._evaluator, "trace_context", None):
+            self._evaluator.trace_context.update(output=self._dir, checkpoint=f"policy_{self._policy_version}",
+                                                 run_id=self._provenance.get("run_id", self._dir.name))
         summary = (self._trainer.measure_service("evaluation", self._evaluator.evaluate)
                    if self._trainer is not None else self._evaluator.evaluate())
         self._record_evaluation(summary, time.perf_counter() - started, completed_episodes,

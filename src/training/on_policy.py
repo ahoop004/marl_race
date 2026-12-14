@@ -1,5 +1,6 @@
 """Synchronous TorchRL collection and the shared PPO/MAPPO update loop."""
 import time
+from collections import Counter
 import json
 import math
 import sys
@@ -62,6 +63,7 @@ class OnPolicyTrainer:
         self._distributed_stop = False
         self._distributed_checkpoint = None
         self.rank_metrics = {}
+        self.routing_counts = Counter()
         if type(parallel_envs) is not int or parallel_envs < 1:
             raise ValueError("parallel_envs must be a positive integer")
         if type(envs_per_worker) is not int or envs_per_worker < 1:
@@ -671,6 +673,8 @@ class OnPolicyTrainer:
 
     def _receive_worker_profile(self, worker, packet):
         self.worker_metrics[worker] = packet["process"]
+        if "routing" in packet:
+            self.routing_counts.update(packet["routing"])
         self._merge_profile(self.inference_profile[self._timing_phase], packet.get("inference", {}))
         for name in ("stage_seconds", "stage_calls", "scope_seconds"):
             target = getattr(self, "worker_" + name)
@@ -1229,6 +1233,16 @@ class OnPolicyTrainer:
                     names = ("train/rollout_steps", "train/rollout_agent_samples")
                     totals = self.distributed.sum([updated[name] for name in names]).tolist()
                     updated.update(zip(names, totals))
+                if getattr(self.task, "training_counts", None) is not None:
+                    from metrics.routing import summarize
+                    local = self.routing_counts if process else self.task.training_counts
+                    totals = Counter()
+                    for packet in self.distributed.gather(local) if self.distributed else (local,):
+                        totals.update(packet)
+                    local.clear()
+                    stats = (summarize(totals, self.task.bank.manifest, self.task.action_contract.layers)
+                             if getattr(self.task, "hierarchical", False) else summarize(totals))
+                    updated.update({"train/routing/" + key: value for key, value in stats.items()})
                 self._updates += 1
                 self._optimizer_steps += int(updated["train/optimizer_steps"])
                 decisions, physics, samples = self._rate_counters()[:3]

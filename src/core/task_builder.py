@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from copy import deepcopy
 from pathlib import Path
 
@@ -59,6 +60,7 @@ def create_race_task(scenario, *, scenario_dir=None, mode="train", render_mode=N
             env, policy_agents=ids, fixed_controllers=controllers, obs_composers=obs,
             reward_composers=rewards, action_composers=actions, action_repeat=repeat,
         )
+        task.diagnostics = scenario.get("diagnostics", {})
         if hierarchy.get("enabled", False):
             from hierarchical.bank import shared_adapter_bank, shared_residual_bank
             from hierarchical.composition import hierarchical_action_spec
@@ -75,6 +77,8 @@ def create_race_task(scenario, *, scenario_dir=None, mode="train", render_mode=N
             validate_checkpoint_compatibility(bank.metadata["contracts"]["actions"], {
                 "contract": ll_params["_action_contract"]})
             task = HierarchicalTask(task, bank, config, evaluation=evaluation)
+        elif not evaluation and task.diagnostics.get("training_aggregates"):
+            task.training_counts = Counter()
         return task
     except BaseException:
         env.close()

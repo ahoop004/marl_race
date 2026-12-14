@@ -21,7 +21,15 @@ _ENTROPY_FIELDS = (*ENTROPY_SETTINGS, 'routing_entropy_divisor')
 
 
 def records(report):
-    return [episode.get('race_record', episode) for episode in report['episode_results']]
+    races = [episode.get('race_record', episode) for episode in report['episode_results']]
+    for race in races:
+        hierarchy = race.get('hierarchical')
+        if hierarchy and 'routing_summary' in race and 'trajectory' not in hierarchy:
+            from training.routing_export import read_traces
+            key = 'composition_trajectory' if hierarchy.get('routing_type') == 'composition' else 'skill_trajectory'
+            for name, rows in read_traces(race['routing_summary']):
+                hierarchy['trajectory' if name == 'execution_steps' else key] = rows
+    return races
 
 
 def _fingerprint(value):

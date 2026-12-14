@@ -301,6 +301,9 @@ class ContinualHook(TrainingHook):
 
     def _evaluation_scenario(self, name, episodes):
         evaluation = deepcopy(self.scenario)
+        if evaluation.get("diagnostics", {}).get("evaluation_traces"):
+            evaluation["_trace_context"] = dict(output=str(self.output),
+                checkpoint=f"step_{self._trainer.collected_steps}")
         bundle = self.validation[name]
         evaluation["maps"]["selection"] = [bundle]
         evaluation["evaluation"]["episodes"] = episodes

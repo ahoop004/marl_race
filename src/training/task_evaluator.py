@@ -14,6 +14,7 @@ class TaskEvaluator:
         if isinstance(episodes, bool) or not isinstance(episodes, int) or episodes < 1:
             raise ValueError("Evaluation episodes must be a positive integer")
         self.task = task
+        self.trace_context = {}
         self.trainable_ids = list(task.possible_agents)
         self.episodes, self.base_seed = episodes, int(base_seed)
         self.protocol_name, self.reward_mapping = protocol_name, reward_mapping
@@ -33,6 +34,7 @@ class TaskEvaluator:
             reward_mapping=self.reward_mapping, completion=self.completion,
             render=getattr(self, "render", False),
             include_rewards=False, inference_policy=self.agent,
+            trace_context={**self.trace_context, "evaluation": protocol} if self.trace_context else None,
         )
         physics = ({"seed": self.base_seed + episode, "map_bundle": result.map_id,
                     "physics": result.physics} if result.physics is not None else None)

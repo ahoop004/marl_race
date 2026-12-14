@@ -2,6 +2,7 @@
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import partial
+from collections import Counter
 from types import SimpleNamespace
 from contextlib import ExitStack
 import time
@@ -186,6 +187,10 @@ def worker_collection_report():
                                for environment, reports in _worker_reports.items()
                                if reports.batch_events})
     for reports in _worker_reports.values():
+        counts = getattr(reports.trainer.task, "training_counts", None)
+        if counts is not None:
+            packet.setdefault("routing", Counter()).update(counts)
+            counts.clear()
         profiler = reports.profiler
         if profiler is not None:
             for name in ("stage_seconds", "stage_calls", "scope_seconds", "mpc_totals", "hybrid_totals"):

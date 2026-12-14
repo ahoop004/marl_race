@@ -246,6 +246,16 @@ def _run_evaluation(
     run_id = args.run_id or resolve_run_id(
         scenario_name=exp_cfg.get("name"), algorithm=f"{algorithm}-eval", seed=base_seed)
     output_dir = Path(args.output_dir) if args.output_dir else Path(scenario.get("paths", {}).get("output_root", "outputs")) / exp_cfg.get("name", "unnamed") / "evaluation" / run_id
+    if scenario.get("diagnostics", {}).get("evaluation_traces"):
+        from uuid import uuid4
+        # Claim a fresh directory even for concurrent invocations with the same run ID.
+        output_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            if (output_dir / "evaluation_report.json").exists():
+                raise FileExistsError
+            (output_dir / "routing").mkdir()
+        except FileExistsError:
+            output_dir = output_dir / ("evaluation_" + uuid4().hex)
     output_dir.mkdir(parents=True, exist_ok=True)
     from omegaconf import OmegaConf
     OmegaConf.save(OmegaConf.create(scenario), output_dir / "resolved_config.yaml")
@@ -273,7 +283,11 @@ def _run_evaluation(
         for episode in range(eval_episodes):
             result = run_evaluation_episode(task, actions_fn,
                 episode=episode, seed=base_seed + episode, reward_mapping=mapping, render=render,
-                inference_policy=agent)
+                inference_policy=agent, trace_context=dict(output=output_dir, run_id=run_id,
+                    checkpoint=checkpoint_hash, training_seed=training_seed, actor=actor_identity,
+                    evaluation={**scenario.get("evaluation", {}), "episodes": eval_episodes,
+                                "max_steps": task.episode_limits.max_steps, "action_repeat": action_repeat,
+                                "timestep_s": task.timestep, "protocol": protocol}))
             episode_facts = result.facts
             info_dict = result.snapshot.infos
             env_steps = result.snapshot.physics_steps

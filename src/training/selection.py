@@ -35,7 +35,12 @@ def create_selection_evaluator(algorithm, scenario, scenario_dir, training_spec,
                                                     params.get("team_reward_reduction", "mean")))
         if algorithm == "ppo":
             from training.ppo_evaluator import DeterministicPPOEvaluator
-            return DeterministicPPOEvaluator(**options)
+            evaluator = DeterministicPPOEvaluator(**options)
+            if scenario.get("diagnostics", {}).get("evaluation_traces"):
+                evaluator.trace_context = dict(training_seed=scenario["experiment"]["seed"],
+                    run_id=scenario.get("_launch", {}).get("run_id", scenario["experiment"].get("name")),
+                    **scenario.get("_trace_context", {}))
+            return evaluator
         if algorithm != "mappo":
             raise ValueError(f"Unsupported evaluation algorithm: {algorithm!r}")
         from training.mappo_evaluator import DeterministicMAPPOEvaluator
@@ -104,6 +109,9 @@ def _evaluate_and_save(algorithm, scenario, scenario_dir, spec, params, checkpoi
         policy = create_learner(algorithm, spec, params, training=False)
         snapshot = read_checkpoint(checkpoint)
         policy.load_for_evaluation(snapshot)
+        if getattr(evaluator, "trace_context", None):
+            evaluator.trace_context.setdefault("output", checkpoint.parent.parent)
+            evaluator.trace_context.update(checkpoint=snapshot["_identity"]["sha256"])
         started = time.perf_counter()
         started_unix = time.time()
         started_cpu = time.process_time()

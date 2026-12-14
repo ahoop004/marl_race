@@ -1,10 +1,15 @@
 """One task-driven race runner for checkpoint selection and standalone evaluation."""
+from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
 from adapters.rewards import RewardMapping
 from hierarchical.reporting import regularization_summary
+from metrics import routing
+from training.routing_export import capture_policy, export_episode
+from utils.characteristics import for_environment
 from metrics.racing_eval import (
     create_episode_facts, update_agent_step_facts, finalize_episode_facts,
     episode_race_record,
@@ -25,7 +30,7 @@ class EvaluationEpisode:
 
 def run_evaluation_episode(task, actions_fn, *, episode, seed,
                            reward_mapping=RewardMapping(), completion="race",
-                           render=False, progress=None, include_rewards=True, inference_policy=None):
+                           render=False, progress=None, include_rewards=True, inference_policy=None, trace_context=None):
     """Advance the physical race or stop when all exposed policy agents retire.
 
     actions_fn sees local composed observations only. Reward composers, physical
@@ -39,8 +44,19 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     hl_seconds = 0.
     begin = getattr(inference_policy, 'begin_evaluation_episode', None)
     inference_seed = begin(seed) if begin is not None else None
-    snapshot = task.reset(seed=seed, options={"map_episode_index": episode,
-                                           "spawn_episode_index": episode})
+    settings = getattr(task, 'diagnostics', {})
+    detail = settings.get('evaluation_traces', False)
+    exporting = detail and trace_context and 'output' in trace_context
+    evaluating = {'evaluating': True} if hierarchical and (detail or settings.get('characteristics')) else {}
+    snapshot = task.reset(seed=seed, **evaluating,
+                          options={"map_episode_index": episode, "spawn_episode_index": episode})
+    track = (task.track if hierarchical else for_environment(task.env)) if settings.get('characteristics') else None
+    standard = not hierarchical and (detail or settings.get('characteristics'))
+    counts, steps = Counter(), []
+    elapsed = 0.
+    actor = getattr(inference_policy, 'actor', None)
+    capture = (hierarchical and task.selector is None and (detail or task.config.get('record_trajectory'))
+               and hasattr(actor, 'register_forward_hook'))
     spawn = task.episode_metadata.spawn_configuration
     map_id = task.episode_metadata.map_id
     facts = create_episode_facts(episode=episode, agent_ids=task.physical_agents,
@@ -67,12 +83,31 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     if progress:
         progress(facts, episode, 0, "starting")
     while not snapshot.episode_done and (completion == "race" or snapshot.agents):
-        if time_high_level:
-            started = perf_counter()
-        actions = actions_fn(snapshot.agents, snapshot.observations) if snapshot.agents else {}
-        if time_high_level:
-            hl_seconds += perf_counter() - started
+        outputs = [] if capture else None
+        hook = (actor.register_forward_hook(lambda module, inputs, output: outputs.append(output))
+                if capture else nullcontext())
+        with hook:
+            if time_high_level:
+                started = perf_counter()
+            actions = actions_fn(snapshot.agents, snapshot.observations) if snapshot.agents else {}
+            if time_high_level:
+                hl_seconds += perf_counter() - started
+        if outputs:
+            capture_policy(task, actor, outputs[-1])
+        if standard:
+            pre = {aid: routing.pre_action(task.env, aid, track, routing.position(snapshot, aid),
+                                           elapsed, counts['progress', aid]) for aid in snapshot.agents}
         step = task.step(actions, on_physics_step=observe)
+        if standard:
+            elapsed += step.elapsed_seconds
+            for aid, decision in step.decisions.items():
+                distance, collision = routing.step_outcome(step, aid, task.env.centerline_track_length)
+                routing.count_step(counts, pre[aid]['feature'], distance, collision)
+                counts['progress', aid] += distance
+                if detail:
+                    steps.append(dict(agent_id=aid, action=decision.action_normalized.tolist(),
+                        decision_dt=step.elapsed_seconds,
+                        **routing.execution(pre[aid], step, aid, len(steps), distance, collision)))
         rewards = reward_mapping.from_step(step, task.possible_agents)
         if reward_mapping.mode == "team_shared" and rewards:
             team_return += next(iter(rewards.values()))
@@ -128,12 +163,31 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             record['hierarchical']['inference_seed'] = inference_seed
         if task.config.get('selector', {}).get('type') in ('random', 'random_composition'):
             record['hierarchical']['selector_seed'] = task.selector_seed
-        if task.config.get('record_trajectory', False):
+        if task.config.get('record_trajectory', False) and not exporting:
             record['hierarchical']['trajectory'] = task.trace
             if not categorical:
                 record['hierarchical']['composition_trajectory'] = task.composition_trace
-            elif task.duration_layout or task.decision_cost or task.preview_geometry_selector:
+            else:
                 record['hierarchical']['skill_trajectory'] = task.skill_trace
+    if settings.get('characteristics'):
+        record['characteristics'] = ({key: track.provenance[key] for key in (
+            'map_id', 'schema_version', 'algorithm_version', 'source_geometry_sha256', 'result_sha256')}
+            if track else None)
+    if detail:
+        decisions = None
+        if hierarchical:
+            counts, steps = task.routing_counts, task.trace
+            decisions = task.skill_trace if categorical else task.composition_trace
+        if exporting:
+            export_episode(task, record, trace_context, track, counts, steps, decisions)
+        elif not hierarchical or not task.config.get('record_trajectory'):
+            record['execution_steps'] = steps
+            if hierarchical:
+                record['routing_decisions'] = decisions
+    elif settings.get('characteristics'):
+        record['geometry_metrics'] = (routing.summarize(task.routing_counts, task.bank.manifest,
+                                                       task.action_contract.layers)
+                                      if hierarchical else routing.summarize(counts))
     if include_rewards:
         record.update(reward_mode=reward_mapping.mode,
                       team_reward_reduction=reward_mapping.reduction,

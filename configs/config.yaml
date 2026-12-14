@@ -46,3 +46,8 @@ environment:
 hydra:
   job:
     chdir: false
+diagnostics:
+  characteristics: false
+  training_aggregates: false
+  evaluation_traces: false
+  format: parquet  # Falls back to jsonl.gz without PyArrow.

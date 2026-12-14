@@ -2,6 +2,8 @@
 
 No policy execution, trajectory storage, or optimization belongs here.
 """
+from metrics import routing
+from utils.characteristics import for_environment
 from metrics.outcomes import determine_outcome
 from metrics.racing_eval import (create_episode_facts, update_agent_step_facts,
                                 finalize_episode_facts, episode_race_record,
@@ -30,6 +32,10 @@ class RaceTrainingReports:
         # frame. Do not report a new episode when the experiment has ended.
         if t.budget_reached() or t._should_stop():
             return
+        self.geometry_counts = (None if getattr(self.task, "hierarchical", False)
+                                else getattr(self.task, "training_counts", None))
+        if self.geometry_counts is not None:
+            self.track = for_environment(self.task.env) if self.task.diagnostics.get("characteristics") else None
         self.episode = self.next_episode
         self.next_episode += self.episode_stride
         self.environment_episode += 1
@@ -75,6 +81,10 @@ class RaceTrainingReports:
         for aid, decision in result.decisions.items():
             reward = rewards[aid]
             info = dict(decision.info)
+            if self.geometry_counts is not None:
+                feature = routing.feature_at(self.track, routing.position(result.before, aid))
+                distance, collision = routing.step_outcome(result, aid, self.task.env.centerline_track_length)
+                routing.count_step(self.geometry_counts, feature, distance, collision)
             if t.algorithm == "mappo":
                 info.update(individual_reward=decision.individual_reward, learning_reward=reward,
                             reward_mode=self.agent.reward_mode,
