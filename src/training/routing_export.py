@@ -66,7 +66,9 @@ def export_episode(task, record, context, track, counts, steps, decisions):
         for row in rows:
             row.update(identity)
         artifacts[name] = _write(directory/name, rows, task.diagnostics.get('format', 'parquet'))
-    summary = dict(**identity, map_yaml=str(task.env.yaml_path),
+    outcome = {key: record[key] for key in ('agents', 'at_least_one_finished', 'mean_net_progress_laps',
+                                            'collision_observed', 'duration_s') if key in record}
+    summary = dict(**identity, outcome=outcome, map_yaml=str(task.env.yaml_path),
                    characteristics=track.provenance if track else None,
                    evaluation=context.get('evaluation'), settings=task.diagnostics,
                    actor=context.get('actor'), skills=manifest, layers=layers, active_threshold=ACTIVE_THRESHOLD,

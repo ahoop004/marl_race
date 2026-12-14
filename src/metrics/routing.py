@@ -31,9 +31,12 @@ def step_outcome(result, aid, length):
 
 def execution(before, result, aid, index, progress, collision):
     decision = result.decisions[aid]
-    speed = float(np.linalg.norm(result.substeps[-1].facts.agent_states[aid].velocity))
+    after = result.substeps[-1].facts.agent_states[aid]
+    speed = float(np.linalg.norm(after.velocity))
     # Physical actions are steering and speed references, not accelerations.
     return dict(pre_action=before, ll_decision_index=index,
+                end_x_m=float(after.pose[0]), end_y_m=float(after.pose[1]),
+                end_lateral_m=decision.info.get('centerline', {}).get('d'),
                 steering=float(decision.action_physical[0]), speed_command=float(decision.action_physical[1]),
                 mean_acceleration_m_s2=(speed-before['speed_m_s']) / result.elapsed_seconds,
                 reward=float(decision.individual_reward), progress_m=progress,

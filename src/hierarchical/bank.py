@@ -27,6 +27,7 @@ class _FrozenBank(nn.Module):
                 or not entries or entries[0]["name"] != "base"):
             raise ValueError("Skills require ordered contiguous IDs starting with base=0 and unique names")
         self.manifest = []
+        self.training_seeds = []
         self.device = torch.device(device)
         base_state = None
         for entry in entries:
@@ -73,6 +74,7 @@ class _FrozenBank(nn.Module):
             params = {"network": metadata["network"], "device": device,
                       "_physics_contract": self.metadata["contracts"]["physics"],
                       "_action_contract": self.metadata["contracts"]["actions"]["contract"]}
+            self.training_seeds.append((metadata.get("provenance") or {}).get("seed"))
             self.manifest.append({**entry, "sha256": checkpoint["_identity"]["sha256"]})
             yield checkpoint, spec or stored_spec, params
 

@@ -30,7 +30,8 @@ class EvaluationEpisode:
 
 def run_evaluation_episode(task, actions_fn, *, episode, seed,
                            reward_mapping=RewardMapping(), completion="race",
-                           render=False, progress=None, include_rewards=True, inference_policy=None, trace_context=None):
+                           render=False, progress=None, include_rewards=True, inference_policy=None, trace_context=None,
+                           reset_options=None, on_reset=None, stop_after_step=None):
     """Advance the physical race or stop when all exposed policy agents retire.
 
     actions_fn sees local composed observations only. Reward composers, physical
@@ -49,7 +50,10 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     exporting = detail and trace_context and 'output' in trace_context
     evaluating = {'evaluating': True} if hierarchical and (detail or settings.get('characteristics')) else {}
     snapshot = task.reset(seed=seed, **evaluating,
-                          options={"map_episode_index": episode, "spawn_episode_index": episode})
+                          options={"map_episode_index": episode, "spawn_episode_index": episode,
+                                   **(reset_options or {})})
+    if on_reset:
+        on_reset(snapshot)
     track = (task.track if hierarchical else for_environment(task.env)) if settings.get('characteristics') else None
     standard = not hierarchical and (detail or settings.get('characteristics'))
     counts, steps = Counter(), []
@@ -120,6 +124,8 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
         for name, value in step.team_reward_components.items():
             team_components[name] = team_components.get(name, 0.0) + value
         snapshot = step.after
+        if stop_after_step and stop_after_step(step):
+            break
         if progress:
             progress(facts, episode, snapshot.physics_steps, "running")
     finalize_episode_facts(facts)
