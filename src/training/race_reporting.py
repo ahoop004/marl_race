@@ -67,7 +67,9 @@ class RaceTrainingReports:
         update_agent_step_facts(self.facts, step_idx=self.physics_steps,
                                infos=substep.facts.info,
                                terminations=substep.facts.terminations,
-                               truncations=substep.facts.truncations, collect_speed=False)
+                               truncations=substep.facts.truncations,
+                               agent_states=substep.facts.agent_states if hasattr(self.trainer.env, "exposure") else None,
+                               collect_speed=hasattr(self.trainer.env, "exposure"))
 
     def decision(self, result):
         t = self.trainer
@@ -203,3 +205,25 @@ class RaceTrainingReports:
             for hook in self.trainer.hooks:
                 self.trainer.call_hook(hook, "on_episode_end", episode, reward, info, metrics)
         self.pending_episodes.clear()
+
+
+def unified_metrics(bundles, exposure, races):
+    """Cumulative slot exposure and means over races ending in this update."""
+    from pathlib import Path
+    metrics = {}
+    for bundle in bundles:
+        name = Path(bundle).parent.name or bundle
+        for key in ("steps", "episodes", "laps"):
+            metrics[f"train/map/{name}/{key}"] = exposure[bundle, key]
+    if races:
+        for key, field in (("collision_rate", "collision_dnf"), ("track_limit_rate", "boundary_dnf"),
+                           ("timeout_rate", "timeout"), ("reward", "reward"), ("mean_speed", "mean_speed_m_s"),
+                           ("successful_lap_time_s", "mean_valid_lap_time_s")):
+            values = [r[field] for r in races if r[field] is not None]
+            if values:
+                metrics["train/episodes/" + key] = sum(values) / len(values)
+        metrics["train/episodes/clean_completion_rate"] = sum(
+            r["reward_components"].get("terminal/completion", 0) > 0 for r in races) / len(races)
+        metrics["train/episodes/normalized_progress"] = sum(
+            min(1., max(0., r["net_progress_laps"])) for r in races) / len(races)
+    return metrics

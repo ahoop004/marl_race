@@ -180,7 +180,8 @@ def validate_scenario(scenario: Dict[str, Any]) -> None:
     # Multi-car races can request boundary facts for rewards without enabling
     # the single-car time-trial boundary-reset protocol.
     if (limits.get("enabled") and limits.get("terminate", True)
-            and (len(agents) != 1 or environment.get("terminate_on_collision", True))):
+            and (len(agents) != 1 or (environment.get("terminate_on_collision", True)
+                and scenario.get("protocol") != "ppo-unified-v1"))):
         raise ScenarioError("Track-limit time trials require one vehicle and terminate_on_collision: false")
     evaluation_mode = scenario.get("evaluation", {}).get("episode_termination_mode")
     if evaluation_mode is not None and evaluation_mode not in {"any_agent", "all_agents", "all_trainable"}:

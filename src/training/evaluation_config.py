@@ -4,7 +4,7 @@ from typing import Any, Dict
 from core.scenario import ScenarioError
 
 
-EVALUATION_STRATEGIES = frozenset({"completion_progress", "lap_time", "team_completion"})
+EVALUATION_STRATEGIES = frozenset({"clean_progress", "completion_progress", "lap_time", "team_completion"})
 
 
 def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict[str, Any]:
@@ -13,7 +13,7 @@ def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict
     if not isinstance(evaluation, dict):
         raise ScenarioError("'evaluation' must be a dictionary.")
     if evaluation.get("selection_strategy", "completion_progress") not in EVALUATION_STRATEGIES:
-        raise ScenarioError("evaluation.selection_strategy must be completion_progress, lap_time or team_completion")
+        raise ScenarioError("evaluation.selection_strategy must be clean_progress, completion_progress, lap_time or team_completion")
     if "progress_agent_id" in evaluation:
         raise ScenarioError("evaluation.progress_agent_id is unsupported for completion experiments")
     for key in ("terminate_on_track_limit", "terminate_on_collision", "lap_completion"):

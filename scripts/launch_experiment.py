@@ -201,7 +201,10 @@ def prepare_configs(args, cpu_count):
         config = resolve_collectors(config, cpu_count)
         seed = config["experiment"]["seed"]
         run_id = f"{args.root.name}_{name}_s{seed}"
-        config.setdefault("wandb", {}).update(group=args.root.name, name=run_id, id=uuid.uuid4().hex)
+        if config.get("protocol") == "ppo-unified-v1":
+            config["wandb"]["id"] = uuid.uuid4().hex
+        else:
+            config.setdefault("wandb", {}).update(group=args.root.name, name=run_id, id=uuid.uuid4().hex)
         config["_launch"] = {"run_id": run_id, "work_item": name, "cpu_count": cpu_count}
         configs[name] = config
     if len(sources) > 1:
@@ -285,14 +288,17 @@ def completed(out, config):
         return False
     if config.get("continual"):
         results = out / "continual_results.json"
-        return results.is_file() and json.loads(results.read_text()).get("complete") is True
+        if not results.is_file() or not json.loads(results.read_text()).get("complete"):
+            return False
+        if config.get("protocol") != "ppo-unified-v1":
+            return True
     summary = out / "run_summary.json"
     if not summary.is_file():
         return False
     summary = json.loads(summary.read_text())
     budget = config["experiment"].get("total_steps")
     key = "environment_steps" if budget is not None else "completed_episodes"
-    if int(summary.get(key, 0)) < (budget or config["experiment"]["episodes"]):
+    if not config.get("continual") and int(summary.get(key, 0)) < (budget or config["experiment"]["episodes"]):
         return False
     if config["experiment"].get("async_evaluation"):
         from training.selection import verify_selected_checkpoint
@@ -335,6 +341,9 @@ def validate_gpu(config):
             raise ValueError(f"Expected one visible GPU per Slurm task; found {count}; "
                              f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')!r}")
         index = int(device.split(":")[1]) if ":" in device else 0
+        if config.get("protocol") == "ppo-unified-v1" and "SLURM_PROCID" in os.environ:
+            if "L40S" not in torch.cuda.get_device_name(0).upper():
+                raise ValueError("Unified jobs require the reserved L40S node")
         if index >= count:
             raise ValueError(f"{device} is outside the task's {count} visible GPU(s); use cuda or cuda:0")
 
@@ -421,6 +430,7 @@ def main(argv=None):
     parser.add_argument("--workers", type=int)
     parser.add_argument("--envs-per-worker", type=int)
     parser.add_argument("--reserved-cpus", type=int)
+    parser.add_argument("--plan-cpus", type=int, help="Simulated allocation for --plan only")
     parser.add_argument("--plan", action="store_true", help="Resolve and print assignment; no writes or training")
     parser.add_argument("--prepare-only", action="store_true", help="Freeze configurations without training")
     parser.add_argument("--independent-cpu", action="store_true", help="Require one CPU-only independent task per node")
@@ -436,15 +446,18 @@ def main(argv=None):
         parser.error("Recovery uses frozen settings; omit source, profile, seed and configuration overrides")
     identity = task_identity(independent_cpu=True) if args.independent_cpu else task_identity()
     rank, size, affinity = identity
+    if args.plan_cpus is not None and not args.plan:
+        parser.error("--plan-cpus requires --plan")
     if args.plan:
+        capacity = args.plan_cpus or len(affinity)
         if args.resume:
             data = yaml.safe_load((args.root / "launch_manifest.yaml").read_text())
             validate_revision(data, allow_code_change=args.allow_code_change)
             configs = data["items"]
             for config in configs.values():
-                resolve_collectors(deepcopy(config), len(affinity), frozen=True)
+                resolve_collectors(deepcopy(config), capacity, frozen=True)
         else:
-            configs = prepare_configs(args, len(affinity))[0]
+            configs = prepare_configs(args, capacity)[0]
         print(yaml.safe_dump({"assignment": {r: list(configs)[r::size] for r in range(size)},
                              "collectors": {n: {k: c["experiment"][k] for k in ("parallel_envs", "envs_per_worker")}
                                             for n, c in configs.items()}}, sort_keys=False))

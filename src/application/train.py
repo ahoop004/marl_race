@@ -41,12 +41,29 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     episodes = 0 if total_steps is not None else int(exp_cfg.get("episodes", 1000))
     env_cfg = scenario["environment"]
     trainable_ids = list(roles.policy_agents)
+    unified = scenario.get("protocol") == "ppo-unified-v1"
+    if unified:
+        p = scenario["training_defaults"]
+        slots = exp_cfg["parallel_envs"] * exp_cfg["envs_per_worker"]
+        if (slots < 2 or exp_cfg["collection_backend"] != "process" or distributed
+                or p["frames_per_batch"] % slots or p["n_steps"] % p["frames_per_batch"]
+                or total_steps % p["n_steps"] or p["n_steps"] % p["batch_size"]):
+            raise ValueError("Unified PPO needs aligned grouped process collection and whole updates")
+        if args.checkpoint or getattr(args, "pretrained_actor", None) or scenario["adaptation"]["mode"] != "scratch":
+            raise ValueError("P0–P4 require scratch initialization or recovery")
     resume_path = scenario.get("checkpoint", {}).get("resume")
     resume_path = resolve_checkpoint_path(resume_path, operation="resume") if resume_path else None
     resume_payload = read_checkpoint(resume_path) if resume_path else None
     if resume_payload:
         validate_resume_experiment(resume_payload["metadata"], scenario)
         training = resume_payload.get("training") or {}
+        if unified:
+            from agents.common.checkpoints import WORKER_RESUME_BOUNDARY
+            if training.get("boundary") != WORKER_RESUME_BOUNDARY:
+                raise ValueError("Unified recovery requires a checkpoint with worker streams")
+        if (unified and not scenario.get("continual") and total_steps > training["budget"]["total_steps"]
+                and scenario["training_defaults"]["lr_schedule"] == "constant"):
+            training["budget"]["total_steps"] = total_steps
         if "budget" in training:
             from utils.torch_io import validate_checkpoint_compatibility
             validate_checkpoint_compatibility(training["budget"], {
@@ -101,21 +118,27 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
             wandb_identity = {"id": saved_wandb_id, "resume": "must"}
         elif wandb_cfg.get("id"):
             wandb_identity = {"id": wandb_cfg["id"], "resume": "allow"}
-        wandb_logger = WandbLogger(
-            project=wandb_cfg.get("project", "f110"),
-            name=wandb_cfg.get("name", exp_cfg.get("name")),
-            config={**scenario, "high_level_reward": high_level_reward} if high_level_reward else scenario,
-            tags=wandb_cfg.get("tags", []),
-            group=wandb_cfg.get("group"),
-            job_type=wandb_cfg.get("job_type", algorithm),
-            entity=wandb_cfg.get("entity"),
-            notes=wandb_cfg.get("notes"),
-            mode=wandb_cfg.get("mode", "online"),
-            logging_config=wandb_cfg.get("logging"),
-            **wandb_identity,
-            run_id=run_id,
-        )
-        resources.callback(wandb_logger.finish)
+        try:
+            wandb_logger = WandbLogger(
+                project=wandb_cfg.get("project", "f110"),
+                name=wandb_cfg.get("name", exp_cfg.get("name")),
+                config={**scenario, "high_level_reward": high_level_reward} if high_level_reward else scenario,
+                tags=wandb_cfg.get("tags", []),
+                group=wandb_cfg.get("group"),
+                job_type=wandb_cfg.get("job_type", algorithm),
+                entity=wandb_cfg.get("entity"),
+                notes=wandb_cfg.get("notes"),
+                mode=wandb_cfg.get("mode", "online"),
+                logging_config=wandb_cfg.get("logging"),
+                **wandb_identity,
+                run_id=run_id,
+            )
+        except Exception as error:
+            if not unified:
+                raise
+            console.print_info(f"W&B initialization unavailable, continuing locally: {error}")
+        if wandb_logger:
+            resources.callback(wandb_logger.finish)
 
     render = bool(env_cfg.get("render", False))
     seed_process(exp_cfg.get("seed"))
@@ -169,6 +192,7 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     )
 
     learner = create_learner(algorithm, spec, params)
+    learner.unified_metrics = unified
     if getattr(task, "hierarchical", False):
         learner.frozen_bank_accounting = task.bank.accounting()
     workers = exp_cfg.get("parallel_envs", 1)
@@ -187,7 +211,8 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     recovery_state = None
     if resume_payload:
         recovery_state, _ = learner.resume_training(resume_payload)
-        console.print_info(f"Recovering from {resume_path}; partial episode discarded, environment schedules restart at the training seed.")
+        console.print_info(f"Restoring unified worker state from {resume_path}" if unified else
+                           f"Recovering from {resume_path}; partial episode discarded, environment schedules restart at the training seed.")
     elif initial_checkpoint is not None:
         learner.initialize_from_checkpoint(initial_checkpoint, scope=scenario["adaptation"]["load_scope"],
             observation_extension=params.get("pretrained_observation_extension"))
@@ -221,6 +246,15 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         observation_contracts=spec.observation_contracts,
         devices=(learner.device, collection_device),
     )
+    if unified:
+        from math import ceil
+        substeps = ceil(task.timestep / task.env.params["max_integration_step"])
+        provenance["unified"] = dict(protocol=scenario["protocol"], integration="RK4",
+            integration_timestep_s=task.timestep/substeps, integration_steps_per_tick=substeps,
+            decision_interval_s=task.timestep*task.action_repeat, action_repeat=task.action_repeat,
+            observation_dim=spec.observation_dims[rl_agent_id], action_dim=len(spec.action_lows[rl_agent_id]),
+            slot_seeds=[(exp_cfg["seed"] + i) % 2**32 for i in range(total_envs)],
+            episode_seed="SeedSequence([slot_seed, local_episode, 6]).generate_state(1)[0]")
     if learner.source_checkpoint:
         provenance["pretrained_source"] = learner.source_checkpoint
     if getattr(learner, "adapter_warm_start", None):
@@ -378,7 +412,10 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
                 recovery_checkpoint=recovery_checkpoint,
             ))
         if continual_enabled:
-            from training.continual import ContinualHook
+            if unified:
+                from training.curriculum import CurriculumHook as ContinualHook
+            else:
+                from training.continual import ContinualHook
             hooks.insert(0, ContinualHook(scenario, scenario_dir, spec, params, output_dir,
                                          wandb=wandb_logger))
     trainer = create_trainer(algorithm, task, learner, hooks=hooks, render=render, run_id=run_id,
@@ -396,6 +433,15 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     trainer.initialization_seconds = time.perf_counter() - initialization_started
     if recovery_state is not None:
         trainer.restore_training_state(recovery_state)
+    if unified and not recovery_state:
+        trainer.total_steps, trainer.n_episodes = total_steps, 0
+        trainer.checkpoint_ready = True
+        if evaluation_selection_enabled:
+            selection = next(h for h in hooks if isinstance(h, EvaluationCheckpointHook))
+            selection.on_update({"train/environment_steps": 0, "train/updates": 0})
+            selection.on_checkpoint_boundary()
+        recovery_checkpoint._save(Path(output_dir) / "initial.pt", resumable=True)
+        recovery_checkpoint._save(Path(output_dir) / "latest.pt", resumable=True)
     budget = f"{total_steps} joint environment decisions" if total_steps is not None else f"{episodes} episodes"
     console.print_info(f"Starting {algorithm.upper()} training for {budget}")
     options = {"total_steps": total_steps} if total_steps is not None else {}
@@ -403,6 +449,8 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         trainer.continual.run(trainer)
     else:
         trainer.train(episodes, **options)
+    if unified and trainer.checkpoint_ready:
+        recovery_checkpoint._save(Path(output_dir) / "latest.pt", resumable=True)
     if primary and (trainer.measure_services or trainer.measure_stages or trainer.measure_mpc or trainer.measure_hybrid
                     or trainer.measure_collector_startup):
         # Include end-of-run service work, especially latest/final checkpoint saves.

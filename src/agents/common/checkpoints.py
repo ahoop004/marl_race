@@ -12,6 +12,7 @@ from utils.torch_io import atomic_save, safe_load, validate_checkpoint_compatibi
 SCHEMA_VERSION = 1
 FORMAT = "marl_race"
 RESUME_BOUNDARY = "completed_update_fresh_episode"
+WORKER_RESUME_BOUNDARY = "completed_update_worker_streams_v1"
 
 
 def _plain(value):
@@ -545,7 +546,7 @@ def resume_training(policy, path):
 
     checkpoint = _payload(path)
     state = checkpoint["training"]
-    if not isinstance(state, dict) or state.get("boundary") != RESUME_BOUNDARY:
+    if not isinstance(state, dict) or state.get("boundary") not in (RESUME_BOUNDARY, WORKER_RESUME_BOUNDARY):
         raise ValueError("Checkpoint is model-only or has an unsupported resume boundary; use latest.pt")
     saved_reward = checkpoint["metadata"]["provenance"].get("high_level_reward")
     if saved_reward != high_level_reward_contract(getattr(policy, "hierarchical", None) or {}):

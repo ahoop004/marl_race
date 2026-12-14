@@ -243,3 +243,30 @@ class TeamRaceResultComponent(RewardComponent):
         increments = {key: value - self._paid.get(key, 0.0) for key, value in scores.items()}
         self._paid = scores
         return {key: value for key, value in increments.items() if value != 0.0}
+
+
+class TerminalOutcomeComponent(RewardComponent):
+    """One exclusive terminal payment, additive to signed progress and time."""
+
+    def __init__(self, config):
+        self.costs = {k: float(config[k]) for k in ("completion", "failure", "timeout")}
+        self.reset()
+
+    def reset(self):
+        self.paid = False
+
+    def compute(self, step_info):
+        if self.paid or not any(step_info.get(k) for k in ("done", "terminated", "truncated")):
+            return {}
+        info = step_info["info"]
+        reason = _episode_failure(step_info)
+        if reason in ("boundary", "collision"):
+            outcome = "failure"
+        elif step_info.get("truncated") or reason == "time_limit":
+            outcome = "timeout"
+        elif reason is None and info.get("race_completed") and info.get("lap_crossed"):
+            outcome = "completion"
+        else:
+            return {}
+        self.paid = True
+        return {"terminal/" + outcome: self.costs[outcome]}

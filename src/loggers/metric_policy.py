@@ -77,6 +77,11 @@ class MetricPolicy:
         async_eval = (("eval/evaluation_queue_depth", "eval/evaluation_queue_wait_seconds", "eval/evaluation_lag_steps")
                       if scenario.get("experiment", {}).get("async_evaluation") else ())
         patterns = (*CORE, *profiling, *continual, *async_eval, *(LAP_COMPLETION if self.lap_completion else RACING))
+        if scenario.get("protocol") == "ppo-unified-v1":
+            patterns += ("train/physics_steps", "train/completed_episodes", "train/explained_variance",
+                         "train/map/*", "train/episodes/*", "eval/map/*", "eval/best_*",
+                         "eval/policy_version", "eval/clean_completion_rate", "eval/earned_normalized_progress",
+                         "eval/successful_lap_time_s")
         self._names = set(patterns)
         self._patterns = tuple(pattern for pattern in patterns if "*" in pattern)
 

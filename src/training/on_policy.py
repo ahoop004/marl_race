@@ -102,6 +102,9 @@ class OnPolicyTrainer:
             distributed=distributed is not None)
         self.scenario_dir = str(scenario_dir) if scenario_dir is not None else None
         self._worker_policy_starts = {}
+        self.worker_states = {}
+        self.exposure = Counter()
+        self.finished_races = []
         self.algorithm = algorithm or ("mappo" if hasattr(agent, "global_state_dim") else "ppo")
         if self.algorithm not in {"ppo", "mappo"}:
             raise ValueError(f"Unsupported on-policy algorithm: {self.algorithm!r}")
@@ -673,6 +676,10 @@ class OnPolicyTrainer:
 
     def _receive_worker_profile(self, worker, packet):
         self.worker_metrics[worker] = packet["process"]
+        if "recovery" in packet:
+            self.worker_states[worker] = packet["recovery"]
+        if "exposure" in packet:
+            self.exposure.update(packet["exposure"])
         if "routing" in packet:
             self.routing_counts.update(packet["routing"])
         self._merge_profile(self.inference_profile[self._timing_phase], packet.get("inference", {}))
@@ -887,13 +894,11 @@ class OnPolicyTrainer:
         return metrics
 
     def checkpoint_state(self):
-        """Recovery at a completed update; the next collection starts a new race.
+        """Recovery at a completed update. Unified workers reconstruct partial races.
 
-        Simulator/controller state and partial episodes are deliberately not
-        serialized. Map/spawn/friction generators restart at recovery_seed.
-        This is deterministic recovery, not an exact next-transition resume.
+        Historical protocols discard partial episodes and restart at recovery_seed.
         """
-        from agents.common.checkpoints import RESUME_BOUNDARY, capture_rng, optimization_contract
+        from agents.common.checkpoints import RESUME_BOUNDARY, WORKER_RESUME_BOUNDARY, capture_rng, optimization_contract
         if not self.checkpoint_ready or getattr(self.agent, "_pending_batches", []):
             raise ValueError("Resumable checkpoints require a completed update with no pending trajectories")
         if self.distributed and self._distributed_checkpoint is None:
@@ -911,6 +916,10 @@ class OnPolicyTrainer:
                 "hooks": {type(hook).__name__: hook.state_dict() for hook in self.hooks
                           if hasattr(hook, "state_dict")},
                 "recovery": {"discard_partial_episode": True, "environment_schedules": "restart_at_seed"},
+                **({"boundary": WORKER_RESUME_BOUNDARY, "workers": self.worker_states, "exposure": dict(self.exposure),
+                    "policy_starts": self._worker_policy_starts,
+                    "recovery": {"discard_partial_episode": False, "environment_schedules": "restore"}}
+                   if self.scenario and self.scenario.get("protocol") == "ppo-unified-v1" else {}),
                 **({"distributed": self._distributed_checkpoint} if self.distributed else {})}
 
     def restore_training_state(self, state):
@@ -926,6 +935,9 @@ class OnPolicyTrainer:
             local = distributed_state["ranks"][self.distributed.rank]
             state = {**state, **local}
             state["progress"] = {**local["progress"], "next_episode": self._global_progress["next_episode"]}
+        self.worker_states = state.get("workers", {})
+        self._worker_policy_starts = state.get("policy_starts", {})
+        self.exposure.update(state.get("exposure", {}))
         self._resume_state = state
         progress = state["progress"]
         self._environment_steps, self._agent_steps, self._physics_steps = (
@@ -976,6 +988,8 @@ class OnPolicyTrainer:
         from training.process_collection import RaceEnvFactory
         seed = (self._resume_state["recovery_seed"] if self._resume_state is not None
                 else self.scenario["experiment"].get("seed"))
+        if self.scenario.get("protocol") == "ppo-unified-v1":
+            seed = self.scenario["experiment"]["seed"]
         # A missing seed still gets a reproducible worker schedule for this run.
         seed = 0 if seed is None else seed
         options = {name: getattr(self.agent, name, default) for name, default in (
@@ -989,7 +1003,8 @@ class OnPolicyTrainer:
             dict(measure_stages=self.measure_stages, measure_mpc=self.measure_mpc,
                  measure_hybrid=self.measure_hybrid, measure_cuda_sync=self.measure_cuda_sync),
             "cpu" if self.centralized_collection else str(self.collection_device), self.envs_per_worker,
-            tuple(self._process_placement["cpu_affinity"]) if self._process_placement["cpu_affinity"] is not None else None)
+            tuple(self._process_placement["cpu_affinity"]) if self._process_placement["cpu_affinity"] is not None else None,
+            self.worker_states.get(worker))
             for worker in range(self.parallel_envs)]
 
     def _process_batch_steps(self, batch):
@@ -1103,6 +1118,8 @@ class OnPolicyTrainer:
                             episode, reward, info, metrics = args
                             self.reports.completed += 1
                             race = metrics["race_record"]
+                            if "exposure" in packet:
+                                self.finished_races.append(race["agents"]["car_0"])
                             race.update(environment_decisions_total=self._environment_steps,
                                         reported_at_environment_steps=self._environment_steps,
                                         policy_version_start=self._worker_policy_starts.pop(key),
@@ -1243,6 +1260,13 @@ class OnPolicyTrainer:
                     stats = (summarize(totals, self.task.bank.manifest, self.task.action_contract.layers)
                              if getattr(self.task, "hierarchical", False) else summarize(totals))
                     updated.update({"train/routing/" + key: value for key, value in stats.items()})
+                if self.exposure:
+                    if len(self.worker_states) != self.parallel_envs or sum(
+                            v for (_, key), v in self.exposure.items() if key == "steps") != self.collected_steps:
+                        raise RuntimeError("Incomplete unified worker recovery or exposure accounting")
+                    from training.race_reporting import unified_metrics
+                    updated.update(unified_metrics(self.scenario["maps"]["train"], self.exposure, self.finished_races))
+                    self.finished_races.clear()
                 self._updates += 1
                 self._optimizer_steps += int(updated["train/optimizer_steps"])
                 decisions, physics, samples = self._rate_counters()[:3]

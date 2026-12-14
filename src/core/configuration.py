@@ -51,6 +51,9 @@ def materialize_configuration(config):
         return config
     algorithm, execution, adaptation = (
         config["algorithm"], config["execution"], config["adaptation"])
+    if config.get("protocol") == "ppo-unified-v1":
+        from core.map_selection import unified_maps
+        unified_maps(config)
     if adaptation["checkpoint"] is not None:
         adaptation["checkpoint"] = str(source_path(adaptation["checkpoint"]))
     config["experiment"] = OmegaConf.to_container(OmegaConf.merge(
@@ -103,7 +106,7 @@ def validate_configuration(config):
     if algorithm["name"] not in {"ppo", "mappo"} or algorithm["backend"] != "torchrl":
         raise ScenarioError("Only TorchRL PPO and MAPPO are implemented")
     checkpoint = config.get("checkpoint", {})
-    if set(checkpoint) - {"resume", "every_steps", "every_updates"}:
+    if set(checkpoint) - {"resume", "every_steps", "every_updates", "milestones"}:
         raise ScenarioError("Unknown checkpoint setting")
     for key in ("every_steps", "every_updates"):
         value = checkpoint.get(key)

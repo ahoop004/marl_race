@@ -146,7 +146,14 @@ class WandbLogger:
         metrics = self._filter_metrics(metrics)
         if not metrics:
             return
-        self._wandb.log(metrics, step=step)
+        try:
+            self._wandb.log(metrics, step=step)
+        except Exception as error:
+            if not self.logging_config.get("optional"):
+                raise
+            import warnings
+            warnings.warn(f"W&B logging unavailable, continuing locally: {error}")
+            self.enabled = False
 
     def finish(self):
         """Finish the W&B run."""

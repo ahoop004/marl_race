@@ -197,6 +197,12 @@ class TorchRLPPOAgent(PPOPolicy):
         if not metrics and getattr(self, "distributed", None):
             self._pending_environment_steps = 0
             return {}
+        if getattr(self, "unified_metrics", False):
+            target = data["value_target"]
+            variance = target.var(correction=0)
+            if variance > 0:
+                metrics["train/explained_variance"] = float(
+                    1 - (target - data["state_value"]).var(correction=0) / variance)
         metrics["train/rollout_agent_samples"] = data.numel() if data is not None else 0
         metrics["train/rollout_steps"] = self._pending_environment_steps
         self._pending_environment_steps = 0

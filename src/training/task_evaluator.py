@@ -78,6 +78,16 @@ class TaskEvaluator:
             for key in ("mean_episode_reward", "per_agent_rewards_mean",
                         "per_agent_individual_rewards_mean", "per_agent_reward_components_mean"):
                 row.pop(key, None)
+        if getattr(self, "clean_progress", False):
+            for name, row in [*summary["per_map"].items(), (None, summary)]:
+                subset = [r for r in records if name is None or r["map_id"] == name]
+                successes = [r for r in subset if r["strict_clean_finish"]]
+                times = [t for r in successes for a in r["agents"].values() for t in a["valid_lap_times_s"]]
+                progress = [r["mean_net_progress_laps"] for r in subset]
+                row.update(clean_completion_rate=len(successes) / len(subset),
+                           earned_normalized_progress=(sum(min(1., max(0., x / protocol["target_laps"]))
+                               for x in progress) / len(subset) if None not in progress else None),
+                           successful_lap_time_s=sum(times) / len(times) if times else None)
         if self.focal_summary:
             summary["strict_clean_finish_count"] = sum(row["strict_clean_finish"] for row in records)
             for name, row in summary["per_map"].items():

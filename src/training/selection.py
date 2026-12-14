@@ -18,6 +18,8 @@ from training.runtime import preserve_random_state, seed_process
 def create_selection_evaluator(algorithm, scenario, scenario_dir, training_spec, params):
     protocol = resolve_evaluation_protocol(scenario, "selection")
     evaluation = deepcopy(scenario)
+    if scenario.get("protocol") == "ppo-unified-v1":
+        evaluation["environment"]["epoch_shuffle"] = False
     evaluation["experiment"]["seed"] = protocol["seed"]
     evaluation["environment"]["max_steps"] = protocol["max_steps"]
     evaluation.setdefault("evaluation", {})["max_steps"] = protocol["max_steps"]
@@ -36,6 +38,7 @@ def create_selection_evaluator(algorithm, scenario, scenario_dir, training_spec,
         if algorithm == "ppo":
             from training.ppo_evaluator import DeterministicPPOEvaluator
             evaluator = DeterministicPPOEvaluator(**options)
+            evaluator.clean_progress = evaluation["evaluation"].get("selection_strategy") == "clean_progress"
             if scenario.get("diagnostics", {}).get("evaluation_traces"):
                 evaluator.trace_context = dict(training_seed=scenario["experiment"]["seed"],
                     run_id=scenario.get("_launch", {}).get("run_id", scenario["experiment"].get("name")),

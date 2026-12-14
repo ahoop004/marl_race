@@ -332,6 +332,8 @@ class CheckpointHook(TrainingHook):
         if self._due:
             self._latest_update = self._policy_version
             self._save(self._dir / "latest.pt", resumable=True)
+            if self._environment_steps in self._configuration.get("checkpoint", {}).get("milestones", []):
+                self._save(self._dir / f"step_{self._environment_steps}.pt", resumable=True)
             self._due = False
 
     def request_recovery_checkpoint(self):
@@ -487,6 +489,8 @@ class EvaluationCheckpointHook(CheckpointHook):
     def selection_score(summary: Dict[str, Any], strategy: str = "completion_progress") -> tuple[float, ...]:
         if strategy not in EVALUATION_STRATEGIES:
             raise ValueError(f"Unknown checkpoint selection strategy: {strategy!r}")
+        if strategy == "clean_progress":
+            return (summary["clean_completion_rate"], summary["earned_normalized_progress"])
         if strategy == "team_completion":
             complete = float(summary["team_both_finished_rate"])
             finish = summary.get("mean_clean_finish_time_s")
@@ -536,7 +540,9 @@ class EvaluationCheckpointHook(CheckpointHook):
         due = self._next_evaluation_step is not None and self._environment_steps >= self._next_evaluation_step
         final_fallback = (self._background is not None and not self._evaluation_count and not self._pending
                           and self._trainer is not None and self._trainer.budget_reached())
-        if due or final_fallback:
+        if due or final_fallback or (self._selection_strategy == "clean_progress" and
+                (self._environment_steps == 0 or self._trainer.budget_reached()
+                 or getattr(self._trainer.continual, "last_transition", False))):
             if self._background is None:
                 self._evaluate_checkpoint(None)
             else:
@@ -600,6 +606,8 @@ class EvaluationCheckpointHook(CheckpointHook):
         fields = ("run_id", "environment_steps", "policy_version", "snapshot_sha256", "evaluation_index", "is_best",
                   "completion_rate", "timeout_rate", "valid_laps", "fastest_valid_lap_s", "evaluation_seconds",
                   "evaluation_queue_depth", "evaluation_queue_wait_seconds", "evaluation_lag_steps")
+        if self._selection_strategy == "clean_progress":
+            fields += ("clean_completion_rate", "earned_normalized_progress", "successful_lap_time_s")
         path = self._evaluation_csv.with_suffix(".tmp") if rebuild else self._evaluation_csv
         header = rebuild or not path.exists()
         with path.open("w" if rebuild else "a", encoding="utf-8", newline="") as stream:
@@ -631,6 +639,11 @@ class EvaluationCheckpointHook(CheckpointHook):
                        episode_id=f"{run_id}_eval{self._evaluation_count:06d}_ep{index:06d}",
                        policy_version=policy_version,
                        reported_at_environment_steps=self._environment_steps)
+        if self._selection_strategy == "clean_progress":
+            maps = self._configuration["maps"]["selection"]
+            counts = [summary["per_map"][name]["episodes"] for name in maps]
+            if len(set(counts)) != 1 or sum(counts) != summary["episodes"]:
+                raise ValueError("Validation must cover every map equally")
         score = self.selection_score(summary, self._selection_strategy)
         is_best = self._best_score is None or score > self._best_score
         record = {
@@ -671,6 +684,16 @@ class EvaluationCheckpointHook(CheckpointHook):
             if completed_episodes is not None:
                 scalar_metrics["eval/training_episode"] = completed_episodes
             scalar_metrics["eval/environment_steps"] = environment_steps
+            if self._selection_strategy == "clean_progress":
+                best = score if is_best else self._best_score
+                scalar_metrics.update({"eval/policy_version": policy_version,
+                    "eval/best_clean_completion_rate": best[0], "eval/best_earned_normalized_progress": best[1]})
+                from pathlib import Path
+                for bundle, row in summary["per_map"].items():
+                    name = Path(bundle).parent.name or bundle
+                    for key in ("clean_completion_rate", "earned_normalized_progress", "successful_lap_time_s"):
+                        if row[key] is not None:
+                            scalar_metrics[f"eval/map/{name}/{key}"] = row[key]
             self._wandb.log_metrics(scalar_metrics)
 
         if self._console is not None and self._selection_strategy in {"team_completion", "lap_time"}:
@@ -689,11 +712,13 @@ class EvaluationCheckpointHook(CheckpointHook):
         elif self._console is not None:
             finish = summary.get("mean_clean_finish_time_s")
             finish_text = "n/a" if finish is None else f"{float(finish):.1f}"
-            progress_key = "mean_net_progress" if self._selection_strategy == "completion_progress" else "mean_progress"
+            progress_key = {"clean_progress": "earned_normalized_progress",
+                            "completion_progress": "mean_net_progress"}.get(self._selection_strategy, "mean_progress")
+            completion_key = "clean_completion_rate" if self._selection_strategy == "clean_progress" else "completion_rate"
             self._console.print_info(
                 "checkpoint eval  "
                 f"episode={completed_episodes}  steps={environment_steps}  "
-                f"completion={float(summary.get('completion_rate', 0.0)):.1%}  "
+                f"completion={float(summary.get(completion_key, 0.0)):.1%}  "
                 f"collision={float(summary.get('collision_rate', 0.0)):.1%}  "
                 f"timeout={float(summary.get('timeout_rate', 0.0)):.1%}  "
                 f"{progress_key}={float(summary.get(progress_key, 0.0)):.3f}  "

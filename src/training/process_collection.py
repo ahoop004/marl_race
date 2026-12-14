@@ -138,6 +138,11 @@ def instrument_policy_inference(policy, resources, *, cuda_sync=False):
 def pre_collect_profile():
     global _collection_started, _collection_cpu_started, _cuda_profile
     _collection_started, _collection_cpu_started = time.perf_counter(), time.process_time()
+    first = next(iter(_worker_reports.values()))
+    if getattr(first, "resume_rng", None) is not None:
+        from agents.common.checkpoints import restore_rng
+        restore_rng(first.resume_rng)
+        first.resume_rng = None
     reset_inference_profile()
     for reports in _worker_reports.values():
         reports.batch_events = []
@@ -187,6 +192,15 @@ def worker_collection_report():
                                for environment, reports in _worker_reports.items()
                                if reports.batch_events})
     for reports in _worker_reports.values():
+        if isinstance(reports.env, RecoverableRaceEnv):
+            packet.setdefault("exposure", Counter()).update(reports.env.exposure)
+            reports.env.exposure.clear()
+            if reports is first:
+                reports.batch_index += 1
+                if reports.batch_index % reports.batches_per_update == 0:
+                    from agents.common.checkpoints import capture_rng
+                    packet["recovery"] = dict(rng=capture_rng(), slots={
+                        i: r.env.recovery_state() for i, r in _worker_reports.items()})
         counts = getattr(reports.trainer.task, "training_counts", None)
         if counts is not None:
             packet.setdefault("routing", Counter()).update(counts)
@@ -293,6 +307,7 @@ class RaceEnvFactory:
     collection_device: str = "cpu"
     envs_per_worker: int = 1
     parent_cpu_affinity: tuple | None = None
+    recovery: dict | None = None
 
     def __call__(self):
         global _worker_reports, _worker_started, _collection_wall, _collection_cpu, _factory_seconds
@@ -343,7 +358,9 @@ class RaceEnvFactory:
     def _make_env(self, environment_id, seed):
         scenario = deepcopy(self.scenario)
         scenario["experiment"]["seed"] = seed
-        env = NativeRaceTorchRLEnv.from_scenario(
+        unified = scenario.get("protocol") == "ppo-unified-v1"
+        cls = RecoverableRaceEnv if unified else NativeRaceTorchRLEnv
+        env = cls.from_scenario(
             scenario, scenario_dir=self.scenario_dir, environment_id=environment_id,
             reward_mode=self.agent_options["reward_mode"],
             team_reward_reduction=self.agent_options["team_reward_reduction"], batch_reports=True)
@@ -353,6 +370,12 @@ class RaceEnvFactory:
                 workers=self.workers * self.envs_per_worker, episode_offset=self.episode_offset,
                 agent_options=self.agent_options, transitions=self.transitions,
                 focal_id=self.focal_id, profiling=self.profiling, collection_device=self.collection_device)
+            if unified:
+                params = scenario["training_defaults"]
+                reports.batch_index = 0
+                reports.batches_per_update = params["n_steps"] // params["frames_per_batch"]
+                reports.resume_rng = self.recovery["rng"] if self.recovery else None
+                env.configure(scenario, reports, seed, self.recovery["slots"][environment_id] if self.recovery else None)
             reports.worker_id = self.worker
             _worker_reports[environment_id] = reports
             env.on_reset = reports.reports.reset
@@ -362,3 +385,57 @@ class RaceEnvFactory:
         except BaseException:
             env.close()
             raise
+
+
+class RecoverableRaceEnv(NativeRaceTorchRLEnv):
+    """Reconstruct only the unfinished race from its seed and normalized actions."""
+
+    def configure(self, scenario, reports, seed, recovery):
+        self.base_seed = seed
+        self.schedule = self.task.env._map_scheduler
+        self.schedule.training_stream(seed, scenario.get("continual", {}).get("rehearsal", 0.),
+                                      recovery["schedule"] if recovery else None)
+        self.recovery = recovery
+        self.reporter = reports
+        self.exposure = Counter()
+        self.actions = torch.empty((scenario["environment"]["max_steps"], 1, 2))
+        if recovery:
+            reports.reports.next_episode = recovery["episode"]
+            self.environment_episode = reports.reports.environment_episode = recovery["local"] - 1
+
+    def _reset(self, tensordict=None, **kwargs):
+        import numpy as np
+        self.before_reset = self.schedule.training_state()
+        seed = int(np.random.SeedSequence([self.base_seed, self.environment_episode + 1, 6]).generate_state(1)[0])
+        self.action_count = 0
+        output = super()._reset(tensordict, seed=seed)
+        if self.recovery:
+            for action in self.recovery["actions"]:
+                self._step({("agents", "action"): action})
+            if not np.array_equal(self._observations, self.recovery["observation"].numpy()):
+                raise RuntimeError("Unfinished race did not reproduce the checkpoint observation")
+            self.recovery = None
+            self.reporter.batch_events.clear()
+            self.exposure.clear()
+            self.task.training_counts.clear()
+            if self.action_count:
+                self.report_events.clear()
+            output = self._output(self.snapshot)
+        return output
+
+    def _step(self, tensordict):
+        bundle = self.schedule.active_bundle
+        self.exposure[bundle, "episodes"] += int(not self.action_count)
+        self.exposure[bundle, "steps"] += 1
+        self.actions[self.action_count].copy_(tensordict["agents", "action"])
+        self.action_count += 1
+        output = super()._step(tensordict)
+        if self.snapshot.episode_done:
+            self.exposure[bundle, "laps"] += int(self.reporter.reports.last_info["car_0"].get("lap_count", 0))
+        return output
+
+    def recovery_state(self):
+        return dict(schedule=self.before_reset, local=self.environment_episode,
+                    episode=self.reporter.reports.episode,
+                    actions=self.actions[:self.action_count].clone(),
+                    observation=torch.tensor(self._observations))

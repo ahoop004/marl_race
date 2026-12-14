@@ -1,0 +1,12 @@
+# @package _global_
+defaults:
+- ppo_p1
+- override /maps: solo_pretrain
+- _self_
+experiment:
+  name: P0-circle-scratch-s42
+  total_steps: 18432000
+environment:
+  epoch_shuffle: false
+evaluation:
+  episodes: 20

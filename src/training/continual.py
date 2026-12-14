@@ -608,6 +608,26 @@ class ContinualHook(TrainingHook):
                    self.checkpointer._provenance.get("parameter_counts", {}).items() if type(value) is int},
                 **{f"perf/cl_checkpoint_bytes/{key}": value for key, value in sizes.items()}})
 
+    def _train_stage(self, trainer, active, total_steps):
+        trainer._collection_rng = capture_rng()
+        with preserve_random_state():
+            task = create_race_task(active, scenario_dir=self.scenario_dir)
+        threads = torch.get_num_threads()
+        try:
+            check_evaluation_spec(self.spec, task.spec)
+            trainer.task, trainer.scenario = task, active
+            trainer.reports.task = task
+            # Worker trajectory IDs and local episode counters restart with collectors.
+            if not trainer.worker_states:
+                trainer._worker_policy_starts.clear()
+            trainer.train(total_steps=total_steps, finalize=False)
+        finally:
+            task.close()
+            # Process Collector shutdown can increase the parent's
+            # thread pool; do not accumulate that increase per family.
+            torch.set_num_threads(threads)
+        trainer._resume_state = None
+
     def run(self, trainer):
         """Rebuild collectors only; retain the learner, hooks and global counters."""
         self.elapsed += trainer.initialization_seconds
@@ -643,23 +663,7 @@ class ContinualHook(TrainingHook):
                     maps = self.tasks[self.index]["train"]
                     active["environment"].update(map_bundles=maps, map_bundles_train=maps,
                         map_bundles_eval=maps, map_cycle="per_episode", map_pick="round_robin")
-                    trainer._collection_rng = capture_rng()
-                    with preserve_random_state():
-                        task = create_race_task(active, scenario_dir=self.scenario_dir)
-                    threads = torch.get_num_threads()
-                    try:
-                        check_evaluation_spec(self.spec, task.spec)
-                        trainer.task, trainer.scenario = task, active
-                        trainer.reports.task = task
-                        # Worker trajectory IDs and local episode counters restart with collectors.
-                        trainer._worker_policy_starts.clear()
-                        trainer.train(total_steps=total_steps, finalize=False)
-                    finally:
-                        task.close()
-                        # Process Collector shutdown can increase the parent's
-                        # thread pool; do not accumulate that increase per family.
-                        torch.set_num_threads(threads)
-                    trainer._resume_state = None
+                    self._train_stage(trainer, active, total_steps)
                 if not self.stage_reached():
                     break
                 if not trainer.checkpoint_ready or trainer._pending_learning_steps:

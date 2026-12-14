@@ -257,3 +257,52 @@ def apply_map_split(
     env_config["map_bundle_active"] = chosen
     env_config["map_split_mode"] = "eval" if is_eval else "train"
     return apply_map_bundle(env_config, chosen)
+
+
+def unified_maps(config):
+    """Pin manifest membership and proposed geometry order at composition time."""
+    import hashlib
+    import json
+    from utils.characteristics import load_characteristics
+
+    maps, env = config["maps"], config["environment"]
+    if maps["train"] == ["circle_map"]:
+        if env["map_bundles_train"] != maps["train"] or env["map_bundles_eval"] != maps["train"]:
+            raise ValueError("Circle environment must use circle only")
+        if maps["selection"] != maps["train"] or config.get("continual"):
+            raise ValueError("Circle protocol requires circle validation and no curriculum")
+        return
+    root = Path(env["map_dir"])
+    raw = (root / "manifest.json").read_bytes()
+    manifest = json.loads(raw)
+    rows = manifest["accepted"]
+    if len(set(r["map"] for r in rows)) != 60 or len(set(r["slot_id"] for r in rows)) != 60:
+        raise ValueError("Invalid generated dataset membership")
+    for key, split, counts in (("train", "train", (20, 20)), ("selection", "validation", (5, 3)),
+                               ("final_test", "test", (5, 7))):
+        subset = [r for r in rows if r["split"] == split]
+        if ([r["map"] for r in subset] != maps[key] or
+                tuple(sum(r["generation_mode"] == mode for r in subset)
+                      for mode in ("specialist", "composite")) != counts):
+            raise ValueError(f"Generated {split} maps disagree with manifest")
+    maps["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+    maps["dataset_id"] = manifest["dataset_id"]
+    if env["map_bundles_train"] != maps["train"] or env["map_bundles_eval"] != maps["selection"]:
+        raise ValueError("Environment splits differ from manifest")
+    cl = config.get("continual")
+    if not cl:
+        return
+    families = ("straight", "sweeper", "hairpin", "s_curve", "chicane", None)
+    tasks = []
+    for r in rows:
+        if r["split"] != "train":
+            continue
+        track = load_characteristics(root / r["map"])
+        severity = sum(s["severity"] * s["length_m"] for s in track.segments) / track.length
+        tasks.append(dict(name=r["slot_id"], bundle=r["map"], family=r["target_family"],
+                          complexity=r["complexity"], severity=severity))
+    tasks.sort(key=lambda t: (families.index(t["family"]), t["complexity"] or 0, t["severity"], t["name"]))
+    digest = hashlib.sha256(json.dumps([cl["order"], tasks], sort_keys=True).encode()).hexdigest()
+    if cl["order"] != "geometry-v1" or cl.get("fingerprint", digest) != digest:
+        raise ValueError("Changed curriculum order or measured geometry")
+    cl.update(tasks=tasks, fingerprint=digest)

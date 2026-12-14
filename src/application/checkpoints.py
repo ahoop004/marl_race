@@ -90,6 +90,9 @@ def validate_resume_experiment(metadata, scenario):
         validate_checkpoint_compatibility(stored["experiment"], {
             key: scenario["experiment"].get(key) for key in
             ("total_steps", "parallel_envs", "envs_per_worker", "collection_backend")})
+    if scenario.get("protocol") == "ppo-unified-v1":
+        validate_checkpoint_compatibility(stored["experiment"], {
+            k: scenario["experiment"][k] for k in ("parallel_envs", "envs_per_worker", "collection_backend")})
     current_maps = collect_map_protocols(scenario["environment"])
     stored_provenance = metadata["provenance"]
     # Older provenance only recorded YAML. Retain those checks without making

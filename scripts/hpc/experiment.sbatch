@@ -2,7 +2,6 @@
 #SBATCH --job-name=race-experiment
 #SBATCH --partition=reserved-q1wang
 #SBATCH --account=q1wang
-#SBATCH --qos=q1wang
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16

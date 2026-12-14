@@ -108,6 +108,8 @@ class MapScheduler:
 
     def reseed(self, rng: np.random.Generator) -> None:
         """Restart from configured order using the environment's new RNG."""
+        if getattr(self, "_persistent", False):
+            return
         self._rng = rng
         self._cycle_order = {key: list(order) for key, order in self._initial_order.items()}
         self._cycle_indices = {"train": 0, "eval": 0}
@@ -144,6 +146,10 @@ class MapScheduler:
         if not bundles:
             return None
 
+        if mode == "train" and getattr(self, "_rehearsal", 0.):
+            if len(bundles) > 1 and self._rng.random() < self._rehearsal:
+                return bundles[int(self._rng.integers(1, len(bundles)))]
+            return bundles[0]
         if self._pick_mode == "random":
             return bundles[int(self._rng.integers(0, len(bundles)))]
         if self._pick_mode == "first":
@@ -253,3 +259,17 @@ class MapScheduler:
             "track_inverted": self._track_inverted,
         }
         return self._loader.load(cfg)
+
+    def training_stream(self, seed, rehearsal=0., state=None):
+        """Keep map permutations independent of per-episode simulator reseeding."""
+        self._rehearsal = rehearsal
+        self.reseed(np.random.default_rng(seed))
+        if state:
+            self._rng.bit_generator.state = state["rng"]
+            self._cycle_order["train"] = list(state["order"])
+            self._cycle_indices["train"] = state["index"]
+        self._persistent = True
+
+    def training_state(self):
+        return dict(order=list(self._cycle_order["train"]), index=self._cycle_indices["train"],
+                    rng=self._rng.bit_generator.state)
