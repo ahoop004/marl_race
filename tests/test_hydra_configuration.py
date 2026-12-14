@@ -376,7 +376,7 @@ def test_resolved_config_and_choices_are_saved_with_experiments(tmp_path):
     assert saved["behavior_contracts"]["swept_collision"] == 1
     assert saved["behavior_contracts"]["net_finish_line_crossings"] == "2.0"
     assert saved["behavior_contracts"]["resolved_simulation_state"] == "2.0"
-    assert saved["behavior_contracts"]["map_lidar"] == 2
+    assert saved["behavior_contracts"]["map_lidar"] == 4
     assert saved["physics_contract"]["vehicle_params"]["model_version"] == 2
     assert saved["seed"] == 42 and len(saved["git"]["commit"]) == 40
     runtime = saved["runtime"]
@@ -499,3 +499,12 @@ def test_detail_profiling_hydra_override():
         "++experiment.measure_stages=true", "++experiment.profiling_detail_samples=8"])
     validate_experiment_scenario(config)
     assert config["experiment"]["profiling_detail_samples"] == 8
+
+
+@pytest.mark.parametrize("scenario", ["ppo_lap_completion_transfer", "ppo_lap_completion_transfer_3lap",
+                                      "ppo_generated_finetune", "ppo_generated_lora"])
+def test_transfer_selection_covers_each_track_once(scenario):
+    config = load_and_expand_scenario(f"scenarios/{scenario}.yaml")
+    selection = resolve_evaluation_protocol(config, "selection")
+    assert config["environment"]["map_pick"] == "round_robin"
+    assert selection["episodes"] == len(selection["map_bundles"])

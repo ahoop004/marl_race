@@ -147,6 +147,33 @@ def _git_state(repo_root: Path) -> Dict[str, Any]:
         return {"commit": None, "dirty": None}
 
 
+def behavior_contracts(scenario: Mapping[str, Any]) -> dict:
+    """Versioned simulation and learning semantics shared by recording and recovery."""
+    likelihood, entropy = "stored_pre_tanh_v1", "squashed_gaussian_quadrature32_v1"
+    hierarchy = scenario.get("hierarchical", {})
+    if hierarchy.get("enabled", False):
+        from hierarchical.composition import hierarchical_action_spec
+        distribution = hierarchical_action_spec(hierarchy)
+        likelihood, entropy = distribution.likelihood, distribution.entropy
+    from physics.collision_models import GEOMETRY_COLLISION_VERSION, SWEPT_COLLISION_VERSION
+    from physics.laser_models import MAP_LIDAR_VERSION
+    return {
+        "vehicle_geometry_collision": GEOMETRY_COLLISION_VERSION,
+        "swept_collision": SWEPT_COLLISION_VERSION,
+        "map_lidar": MAP_LIDAR_VERSION,
+        "fixed_opponent_episode_reset": "1.0",
+        "hybrid_traffic_braking": "2.0",
+        "seeded_map_schedule": "1.0",
+        "evaluation_action_repeat_boundary": "1.0",
+        "net_finish_line_crossings": "2.0",
+        "resolved_simulation_state": "2.0",
+        "completion_progress_finish_time_selection": "1.0",
+        "policy_likelihood": likelihood,
+        "policy_entropy": entropy,
+        "ppo_fragment_pooling": "1.0",
+    }
+
+
 def build_run_provenance(
     scenario: Mapping[str, Any],
     *,
@@ -161,18 +188,10 @@ def build_run_provenance(
     source = Path(scenario_path).expanduser().resolve()
     environment = scenario.get("environment", {}) or {}
     experiment = scenario.get("experiment", {}) or {}
-    likelihood, entropy = "stored_pre_tanh_v1", "squashed_gaussian_quadrature32_v1"
-    hierarchy = scenario.get("hierarchical", {})
     from hierarchical import high_level_reward_contract
 
-    high_level_reward = high_level_reward_contract(hierarchy)
-    if hierarchy.get("enabled", False):
-        from hierarchical.composition import hierarchical_action_spec
-        distribution = hierarchical_action_spec(hierarchy)
-        likelihood, entropy = distribution.likelihood, distribution.entropy
+    high_level_reward = high_level_reward_contract(scenario.get("hierarchical", {}))
     repo_root = Path(__file__).resolve().parents[2]
-    from physics.collision_models import GEOMETRY_COLLISION_VERSION, SWEPT_COLLISION_VERSION
-    from physics.laser_models import MAP_LIDAR_VERSION
     import torch
     trainable_agents = list(trainable_agents)
     if devices is None:
@@ -211,20 +230,7 @@ def build_run_provenance(
                      "total_memory": torch.cuda.get_device_properties(index).total_memory}
                     for index in range(torch.cuda.device_count() if cuda_available else 0)]},
         },
-        "behavior_contracts": {
-            "vehicle_geometry_collision": GEOMETRY_COLLISION_VERSION,
-            "swept_collision": SWEPT_COLLISION_VERSION,
-            "map_lidar": MAP_LIDAR_VERSION,
-            "fixed_opponent_episode_reset": "1.0",
-            "seeded_map_schedule": "1.0",
-            "evaluation_action_repeat_boundary": "1.0",
-            "net_finish_line_crossings": "2.0",
-            "resolved_simulation_state": "2.0",
-            "completion_progress_finish_time_selection": "1.0",
-            "policy_likelihood": likelihood,
-            "policy_entropy": entropy,
-            "ppo_fragment_pooling": "1.0",
-        },
+        "behavior_contracts": behavior_contracts(scenario),
         "created_at_utc": datetime.now(timezone.utc).isoformat(),
         "run_id": run_id,
         "algorithm": algorithm,

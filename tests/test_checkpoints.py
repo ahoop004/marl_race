@@ -921,3 +921,28 @@ def test_modular_lora_initialization_is_deterministic_across_trials(tmp_path):
         states.append(deepcopy(target.actor.state_dict()))
     for key, value in states[0].items():
         torch.testing.assert_close(value, states[1][key], rtol=0, atol=0)
+
+
+def test_resume_rejects_changed_lidar_behavior():
+    from core.provenance import behavior_contracts, collect_map_protocols
+    from core.scenario import load_and_expand_scenario
+
+    scenario = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml")
+    contracts = behavior_contracts(scenario)
+    metadata = {"configuration": scenario, "provenance": {
+        "behavior_contracts": contracts, "map_protocols": collect_map_protocols(scenario["environment"])}}
+    validate_resume_experiment(metadata, scenario)
+    contracts["map_lidar"] -= 1
+    contracts.pop("hybrid_traffic_braking")  # v3 predates the low-speed fix.
+    with pytest.raises(ValueError, match="behavior_contracts.map_lidar"):
+        validate_resume_experiment(metadata, scenario)
+
+
+def test_recovery_preserves_launch_snapshots(tmp_path):
+    from loggers.csv_logger import CSVLogger
+
+    CSVLogger(tmp_path, {"experiment": {"total_steps": 16}}).close()
+    files = [tmp_path / name for name in ("config_snapshot.json", "resolved_config.yaml")]
+    original = [path.read_bytes() for path in files]
+    CSVLogger(tmp_path, {"experiment": {"total_steps": 32}}, append=True).close()
+    assert [path.read_bytes() for path in files] == original

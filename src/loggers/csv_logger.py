@@ -78,8 +78,9 @@ class CSVLogger:
         self.episode_metrics_file = self.output_dir / "episode_metrics.csv"
         self.agent_metrics_file = self.output_dir / "agent_metrics.csv"
 
-        # Save config snapshot
-        if scenario_config:
+        # Preserve the original launch configuration on in-place recovery.
+        snapshots = ("config_snapshot.json", "resolved_config.yaml")
+        if scenario_config and not (append and any((self.output_dir / name).exists() for name in snapshots)):
             self.save_config_snapshot(scenario_config)
 
     def log_training_episode(

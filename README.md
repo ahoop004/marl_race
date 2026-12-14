@@ -3,12 +3,13 @@
 Reinforcement learning experiments for racing.
 
 Physics baseline for the F0–F2 geometry correction: `origin/multiNode` at
-`7d65c76fadff9081ce59c4a42c7400b892adc92e`. Default dynamics remain
-`combined_slip_st` v2 / MF6.1, RK4 with 0.001 s maximum substeps and a 0.05 s
-simulation step (standalone simulator default: 0.01 s). Its chassis is 0.58 ×
-0.31 m, with axles at +0.15875 / −0.17145 m; the legacy preset keeps its
-0.32 × 0.225 m footprint and v1 dynamics. Run provenance records the independent
-`vehicle_geometry_collision` behavior version (2); dynamics/configs are unchanged.
+`7d65c76fadff9081ce59c4a42c7400b892adc92e`. The default
+`combined_slip_st` v2 / MF6.1 vehicle uses RK4 with 0.0025 s maximum substeps
+and a 0.05 s simulation step (0.01 s in the standalone simulator). The 3.47 kg
+chassis measures 0.50 × 0.27 m, with axles at +0.15875 / −0.17145 m and a wheel
+radius of 0.058 m. The legacy preset keeps its 0.32 × 0.225 m footprint and v1
+dynamics. Run provenance records the geometry and collision version (2) and
+map LiDAR version (4) separately.
 
 ## Local PPO and MAPPO
 
@@ -42,7 +43,14 @@ fine-tune independent actors or a shared actor. The historical PPO baseline
 uses `ppo_historical_reproduction.yaml` and stops after 12.288M decisions on
 the original 120M-decision learning-rate schedule.
 
-Use `--resume RUN_DIR` to continue from `latest.pt`. For checkpoint evaluation,
+Use `--resume RUN_DIR` to continue from `latest.pt` with the same budget and
+behavior versions. Map LiDAR v4 interpolates beam directions across the full
+circle. Hybrid traffic braking v2 scales the extra clearance buffer at low
+relative speeds. To reuse weights from an earlier behavior version, start a
+new transfer run with a separate output directory. Legacy checkpoints without
+behavior metadata retain their existing compatibility checks.
+
+For checkpoint evaluation,
 pass `--eval --eval-protocol final --checkpoint RUN_DIR` with the training
 scenario and its task overrides. Evaluation prefers `best.pt` and falls back
 to `final.pt` for completed runs without a selection checkpoint. The selection
@@ -375,7 +383,7 @@ CPU without starting Ray or training. A local cluster starts automatically. Set
 environment, and shared output paths on its workers.
 
 ```bash
-# Local CPU-only smoke sweep
+# Local CPU-only smoke sweep (two CPUs per trial)
 CUDA_VISIBLE_DEVICES='' python scripts/ray_tune_trials.py \
   --sweep-spec scripts/sweeps/architectures_cpu_smoke.yaml
 

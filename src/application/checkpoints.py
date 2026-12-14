@@ -34,13 +34,25 @@ def resolve_checkpoint_path(value: str, *, operation="evaluation", base_dir=None
 
 def validate_resume_experiment(metadata, scenario):
     """Recovery must retain task, reward, opponent and evaluation protocols."""
-    from core.provenance import collect_map_protocols
+    from core.provenance import behavior_contracts, collect_map_protocols
     from hierarchical import high_level_reward_contract
     from utils.torch_io import validate_checkpoint_compatibility
     from copy import deepcopy
     stored = deepcopy(metadata["configuration"])
     if not stored:
         raise ValueError("Application resume requires a fully resolved experiment configuration")
+    # Legacy snapshots predate behavior versioning. Check every recorded
+    # contract before restoring any model, optimizer or logging state.
+    if "behavior_contracts" in metadata["provenance"]:
+        recorded = metadata["provenance"]["behavior_contracts"]
+        if not isinstance(recorded, dict):
+            raise ValueError("Invalid checkpoint behavior_contracts")
+        for key, expected_version in behavior_contracts(scenario).items():
+            if recorded.get(key) != expected_version:
+                raise ValueError(
+                    f"Incompatible behavior_contracts.{key} (checkpoint={recorded.get(key)!r}, "
+                    f"current={expected_version!r}). Use transfer for a new experiment."
+                )
     saved_reward = metadata["provenance"].get("high_level_reward")
     if saved_reward != high_level_reward_contract(scenario.get("hierarchical", {})):
         raise ValueError("Recovery requires the same high_level_reward regularization costs and convention")

@@ -10,13 +10,20 @@ from physics.tire_models import MF61_KEYS, _mf61_contact_terms, mf61_tire_force
 from physics.vehicle import CombinedSlipVehicle
 
 
-@pytest.fixture
-def vehicle():
+def make_vehicle(*, historical=False):
     config = yaml.safe_load((Path(__file__).resolve().parents[1]
                              / "configs/vehicle/combined_slip.yaml").read_text())
-    return CombinedSlipVehicle(
-        {k: v for k, v in config.items() if k not in {"length", "width", "wheel_actuators"}},
-        config["wheel_actuators"])
+    wheels = config.pop("wheel_actuators")
+    if historical:
+        # Retain the original 1 ms reference trajectory and exact operation counts.
+        config.update(m=3.74, max_integration_step=.001)
+        wheels["wheel_radius"] = .05
+    return CombinedSlipVehicle({k: v for k, v in config.items() if k not in {"length", "width"}}, wheels)
+
+
+@pytest.fixture
+def vehicle():
+    return make_vehicle()
 
 
 def test_mf61_alternate_coefficients_retain_reference_forces(vehicle):
@@ -49,20 +56,28 @@ def test_mf61_alternate_coefficients_retain_reference_forces(vehicle):
         mf61_tire_force(2., .1, 2.5, 1000., 1., params, .5)
 
 
-def test_rk4_reference_state_counters_and_snapshot_ownership(vehicle):
+@pytest.mark.parametrize("historical", [False, True])
+def test_rk4_reference_state_counters_and_snapshot_ownership(historical):
+    vehicle = make_vehicle(historical=historical)
     vehicle.reset(pose=(1., 2., .3), velocity=(2., .1), yaw_rate=.2,
                   steering_angle=.1, wheel_speed=50.)
     vehicle.command(-.15, 30.)
     vehicle.profile_counters = np.zeros(8, dtype=np.int64)
     before = vehicle.state
-    trace = np.zeros((50, 4, 6))
+    trace = np.zeros((50 if historical else 20, 4, 6))
     actual = vehicle.advance(.05, motion_trace=trace)
-    # Same single-step reference as above, with all four RK stages and traces.
-    expected = [1.1026275924660276, 2.037534198150097, .323336359879043,
-                2.250479106719227, .07267981066214524, .5428437533906108,
-                .0762093545089899, 44.33062621147578]
+    if historical:
+        expected = [1.1026275924660276, 2.037534198150097, .323336359879043,
+                    2.250479106719227, .07267981066214524, .5428437533906108,
+                    .0762093545089899, 44.33062621147578]
+        counters = [3284, 201, 1240, 50, 151, 50, 0, 0]
+    else:
+        expected = [1.1053626230512454, 2.0383183307189205, .32093139472741467,
+                    2.4550579336172063, .07496043878959857, .5588476013518333,
+                    .0762093545089899, 44.33062621147578]
+        counters = [1636, 81, 656, 20, 61, 20, 0, 0]
     np.testing.assert_allclose(actual, expected, rtol=2e-14, atol=2e-14)
-    np.testing.assert_array_equal(vehicle.profile_counters, [3284, 201, 1240, 50, 151, 50, 0, 0])
+    np.testing.assert_array_equal(vehicle.profile_counters, counters)
     np.testing.assert_array_equal(before, [1., 2., .3, 2., .1, .2, .1, 50.])
     assert np.isfinite(trace).all()
     assert not np.shares_memory(actual, vehicle._chassis)
