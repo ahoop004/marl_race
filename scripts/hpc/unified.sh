@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bash scripts/hpc/unified.sh [--dry-run] [--resume] [P0 ... P4]
+# bash scripts/hpc/unified.sh [--dry-run] [--resume] [P0 ... P4 | P9 | P10]
 set -euo pipefail
 export REPO_DIR=${REPO_DIR:-$HOME/marl_race} VENV=${VENV:-$HOME/envs/marl-race}
 export MARL_RUNTIME=${MARL_RUNTIME:-crun} MARL_THREADS=1 RESUME=0
@@ -11,7 +11,7 @@ for arg; do
     case "$arg" in
         --dry-run) dry=1 ;;
         --resume) RESUME=1 ;;
-        P[0-4]) jobs+=("$arg") ;;
+        P[0-4]|P9|P10) jobs+=("$arg") ;;
         *) echo "Unknown argument $arg" >&2; exit 2 ;;
     esac
 done

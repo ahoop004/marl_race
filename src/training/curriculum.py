@@ -57,10 +57,11 @@ class CurriculumHook(ContinualHook):
         self.gate = g = self.cfg["gate"]
         self.total = scenario["experiment"]["total_steps"]
         update = params["n_steps"]
-        self.budget = g["cap"] if g else self.cfg["steps_per_task"]
+        self.strict = bool(g and g.get("strict", False))
+        self.budget = self.total if self.strict else (g["cap"] if g else self.cfg["steps_per_task"])
         self.minimum = g["interval"] * g["consecutive"] if g else self.budget
         if (self.budget % update or self.minimum <= 0 or self.budget < self.minimum
-                or self.total < self.minimum * len(self.tasks)
+                or (not self.strict and self.total < self.minimum * len(self.tasks))
                 or not g and self.total != self.budget * len(self.tasks)
                 or g and (g["interval"] % update or not 0 < g["threshold"] <= 1 or g["episodes"] < 1)
                 or not 0 <= self.cfg["rehearsal"] < 1):
@@ -75,14 +76,20 @@ class CurriculumHook(ContinualHook):
 
     @property
     def cap(self):
+        if self.strict:
+            return self.total - self.stage_start
         return min(self.budget, self.total - self.stage_start - self.minimum*(len(self.tasks)-self.index-1))
+
+    @property
+    def budget_exhausted(self):
+        return self.strict and self._trainer.collected_steps >= self.total
 
     @property
     def last_transition(self):
         return self.reason is not None and self.index+1 == len(self.tasks)
 
     def stage_reached(self):
-        return self.complete or self.reason is not None
+        return self.complete or self.reason is not None or self.budget_exhausted
 
     def state_dict(self):
         return dict(index=self.index, stage_start=self.stage_start, streak=self.streak,
@@ -140,7 +147,10 @@ class CurriculumHook(ContinualHook):
             metrics["cl/threshold"] = g["threshold"]
             if self.streak >= g["consecutive"]:
                 self.reason = "mastered"
-        if steps >= self.cap and not self.reason:
+        # Strict runs stop at the global limit. Only mastery can advance the index.
+        if self.strict:
+            metrics["cl/budget_exhausted"] = int(self.budget_exhausted)
+        elif steps >= self.cap and not self.reason:
             self.reason = ("global_budget_exhausted" if g and self._trainer.collected_steps == self.total
                            else "task_budget_exhausted")
         metrics.update({"cl/streak": self.streak, "cl/mastered": sum(s["reason"] == "mastered" for s in self.stages),
@@ -170,6 +180,8 @@ class CurriculumHook(ContinualHook):
                 if i:
                     values["cl/current_"+score] = results[self.families[i-1]][score]
             values["cl/completed_tasks"] = i
+            if self.strict:
+                values["cl/mastery_fraction"] = i / len(self.tasks)
             values["cl/mastered"] = sum(s["reason"] == "mastered" for s in self.stages)
             if self.gate and i:
                 values["cl/mastery_rate"] = values["cl/mastered"] / i
@@ -181,7 +193,15 @@ class CurriculumHook(ContinualHook):
     def _write_results(self):
         stats = {s: sparse_metrics(self.evaluations, self.families, s) for s in SCORES}
         mastered = [s["task"] for s in self.stages if s["reason"] == "mastered"]
-        _atomic_json(self.output / "continual_results.json", dict(
+        status = {}
+        if self.strict:
+            stopped = self.budget_exhausted and not self.complete and self.reason is None
+            status = dict(stop_reason="all_mastered" if self.complete else
+                          "global_budget_exhausted" if stopped else None,
+                          unfinished_task=self.families[self.index] if stopped else None,
+                          unfinished_steps=self._trainer.collected_steps - self.stage_start if stopped else None,
+                          mastery_fraction=len(mastered) / len(self.tasks))
+        _atomic_json(self.output / "continual_results.json", dict(**status,
             protocol=self.cfg, task_order=self.families, complete=self.complete, metrics=stats,
             global_steps=self._trainer.collected_steps, completed_tasks=self.index,
             mastered_tasks=mastered, mastered_count=len(mastered),
@@ -200,6 +220,8 @@ class CurriculumHook(ContinualHook):
         if not self.evaluations:
             self._boundary()
         while not self.complete:
+            if self.budget_exhausted and self.reason is None:
+                break
             if not self.stage_reached():
                 active = deepcopy(self.scenario)
                 bundles = [self.tasks[self.index]["bundle"]]
@@ -210,13 +232,13 @@ class CurriculumHook(ContinualHook):
                 self._train_stage(trainer, active, self.total)
                 self.elapsed = self.wall_seconds()
                 self._started = None
-            if not self.stage_reached():
+            if not self.stage_reached() or (self.strict and self.reason != "mastered"):
                 break
             steps = trainer.collected_steps - self.stage_start
             if not trainer.checkpoint_ready or trainer._pending_learning_steps or steps > self.cap:
                 raise RuntimeError("Invalid curriculum transition")
             self.stages.append(dict(task=self.families[self.index], steps=steps, reason=self.reason,
-                global_steps=trainer.collected_steps, cap=self.cap, reserve_limited=self.cap < self.budget,
+                global_steps=trainer.collected_steps, cap=self.cap, reserve_limited=not self.strict and self.cap < self.budget,
                 steps_to_mastery=steps if self.reason == "mastered" else None, seconds=self.elapsed,
                 **self._exposure()))
             self.index += 1

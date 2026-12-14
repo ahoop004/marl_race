@@ -962,7 +962,7 @@ class OnPolicyTrainer:
 
     def budget_reached(self):
         if self.continual is not None:
-            return self.continual.complete
+            return self.continual.complete or getattr(self.continual, "budget_exhausted", False)
         if self.total_steps is not None:
             return self.checkpoint_progress()["environment_steps"] >= self.total_steps
         return self.n_episodes is not None and self.checkpoint_progress()["completed_episodes"] >= self.n_episodes

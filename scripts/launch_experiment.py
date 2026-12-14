@@ -304,10 +304,18 @@ def prepare_manifest(args, cpu_count):
 def completed(out, config):
     if not (out / "final.pt").is_file():
         return False
+    require_full_budget = True
     if config.get("continual"):
         results = out / "continual_results.json"
-        if not results.is_file() or not json.loads(results.read_text()).get("complete"):
+        if not results.is_file():
             return False
+        curriculum = json.loads(results.read_text())
+        require_full_budget = not curriculum.get("complete")
+        if require_full_budget:
+            gate = config["continual"].get("gate") or {}
+            if not (gate.get("strict") and curriculum.get("stop_reason") == "global_budget_exhausted"
+                    and curriculum["global_steps"] == config["experiment"]["total_steps"]):
+                return False
         if config.get("protocol") != "ppo-unified-v1":
             return True
     summary = out / "run_summary.json"
@@ -316,7 +324,7 @@ def completed(out, config):
     summary = json.loads(summary.read_text())
     budget = config["experiment"].get("total_steps")
     key = "environment_steps" if budget is not None else "completed_episodes"
-    if not config.get("continual") and int(summary.get(key, 0)) < (budget or config["experiment"]["episodes"]):
+    if require_full_budget and int(summary.get(key, 0)) < (budget or config["experiment"]["episodes"]):
         return False
     if config["experiment"].get("async_evaluation"):
         from training.selection import verify_selected_checkpoint
