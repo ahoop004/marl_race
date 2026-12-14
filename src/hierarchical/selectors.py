@@ -116,6 +116,7 @@ class PreviewGeometrySelector:
         'sweeper_max_curvature_inv_m': .16,
         'hairpin_min_heading_rad': 1.75,
         'hairpin_min_mean_curvature_inv_m': .15,
+        'hairpin_max_mean_curvature_inv_m': .38,
         'hairpin_max_length_m': 13.,
         'opposing_min_peak_curvature_inv_m': .12,
         'opposing_max_gap_m': 2.4,
@@ -227,7 +228,10 @@ class PreviewGeometrySelector:
         hairpin = min(heading / t['hairpin_min_heading_rad'], mean / t['hairpin_min_mean_curvature_inv_m'],
                       t['hairpin_max_length_m'] / length)
         if hairpin >= 1.:
-            return 'hairpin', min(.5 * hairpin, 1.), None, features
+            curvature_margin = t['hairpin_max_mean_curvature_inv_m'] / mean
+            if curvature_margin < 1.:
+                return 'base', 0., 'hairpin_curvature_out_of_range', features
+            return 'hairpin', min(.5 * hairpin, .5 * curvature_margin, 1.), None, features
 
         if len(turns) > 1 and signs[start] != signs[turns[1][0]]:
             next_start, next_end, next_heading = turns[1]

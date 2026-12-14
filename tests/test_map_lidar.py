@@ -7,7 +7,7 @@ import yaml
 from PIL import Image
 
 from env.map_schedule import MapScheduler
-from physics.laser_models import ScanSimulator2D, distance_transform, trace_ray, xy_2_rc
+from physics.laser_models import ScanSimulator2D, distance_transform, get_dt, trace_ray, xy_2_rc
 from physics.simulaton import ENV_COLLISION_IDX, Simulator
 from utils.map_loader import MapLoader
 from wrappers.observations.ego import LidarComponent
@@ -82,6 +82,15 @@ def test_rays_stop_at_each_edge_and_corner(yaw, target):
 def test_boundary_origin_outward_ray_is_zero(point, direction):
     assert trace_ray(*point, 0., np.array([direction[1]]), np.array([direction[0]]),
                      .0001, 0., 0., 1., 0., 4, 6, .5, np.full((4, 6), 99.), 30.) == 0.
+
+
+def test_grazing_ray_hits_one_pixel_obstacle():
+    bitmap = np.ones((6, 6), dtype=bool)
+    bitmap[2, 2] = False
+    direction = np.array([np.sqrt(.5)])
+    distance = trace_ray(.19, .28, 0., direction, direction, .0001,
+                         0., 0., 1., 0., 6, 6, .1, get_dt(bitmap, .1), 30.)
+    assert distance == pytest.approx(.01 * np.sqrt(2.))
 
 
 @pytest.mark.parametrize("threshold,inverted", [(None, False), (127, False), (128, False),

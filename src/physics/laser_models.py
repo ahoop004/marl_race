@@ -36,7 +36,7 @@ from utils.map_loader import MapLoader
 
 
 # Independent of vehicle geometry and dynamics versions.
-MAP_LIDAR_VERSION = 2
+MAP_LIDAR_VERSION = 3
 
 
 def get_dt(bitmap, resolution):
@@ -159,22 +159,37 @@ def trace_ray(x, y, theta_index, sines, cosines, eps, orig_x, orig_y, orig_c, or
     if ray_limit <= 0.0:
         return 0.0
 
-    # distance to nearest initialization
-    dist_to_nearest = distance_transform(x, y, orig_x, orig_y, orig_c, orig_s, height, width, resolution, dt)
-    total_dist = min(dist_to_nearest, ray_limit)
-
-    # ray tracing iterations
-    while dist_to_nearest > eps and total_dist < ray_limit:
-        # move in the direction of the ray by dist_to_nearest
-        x += dist_to_nearest * c
-        y += dist_to_nearest * s
-
-        # update dist_to_nearest for current point on ray
-        # also keeps track of total ray length
-        dist_to_nearest = distance_transform(x, y, orig_x, orig_y, orig_c, orig_s, height, width, resolution, dt)
-        total_dist = min(total_dist + dist_to_nearest, ray_limit)
-    
-    return total_dist
+    local_x = (x - orig_x) * orig_c + (y - orig_y) * orig_s
+    local_y = -(x - orig_x) * orig_s + (y - orig_y) * orig_c
+    dx, dy = c * orig_c + s * orig_s, -c * orig_s + s * orig_c
+    step_col, step_row = (1 if dx > 0 else -1), (1 if dy > 0 else -1)
+    col, row = int(local_x / resolution), int(local_y / resolution)
+    cell_diagonal = np.sqrt(2.) * resolution
+    distance = 0.
+    while distance < ray_limit and 0 <= col < width and 0 <= row < height:
+        nearest = dt[row, col]
+        if nearest <= eps:
+            return distance
+        # The distance transform measures between cell centers. Subtract one
+        # diagonal to bound the distance from this exact point to occupied pixels.
+        safe = nearest - cell_diagonal
+        if safe > resolution:
+            if safe >= ray_limit - distance:
+                return ray_limit
+            distance += safe
+            col = int((local_x + distance * dx) / resolution)
+            row = int((local_y + distance * dy) / resolution)
+        else:
+            # Near a wall, visit the next cell exactly so a grazing beam
+            # cannot skip the interior of a one-pixel obstacle.
+            x_edge = ((col + (dx > 0)) * resolution - local_x) / dx if dx else np.inf
+            y_edge = ((row + (dy > 0)) * resolution - local_y) / dy if dy else np.inf
+            distance = min(x_edge, y_edge)
+            if x_edge <= y_edge:
+                col += step_col
+            if y_edge <= x_edge:
+                row += step_row
+    return ray_limit
 
 @njit(cache=True)
 def get_scan(pose, theta_dis, fov, num_beams, theta_index_increment, sines, cosines, eps, orig_x, orig_y, orig_c, orig_s, height, width, resolution, dt, max_range):
