@@ -1619,7 +1619,7 @@ class RaceEnv:
                 continue
             index = self._agent_id_to_index[agent_id]
             position = np.array(
-                [self.poses_x[index], self.poses_y[index]], dtype=np.float32
+                [self.poses_x[index], self.poses_y[index]], dtype=np.float64
             )
             # Progress facts use the original map centerline, while previews
             # use a uniformly resampled polyline. Their indices and continuous

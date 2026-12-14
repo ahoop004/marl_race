@@ -42,7 +42,7 @@ class CenterlineGeometry:
 
 def prepare_centerline_geometry(centerline: np.ndarray) -> CenterlineGeometry:
     """Build immutable geometry used by continuous Frenet projection."""
-    array = np.asarray(centerline, dtype=np.float32)
+    array = np.asarray(centerline, dtype=np.float64)
     if array.ndim != 2 or array.shape[0] < 2 or array.shape[1] < 2:
         raise ValueError("centerline must contain at least two (x, y) points")
     points = array[:, :2]
@@ -70,7 +70,7 @@ def prepare_centerline_geometry(centerline: np.ndarray) -> CenterlineGeometry:
     vectors = vectors[valid]
     lengths = lengths[valid]
     arc_lengths = np.concatenate(
-        (np.zeros(1, dtype=np.float32), np.cumsum(lengths, dtype=np.float32))
+        (np.zeros(1, dtype=np.float64), np.cumsum(lengths, dtype=np.float64))
     )
     total_length = float(arc_lengths[-1])
     for value in (points, starts, vectors, lengths, arc_lengths):
@@ -88,7 +88,7 @@ def prepare_centerline_geometry(centerline: np.ndarray) -> CenterlineGeometry:
 
 @njit(cache=True)
 def _closest_segment(starts, vectors, lengths, position, closed, last_index, window):
-    """Search without candidate arrays, preserving float32 math and first ties."""
+    """Search without candidate arrays, using float64 and retaining first ties."""
     count = lengths.size
     if last_index < 0 or last_index >= count:
         start, stop = 0, count
@@ -98,15 +98,15 @@ def _closest_segment(starts, vectors, lengths, position, closed, last_index, win
         start = max(last_index - window, 0)
         stop = min(last_index + window + 1, count)
     best_index = 0
-    best_fraction = np.float32(0.0)
-    best_distance = np.float32(np.inf)
+    best_fraction = 0.0
+    best_distance = np.inf
     for candidate in range(start, stop):
         index = candidate % count
         dx = position[0] - starts[index, 0]
         dy = position[1] - starts[index, 1]
         vx, vy = vectors[index, 0], vectors[index, 1]
         fraction = (dx * vx + dy * vy) / (lengths[index] * lengths[index])
-        fraction = min(max(fraction, np.float32(0.0)), np.float32(1.0))
+        fraction = min(max(fraction, 0.0), 1.0)
         rx = position[0] - (starts[index, 0] + fraction * vx)
         ry = position[1] - (starts[index, 1] + fraction * vy)
         distance = rx * rx + ry * ry
@@ -145,7 +145,7 @@ def project_to_centerline(
     )
     if not geometry.valid:
         raise ValueError("centerline must contain a non-zero-length segment")
-    position_array = np.asarray(position, dtype=np.float32).reshape(-1)
+    position_array = np.asarray(position, dtype=np.float64).reshape(-1)
     if position_array.size != 2:
         raise ValueError("position must contain (x, y)")
     if not np.isfinite(position_array).all():
@@ -157,9 +157,9 @@ def project_to_centerline(
         -1 if last_index is None else int(last_index), max(int(search_window), 0),
     )
     vector = geometry.segment_vectors[segment_index]
-    projected = geometry.segment_starts[segment_index] + np.float32(fraction) * vector
+    projected = geometry.segment_starts[segment_index] + fraction * vector
     tangent = vector / geometry.segment_lengths[segment_index]
-    normal = np.array([-tangent[1], tangent[0]], dtype=np.float32)
+    normal = np.array([-tangent[1], tangent[0]], dtype=np.float64)
     residual = position_array - projected
     lateral_error = float(np.dot(residual, normal))
     longitudinal_error = float(np.dot(residual, tangent))
@@ -172,6 +172,9 @@ def project_to_centerline(
         geometry.arc_lengths[segment_index]
         + fraction * geometry.segment_lengths[segment_index]
     )
+    # A local search can choose the last edge at the shared finish vertex.
+    if geometry.closed and arc_length == geometry.total_length:
+        arc_length = 0.0
     progress = arc_length / geometry.total_length
 
     return CenterlineProjection(
@@ -192,7 +195,7 @@ def centerline_arc_length(centerline: np.ndarray) -> float:
     if centerline is None or centerline.ndim != 2 or centerline.shape[0] < 2:
         return 0.0
 
-    points = centerline[:, :2].astype(np.float32, copy=False)
+    points = centerline[:, :2].astype(np.float64, copy=False)
     diffs = np.diff(points, axis=0)
     if diffs.size == 0:
         return 0.0
@@ -262,7 +265,7 @@ def centerline_heading(centerline: np.ndarray, index: int) -> float:
         theta = float(centerline[index, 2])
         if np.isfinite(theta):
             return theta
-    points = centerline[:, :2].astype(np.float32, copy=False)
+    points = centerline[:, :2].astype(np.float64, copy=False)
     prev_idx = max(0, index - 1)
     next_idx = min(points.shape[0] - 1, index + 1)
     delta = points[next_idx] - points[prev_idx]
@@ -273,6 +276,6 @@ def centerline_heading(centerline: np.ndarray, index: int) -> float:
 
 def centerline_pose(centerline: np.ndarray, index: int) -> np.ndarray:
     """Return pose [x, y, theta] at a centerline index."""
-    point = np.asarray(centerline[index], dtype=np.float32).reshape(-1)
+    point = np.asarray(centerline[index], dtype=np.float64).reshape(-1)
     theta = centerline_heading(centerline, index)
-    return np.array([point[0], point[1], theta], dtype=np.float32)
+    return np.array([point[0], point[1], theta], dtype=np.float64)

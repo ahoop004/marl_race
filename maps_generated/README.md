@@ -7,14 +7,19 @@ The `configs/maps/generated*.yaml` presets define the map order and subsets
 used by experiments. [Runtime manifest](manifest.json)
 
 Each track retains its map YAML, PNG occupancy image, centerline and wall
-CSVs, and metadata JSON. The map YAML contains the grid origin, resolution,
+CSVs, metadata JSON and characteristics reports in JSON and TXT. The map YAML contains the grid origin, resolution,
 spawn poses, and finish line. Track metadata includes the selected generation
 parameters and geometry provenance. Its file references cover the retained bundle.
 
 Verify the runtime distribution from this directory with `sha256sum -c SHA256SUMS`.
 The checksum list covers every shipped file except itself. The retained map YAML,
-PNG, centerline, and wall files use their original hashes. Per-track metadata
-hashes reflect the removal of references to archived companion files.
+PNG, centerline, and wall files use their original hashes. The manifest links both
+reports and records their source geometry and result digests.
+
+The forward finish crossing is vertex zero. Arc length increases in metres
+in CSV order and includes the closing edge once. Intervals are half-open.
+A wrapping segment covers [start, length) and [0, end) and is listed first.
+Accumulate distances in float64 before looking up segment membership.
 
 The frozen research release contains the original metadata and checksums, native
 replay recipes, alternate PGM exports, reports, and publication evidence. The

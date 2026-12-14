@@ -83,7 +83,7 @@ class CenterlineRuntimeState:
 
     def set_centerline(self, centerline: Optional[np.ndarray], *, path: Optional[Path] = None) -> None:
         if centerline is not None:
-            array = np.asarray(centerline, dtype=np.float32)
+            array = np.asarray(centerline, dtype=np.float64)
             array.setflags(write=False)
         else:
             array = None
@@ -211,7 +211,7 @@ class CenterlineProgressTracker:
                 continue
 
             pos = np.array(
-                [float(poses_x[idx]), float(poses_y[idx])], dtype=np.float32
+                [float(poses_x[idx]), float(poses_y[idx])], dtype=np.float64
             )
             heading = float(poses_theta[idx])
             # The simulator exposes longitudinal/lateral velocity in the
@@ -378,8 +378,8 @@ def parse_finish_line(cfg: Optional[Mapping[str, Any]]) -> Optional[Dict[str, An
     if start_raw is None or end_raw is None:
         return None
     try:
-        start = np.asarray(start_raw, dtype=np.float32).reshape(-1)
-        end = np.asarray(end_raw, dtype=np.float32).reshape(-1)
+        start = np.asarray(start_raw, dtype=np.float64).reshape(-1)
+        end = np.asarray(end_raw, dtype=np.float64).reshape(-1)
     except (TypeError, ValueError):
         return None
     if start.size < 2 or end.size < 2:
@@ -404,7 +404,7 @@ def parse_finish_line(cfg: Optional[Mapping[str, Any]]) -> Optional[Dict[str, An
     dir_vec = cfg.get("direction")
     if dir_vec is not None:
         try:
-            dir_arr = np.asarray(dir_vec, dtype=np.float32).reshape(-1)
+            dir_arr = np.asarray(dir_vec, dtype=np.float64).reshape(-1)
             if dir_arr.size >= 2:
                 norm = float(np.linalg.norm(dir_arr[:2]))
                 if norm > 0.0:
@@ -465,7 +465,7 @@ def validate_finish_line(
     midpoint = (parsed["start"] + parsed["end"]) * 0.5
     centerline_distance: Optional[float] = None
     if centerline is not None:
-        points = np.asarray(centerline, dtype=np.float32)
+        points = np.asarray(centerline, dtype=np.float64)
         if points.ndim == 2 and points.shape[0] and points.shape[1] >= 2:
             centerline_distance = float(
                 np.min(np.linalg.norm(points[:, :2] - midpoint, axis=1))
@@ -531,15 +531,15 @@ class LapTracker:
         self.finish_line = dict(finish_line)
         self.lifecycle = lifecycle
         self.count_initial_crossing_as_lap = bool(count_initial_crossing_as_lap)
-        self._previous = np.zeros(len(self.agent_ids), dtype=np.float32)
+        self._previous = np.zeros(len(self.agent_ids), dtype=np.float64)
         self._armed = np.zeros(len(self.agent_ids), dtype=bool)
         self._initial_crossing_seen = np.zeros(len(self.agent_ids), dtype=bool)
-        self._previous_points = np.zeros((len(self.agent_ids), 2), dtype=np.float32)
+        self._previous_points = np.zeros((len(self.agent_ids), 2), dtype=np.float64)
         self._reverse_crossings = np.zeros(len(self.agent_ids), dtype=np.int64)
 
-        segment = np.asarray(self.finish_line["segment"], dtype=np.float32)
-        normal = np.array([-segment[1], segment[0]], dtype=np.float32)
-        direction = np.asarray(self.finish_line["direction"], dtype=np.float32)
+        segment = np.asarray(self.finish_line["segment"], dtype=np.float64)
+        normal = np.array([-segment[1], segment[0]], dtype=np.float64)
+        direction = np.asarray(self.finish_line["direction"], dtype=np.float64)
         orientation = float(np.dot(direction, normal))
         if abs(orientation) <= 1e-6:
             raise ValueError("finish_line.direction must cross, not run along, the line")
@@ -555,7 +555,7 @@ class LapTracker:
         self._reverse_crossings.fill(0)
         hysteresis = float(self.finish_line["hysteresis"])
         for idx, _agent_id in enumerate(self.agent_ids):
-            point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float32)
+            point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float64)
             oriented = self._oriented_distance(point)
             self._previous[idx] = oriented
             self._previous_points[idx] = point
@@ -581,7 +581,7 @@ class LapTracker:
         min_speed = float(self.finish_line["min_speed"])
 
         for idx, agent_id in enumerate(self.agent_ids):
-            point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float32)
+            point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float64)
             current = self._oriented_distance(point)
             previous = float(self._previous[idx])
             self._previous[idx] = current
@@ -794,7 +794,7 @@ def reset_finish_line_tracking(
         return
     finish_crossed.fill(False)
     for idx in range(n_agents):
-        point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float32)
+        point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float64)
         finish_signed_prev[idx] = signed_distance_to_finish(finish_line_data, point)
 
 
@@ -838,7 +838,7 @@ def update_finish_line_progress(
     for idx, agent_id in enumerate(possible_agents):
         if finish_crossed[idx]:
             continue
-        point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float32)
+        point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float64)
         rel = point - finish_line_data["start"]
         proj = float(np.dot(rel, segment) / len_sq)
         if proj < -padding or proj > 1.0 + padding:
@@ -853,7 +853,7 @@ def update_finish_line_progress(
         if abs(curr_signed) > tolerance and abs(prev_signed) > tolerance:
             continue
         if direction is not None:
-            vel = np.array([linear_vels_x[idx], linear_vels_y[idx]], dtype=np.float32)
+            vel = np.array([linear_vels_x[idx], linear_vels_y[idx]], dtype=np.float64)
             if float(np.dot(vel, direction)) < min_speed:
                 continue
         finish_crossed[idx] = True

@@ -313,7 +313,7 @@ class MapLoader:
                 comments="#",
                 skip_header=skip_header,
                 usecols=(0, 1, 2),
-                dtype=np.float32,
+                dtype=np.float64,
             )
 
         data = _read(1)
@@ -323,7 +323,7 @@ class MapLoader:
             data = data.reshape(1, -1)
         if np.isnan(data).any():
             data = data[~np.isnan(data).any(axis=1)]
-        return np.asarray(data, dtype=np.float32)
+        return data
 
     @staticmethod
     def _load_walls(path: Path) -> Dict[int, np.ndarray]:

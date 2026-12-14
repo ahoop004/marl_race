@@ -17,7 +17,7 @@ from .centerline import (
 )
 
 
-TRACK_PREVIEW_PREPROCESSING_VERSION = 2
+TRACK_PREVIEW_PREPROCESSING_VERSION = 3
 
 
 @njit(cache=True)
@@ -32,7 +32,7 @@ def _nearest_sample(points, position, closed, last_index, window):
         start, stop = max(last_index - window, 0), min(last_index + window + 1, size)
     if stop <= start:
         raise ValueError('attempt to get argmin of an empty sequence')
-    best, best_distance = 0, np.float32(np.inf)
+    best, best_distance = 0, np.inf
     for candidate in range(start, stop):
         index = candidate % size
         dx = points[index, 0] - position[0]
@@ -61,7 +61,7 @@ def _array_digest(array: Optional[np.ndarray]) -> str:
     if array is None:
         digest.update(b"none")
         return digest.hexdigest()
-    canonical = np.ascontiguousarray(np.asarray(array, dtype=np.float32))
+    canonical = np.ascontiguousarray(np.asarray(array, dtype=np.float64))
     digest.update(str(canonical.shape).encode("ascii"))
     digest.update(canonical.tobytes())
     return digest.hexdigest()
@@ -204,7 +204,7 @@ class TrackPreviewGeometry:
         search_window: int = 50,
     ) -> int:
         """Find the closest sample, using a seam-aware local search when possible."""
-        pos = np.asarray(position, dtype=np.float32).reshape(-1)
+        pos = np.asarray(position, dtype=np.float64).reshape(-1)
         if pos.size < 2 or not np.isfinite(pos[:2]).all():
             return 0
         return _nearest_sample(
@@ -224,14 +224,14 @@ class TrackPreviewGeometry:
         count = max(int(count), 1)
         projection = project_to_centerline(
             self.projection_geometry,
-            np.asarray(position, dtype=np.float32).reshape(-1)[:2],
+            np.asarray(position, dtype=np.float64).reshape(-1)[:2],
             0.0,
             last_index=start_index,
         )
         # The first sample is exactly one configured interval ahead of the
         # continuous vehicle projection, rather than one waypoint ahead.
         distances = projection.arc_length + (self.spacing if spacing is None else spacing) * np.arange(
-            1, count + 1, dtype=np.float32
+            1, count + 1, dtype=np.float64
         )
         if self.closed:
             distances %= self.projection_geometry.total_length
@@ -264,7 +264,7 @@ class TrackPreviewGeometry:
 def _valid_path(centerline: Optional[np.ndarray]) -> Optional[np.ndarray]:
     if centerline is None:
         return None
-    path = np.asarray(centerline, dtype=np.float32)
+    path = np.asarray(centerline, dtype=np.float64)
     if path.ndim != 2 or path.shape[0] < 3 or path.shape[1] < 2:
         return None
     path = path[:, :2]
@@ -290,7 +290,7 @@ def _resample_uniform(path: np.ndarray, spacing: float) -> tuple[np.ndarray, boo
         distances = np.linspace(0.0, total, 3, endpoint=not closed)
     x = np.interp(distances, cumulative, source[:, 0])
     y = np.interp(distances, cumulative, source[:, 1])
-    return np.column_stack((x, y)).astype(np.float32), closed
+    return np.column_stack((x, y)), closed
 
 
 def _curvature(points: np.ndarray, spacing: float, closed: bool) -> np.ndarray:
@@ -303,10 +303,10 @@ def _curvature(points: np.ndarray, spacing: float, closed: bool) -> np.ndarray:
             np.sin(np.roll(headings, -1) - np.roll(headings, 1)),
             np.cos(np.roll(headings, -1) - np.roll(headings, 1)),
         )
-        return (delta / (2.0 * spacing)).astype(np.float32)
+        return delta / (2.0 * spacing)
     tangent = np.gradient(points, spacing, axis=0)
     headings = np.unwrap(np.arctan2(tangent[:, 1], tangent[:, 0]))
-    return np.gradient(headings, spacing).astype(np.float32)
+    return np.gradient(headings, spacing)
 
 
 def _track_width(
