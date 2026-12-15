@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import resource
 import time
+import traceback
 
 from adapters.rewards import RewardMapping
 from training.evaluation_config import resolve_evaluation_protocol
@@ -38,6 +39,7 @@ def create_selection_evaluator(algorithm, scenario, scenario_dir, training_spec,
         if algorithm == "ppo":
             from training.ppo_evaluator import DeterministicPPOEvaluator
             evaluator = DeterministicPPOEvaluator(**options)
+            evaluator.hash_trajectory = scenario.get("_benchmark_hash_trajectory", False)
             evaluator.clean_progress = evaluation["evaluation"].get("selection_strategy") == "clean_progress"
             if scenario.get("diagnostics", {}).get("evaluation_traces"):
                 evaluator.trace_context = dict(training_seed=scenario["experiment"]["seed"],
@@ -106,10 +108,12 @@ def _evaluate_and_save(algorithm, scenario, scenario_dir, spec, params, checkpoi
     from agents.common.checkpoints import read_checkpoint
     from training.algorithms import create_learner
 
+    initialized = time.perf_counter()
     torch.set_num_threads(1)
     evaluator = create_selection_evaluator(algorithm, scenario, scenario_dir, spec, params)
     try:
         policy = create_learner(algorithm, spec, params, training=False)
+        loading = time.perf_counter()
         snapshot = read_checkpoint(checkpoint)
         policy.load_for_evaluation(snapshot)
         if getattr(evaluator, "trace_context", None):
@@ -120,19 +124,63 @@ def _evaluate_and_save(algorithm, scenario, scenario_dir, spec, params, checkpoi
         started_cpu = time.process_time()
         summary = evaluator.evaluate(policy, preserve_rng=False)
         seconds = time.perf_counter() - started
-        summary.update(policy_inference_device=str(policy.device),
+        steps = sum(row.get("physics_steps", 0) for row in summary["episode_results"])
+        summary.update(evaluation_workers=1, evaluation_startup_seconds=loading-initialized,
+                       evaluation_load_seconds=started-loading, evaluation_wall_seconds=started-initialized+seconds,
+                       evaluation_steps=steps, evaluation_steps_per_second=steps/seconds,
+                       evaluation_episodes_per_second=len(summary["episode_results"])/seconds,
+                       evaluation_workloads=[dict(pid=os.getpid(), episodes=len(summary["episode_results"]), steps=steps)],
+                       evaluation_imbalance=1., policy_inference_device=str(policy.device),
                        snapshot_sha256=snapshot["_identity"]["sha256"],
                        evaluation_started_unix=started_unix, evaluation_finished_unix=time.time(),
                        evaluation_cpu_seconds=time.process_time() - started_cpu,
                        evaluation_peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-        temporary = result_path.with_suffix(".tmp")
-        with temporary.open("w", encoding="utf-8") as stream:
-            json.dump([summary, seconds], stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(result_path)
+        _publish(result_path, summary, seconds)
     finally:
         evaluator.close()
+
+
+def _publish(result_path, summary, seconds):
+    temporary = result_path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        json.dump([summary, seconds], stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(result_path)
+
+
+def _serve(pipe, args, workers):
+    from agents.common.checkpoints import checkpoint_sha256
+    from training.evaluation_pool import EvaluationPool, configure_cpu, watch_parent
+
+    watch_parent()
+    configure_cpu()
+    pool = None
+    try:
+        while (job := pipe.recv()) is not None:
+            checkpoint, version, submitted, expected_sha256 = job
+            result = checkpoint.with_suffix(".json")
+            with checkpoint.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if not result.exists():
+                    started = time.time()
+                    startup = 0.
+                    if pool is None:
+                        pool = EvaluationPool(args, workers)
+                        startup = time.perf_counter() - submitted
+                    digest = expected_sha256 or checkpoint_sha256(checkpoint)
+                    summary, metrics = pool.evaluate(checkpoint, (digest, version), startup)
+                    seconds = metrics.pop("evaluation_seconds")
+                    summary.update(metrics, policy_inference_device="cpu", snapshot_sha256=digest,
+                                   evaluation_started_unix=started, evaluation_finished_unix=time.time())
+                    _publish(result, summary, seconds)
+            pipe.send(("done", version))
+    except BaseException:
+        pipe.send(("error", traceback.format_exc()))
+    finally:
+        if pool:
+            pool.close()
+        pipe.close()
 
 
 class BackgroundSelectionEvaluator:
@@ -142,16 +190,35 @@ class BackgroundSelectionEvaluator:
         self.workspace = Path(workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
         policy_params = {**params, "device": device, "compile_networks": False}
+        from training.evaluation_config import evaluation_workers
+        self.workers = evaluation_workers(scenario)
+        if self.workers > 1 and (algorithm != "ppo" or device != "cpu"):
+            raise ValueError("Parallel selection requires CPU PPO")
+        self._pipe = None
+        self._busy = False
         self._args = (algorithm, scenario, scenario_dir, spec, policy_params)
         self._process = None
 
     def snapshot(self, version):
         return self.workspace / f"{version:09d}.pt"
 
-    def start(self, version):
+    def start(self, version, *, expected_sha256=None):
+        if self._busy:
+            raise RuntimeError("An evaluation is already in progress")
         snapshot = self.snapshot(version)
         result = snapshot.with_suffix(".json")
         if result.is_file():
+            return
+        if self.workers > 1:
+            submitted = time.perf_counter()
+            if self._pipe is None:
+                ctx = get_context("spawn")
+                self._pipe, child = ctx.Pipe()
+                self._process = ctx.Process(target=_serve, args=(child, self._args, self.workers))
+                self._process.start()
+                child.close()
+            self._pipe.send((snapshot, version, submitted, expected_sha256))
+            self._busy = True
             return
         process = get_context("spawn").Process(target=_evaluate_selection_checkpoint,
                                                args=(*self._args, snapshot, result))
@@ -160,7 +227,15 @@ class BackgroundSelectionEvaluator:
 
     def result(self, version, *, wait=False):
         process = self._process
-        if process is not None:
+        if self._pipe is not None:
+            from training.evaluation_pool import receive
+            if self._busy:
+                if not wait and not self._pipe.poll():
+                    return None
+                if receive(self._pipe, "done") != version:
+                    raise RuntimeError("Unexpected evaluation version")
+                self._busy = False
+        elif process is not None:
             if wait:
                 process.join()
             status = process.exitcode
@@ -179,6 +254,12 @@ class BackgroundSelectionEvaluator:
 
     def close(self):
         process = self._process
+        if self._pipe is not None:
+            from training.evaluation_pool import shutdown
+            shutdown({self._pipe: process})
+            self._process = self._pipe = None
+            self._busy = False
+            return
         if process is None:
             return
         if process.is_alive():

@@ -76,7 +76,7 @@ class MetricPolicy:
         profiling = (("perf/boundaries/*", "perf/workload/*", "perf/profiling/*")
                      if scenario.get("experiment", {}).get("measure_stages", False) else ())
         continual = ("cl/*", "eval/cl/*", "perf/cl_*") if scenario.get("continual") else ()
-        async_eval = (("eval/evaluation_queue_depth", "eval/evaluation_queue_wait_seconds", "eval/evaluation_lag_steps")
+        async_eval = (("eval/evaluation_*",)
                       if scenario.get("experiment", {}).get("async_evaluation") else ())
         patterns = (*CORE, *profiling, *continual, *async_eval, *(LAP_COMPLETION if self.lap_completion else RACING))
         if scenario.get("protocol") == "ppo-unified-v1":

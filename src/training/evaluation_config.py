@@ -12,6 +12,11 @@ def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict
     evaluation = scenario.get("evaluation", {}) or {}
     if not isinstance(evaluation, dict):
         raise ScenarioError("'evaluation' must be a dictionary.")
+    if "workers" in evaluation:
+        try:
+            evaluation_workers(scenario)
+        except ValueError as error:
+            raise ScenarioError(str(error)) from error
     if evaluation.get("selection_strategy", "completion_progress") not in EVALUATION_STRATEGIES:
         raise ScenarioError("evaluation.selection_strategy must be clean_progress, completion_progress, lap_time or team_completion")
     if "progress_agent_id" in evaluation:
@@ -103,3 +108,24 @@ def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict
     return result
 
 
+def evaluation_workers(config):
+    count = (config.get("evaluation") or {}).get("workers", 1)
+    if type(count) is not int or count < 1:
+        raise ValueError("evaluation.workers must be a positive integer")
+    if count > 1:
+        exp = config["experiment"]
+        if (not exp.get("async_evaluation") or exp.get("async_evaluation_device", "cpu") != "cpu"
+                or exp.get("distributed") or config.get("hierarchical", {}).get("enabled")
+                or config.get("diagnostics", {}).get("evaluation_traces")
+                or not any(a.get("algorithm") == "ppo" for a in config.get("agents", {}).values())):
+            raise ValueError("Parallel selection requires non-distributed asynchronous CPU PPO without routing traces")
+    return count
+
+
+def selection_reserve(config, reserved):
+    count = evaluation_workers(config)
+    if not config["experiment"].get("async_evaluation"):
+        return reserved
+    # The original reservation includes the learner and one background process.
+    # That process becomes the coordinator when the episode pool is enabled.
+    return max(reserved, config["experiment"].get("torch_threads", 1) + 1) + (count if count > 1 else 0)

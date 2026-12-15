@@ -143,6 +143,8 @@ def resolve(row, args):
         raise ValueError("P1 composition differs from the generated manifest")
     if (args.workers, args.envs) != (24, 8):
         config = compose(row, args.workers, args.envs, args.cpus)
+    if getattr(args, "evaluation_workers", None) is not None:
+        config["evaluation"]["workers"] = args.evaluation_workers
     return native.resolve_collectors(config, args.cpus, frozen=True)
 
 
@@ -178,7 +180,7 @@ def execute(directory, row, args):
         attempts = previous.get("attempts", [])
         attempt = dict(start=time.time(), job=os.environ["SLURM_JOB_ID"], node=socket.gethostname(),
                        partition=row["profile"], affinity=identity[2], cpus=args.cpus,
-                       collectors=args.workers, envs_per_collector=args.envs,
+                       collectors=args.workers, envs_per_collector=args.envs, evaluation_workers=args.evaluation_workers,
                        git=native.source_revision(native.REPO))
         attempts.append(attempt)
         state = dict(status="running", attempts=attempts, trial=row)
@@ -216,6 +218,7 @@ def main():
     parser.add_argument("--profile", choices=["main", "gpu"])
     parser.add_argument("--subset", help="Comma-separated manifest indices")
     parser.add_argument("--workers", type=int, default=24)
+    parser.add_argument("--evaluation-workers", type=int)
     parser.add_argument("--envs", type=int, default=8)
     parser.add_argument("--cpus", type=int, default=30)
     parser.add_argument("--resume", action="store_true")
