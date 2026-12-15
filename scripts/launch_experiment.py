@@ -22,6 +22,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
+from training.evaluation_config import evaluation_workers, selection_reserve
 from core.configuration import compose_configuration
 from core.provenance import source_revision
 from core.scenario import load_and_expand_scenario
@@ -85,9 +86,9 @@ def resolve_collectors(config, cpu_count, *, frozen=False):
     # Historical frozen experiments predate the four-CPU policy.
     reserved = policy.get("reserved_cpus", 1)
     positive(reserved, "execution.collector.reserved_cpus")
-    if config["experiment"].get("async_evaluation"):
-        reserved = max(reserved, config["experiment"].get("torch_threads", 1) + 1)
-    capacity = cpu_count - reserved
+    reserved = selection_reserve(config, reserved)
+    threads = config["experiment"].get("torch_threads", 1) if evaluation_workers(config) > 1 else 1
+    capacity = (cpu_count - reserved) // threads
     exp = config["experiment"]
     envs = exp["envs_per_worker"] if frozen else policy.get("envs_per_worker", exp["envs_per_worker"])
     positive(envs, "envs_per_worker")
@@ -101,7 +102,7 @@ def resolve_collectors(config, cpu_count, *, frozen=False):
               f"using {workers} workers x {envs} environments (exact batch alignment)", file=sys.stderr, flush=True)
     positive(workers, "collector workers")
     if workers > capacity:
-        raise ValueError(f"{'Frozen collector requires' if frozen else 'Collector requests'} {workers} workers "
+        raise ValueError(f"{'Frozen collector requires' if frozen else 'Collector requests'} {workers} workers x {threads} threads "
                          f"+ {reserved} reserved CPUs, but task affinity has {cpu_count}. "
                          "Allocate more CPUs/task; recovery never changes the frozen layout.")
     # Legacy snapshots may have intentionally rounded batches; keep them intact.
@@ -368,7 +369,8 @@ def validate_gpu(config):
                              f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')!r}")
         index = int(device.split(":")[1]) if ":" in device else 0
         if config.get("protocol") == "ppo-unified-v1" and "SLURM_PROCID" in os.environ:
-            if "L40S" not in torch.cuda.get_device_name(0).upper():
+            gpu = torch.cuda.get_device_name(0).upper()
+            if "L40S" not in gpu and not (evaluation_workers(config) > 1 and "V100" in gpu):
                 raise ValueError("Unified jobs require the reserved L40S node")
         if index >= count:
             raise ValueError(f"{device} is outside the task's {count} visible GPU(s); use cuda or cuda:0")
@@ -410,7 +412,10 @@ def run_item(args, name, config, identity, *, device_check=None):
             return
         if (out / "completed.json").exists():
             raise ValueError(f"{out}: completion marker has no valid completed training result")
-        resolve_collectors(deepcopy(config), len(affinity), frozen=True)
+        capacity = len(affinity)
+        if evaluation_workers(config) > 1:
+            capacity = min(capacity, int(os.getenv("SLURM_CPUS_PER_TASK", capacity)))
+        resolve_collectors(deepcopy(config), capacity, frozen=True)
         if args.prepare_only:
             return
         (device_check or validate_gpu)(config)
@@ -505,6 +510,7 @@ def main(argv=None):
         else:
             configs = prepare_configs(args, capacity)[0]
         print(yaml.safe_dump({"assignment": {r: list(configs)[r::size] for r in range(size)},
+                             "evaluation_workers": {n: evaluation_workers(c) for n, c in configs.items()},
                              "collectors": {n: {k: c["experiment"][k] for k in ("parallel_envs", "envs_per_worker")}
                                             for n, c in configs.items()}}, sort_keys=False))
         return
@@ -538,7 +544,7 @@ def main(argv=None):
             print(f"Verified {name}: rank={rank} node={os.environ.get('SLURMD_NODENAME', 'local')} "
                   f"cpus={os.environ.get('SLURM_CPUS_PER_TASK', len(affinity))} "
                   f"collectors={config['experiment']['parallel_envs']}x{config['experiment']['envs_per_worker']} "
-                  f"eval_workers=1 cuda=0 source_sha256={source_id['sha256'] if source_id else 'none'} "
+                  f"eval_workers={evaluation_workers(config)} cuda=0 source_sha256={source_id['sha256'] if source_id else 'none'} "
                   f"root={args.root}", flush=True)
             return
     elif args.verify_allocation:

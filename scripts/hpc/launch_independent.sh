@@ -45,6 +45,7 @@ elif [[ "$RESUME" == 0 ]]; then
   if [[ -n "${PROFILE:-}" ]]; then EXTRA+=(--profile "$PROFILE"); fi
   if [[ -n "${SEED:-}" ]]; then EXTRA+=(--seed "$SEED"); fi
   if [[ -n "${STEPS_PER_TASK:-}" ]]; then EXTRA+=(--steps-per-task "$STEPS_PER_TASK"); fi
+  if [[ -n "${EVALUATION_WORKERS:-}" ]]; then EXTRA+=(--set "++evaluation.workers=$EVALUATION_WORKERS"); fi
   if [[ -n "${WORKERS:-}" ]]; then EXTRA+=(--workers "$WORKERS"); fi
   if [[ -n "${ENVS_PER_WORKER:-}" ]]; then EXTRA+=(--envs-per-worker "$ENVS_PER_WORKER"); fi
   if [[ -n "${RESERVED_CPUS:-}" ]]; then EXTRA+=(--reserved-cpus "$RESERVED_CPUS"); fi

@@ -37,6 +37,14 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     primary = distributed is None or distributed.primary
     agent_configs = scenario["agents"]
     exp_cfg = scenario["experiment"]
+    from training.evaluation_config import evaluation_workers, selection_reserve
+    if evaluation_workers(scenario) > 1:
+        reserved = scenario.get("execution", {}).get("collector", {}).get("reserved_cpus", 1)
+        required = selection_reserve(scenario, reserved) + exp_cfg["parallel_envs"] * exp_cfg.get("torch_threads", 1)
+        available = len(os.sched_getaffinity(0))
+        available = min(available, int(os.getenv("SLURM_CPUS_PER_TASK", available)))
+        if required > available:
+            raise ValueError(f"Parallel evaluation layout requires {required} CPUs, only {available} available")
     total_steps = exp_cfg.get("total_steps")
     episodes = 0 if total_steps is not None else int(exp_cfg.get("episodes", 1000))
     env_cfg = scenario["environment"]

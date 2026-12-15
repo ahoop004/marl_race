@@ -306,7 +306,7 @@ class ContinualHook(TrainingHook):
                 checkpoint=f"step_{self._trainer.collected_steps}")
         bundle = self.validation[name]
         evaluation["maps"]["selection"] = [bundle]
-        evaluation["evaluation"]["episodes"] = episodes
+        evaluation["evaluation"].update(episodes=episodes, workers=1)  # Map-level parallelism only.
         evaluation["environment"].update(map_bundles=[bundle], map_bundles_train=[bundle],
             map_bundles_eval=[bundle], map_cycle="per_episode", map_pick="round_robin")
         return evaluation

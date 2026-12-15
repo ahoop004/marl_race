@@ -34,6 +34,7 @@ limit=${MAX_CONCURRENT:-$limit}
 if ((nodes < limit)); then limit=$nodes; fi
 args=(--root "$root" --stage "$stage" --profile "$profile" --cpus "$cpus"
       --workers "${COLLECTORS:-24}" --envs "${ENVS_PER_COLLECTOR:-8}")
+if [[ -n ${EVALUATION_WORKERS:-} ]]; then args+=(--evaluation-workers "$EVALUATION_WORKERS"); fi
 subset=()
 if [[ -n ${TRIALS:-} ]]; then subset=(--subset "$TRIALS"); fi
 indices=$("${runtime[@]}" indices "${args[@]}" "${subset[@]}" "${resume[@]}")

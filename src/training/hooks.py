@@ -403,6 +403,7 @@ class EvaluationCheckpointHook(CheckpointHook):
         self._history_path = self._dir / "evaluation_history.jsonl"
         self._evaluation_csv = self._dir / "evaluation_metrics.csv"
         self._evaluation_count = 0
+        self._blocked = 0.0
         self.evaluation_seconds = 0.0
         self._policy_version = 0
         self._background = background
@@ -461,6 +462,9 @@ class EvaluationCheckpointHook(CheckpointHook):
                     offset += len(line)
                     records.append(json.loads(line))
         if records:
+            self._blocked = records[-1].get("evaluation_blocked_total", 0.)
+            if self._backbone is None:
+                self._started -= records[-1].get("evaluation_training_seconds", 0.)
             self._transfer = records[-1].get("transfer", {})
             self._evaluation_count = max(self._evaluation_count, records[-1].get("evaluation_index", len(records)))
             self.evaluation_seconds = max(self.evaluation_seconds, records[-1]["evaluation_seconds_total"])
@@ -579,7 +583,11 @@ class EvaluationCheckpointHook(CheckpointHook):
 
     def _start_evaluation(self):
         if self._pending and not self._active:
-            self._background.start(self._pending[0]["policy_version"])
+            job = self._pending[0]
+            if getattr(self._background, "workers", 1) > 1:
+                self._background.start(job["policy_version"], expected_sha256=job["snapshot_sha256"])
+            else:
+                self._background.start(job["policy_version"])
             self._active = True
 
     def _collect_evaluation(self, *, wait=False):
@@ -587,11 +595,18 @@ class EvaluationCheckpointHook(CheckpointHook):
             return
         job = self._pending[0]
         version = job["policy_version"]
+        before = time.perf_counter()
         result = (self._trainer.measure_service("evaluation", self._background.result, version, wait=True)
                   if wait and self._trainer is not None else self._background.result(version, wait=wait))
         if result is None:
             return
         summary, seconds = result
+        blocked = time.perf_counter() - before if wait else 0.
+        self._blocked += blocked
+        summary.update(evaluation_training_seconds=time.perf_counter()-self._started,
+                       evaluation_blocked_seconds=blocked,
+                       evaluation_blocked_total=self._blocked,
+                       evaluation_blocked_fraction=self._blocked / max(1e-9, time.perf_counter()-self._started))
         if summary["snapshot_sha256"] != job["snapshot_sha256"]:
             raise ValueError(f"Evaluation result for PPO update {version} does not match its frozen snapshot")
         summary.update(evaluation_queue_depth=job["evaluation_queue_depth"],
@@ -621,7 +636,12 @@ class EvaluationCheckpointHook(CheckpointHook):
     def _write_evaluation_csv(self, records, *, rebuild=False):
         fields = ("run_id", "environment_steps", "policy_version", "snapshot_sha256", "evaluation_index", "is_best",
                   "completion_rate", "timeout_rate", "valid_laps", "fastest_valid_lap_s", "evaluation_seconds",
-                  "evaluation_queue_depth", "evaluation_queue_wait_seconds", "evaluation_lag_steps")
+                  "evaluation_queue_depth", "evaluation_queue_wait_seconds", "evaluation_lag_steps",
+                  "evaluation_workers", "evaluation_startup_seconds", "evaluation_load_seconds",
+                  "evaluation_wall_seconds", "evaluation_steps", "evaluation_steps_per_second",
+                  "evaluation_episodes_per_second", "evaluation_imbalance", "evaluation_cpu_seconds",
+                  "evaluation_peak_rss_kib", "evaluation_blocked_seconds", "evaluation_blocked_total",
+                  "evaluation_blocked_fraction")
         if self._selection_strategy == "clean_progress":
             fields += ("clean_completion_rate", "earned_normalized_progress", "successful_lap_time_s")
         path = self._evaluation_csv.with_suffix(".tmp") if rebuild else self._evaluation_csv
