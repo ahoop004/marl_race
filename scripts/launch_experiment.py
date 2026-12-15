@@ -374,7 +374,7 @@ def validate_gpu(config):
             raise ValueError(f"{device} is outside the task's {count} visible GPU(s); use cuda or cuda:0")
 
 
-def run_item(args, name, config, identity):
+def run_item(args, name, config, identity, *, device_check=None):
     rank, size, affinity = identity
     out = args.root / name
     out.mkdir(exist_ok=True)
@@ -413,7 +413,7 @@ def run_item(args, name, config, identity):
         resolve_collectors(deepcopy(config), len(affinity), frozen=True)
         if args.prepare_only:
             return
-        validate_gpu(config)
+        (device_check or validate_gpu)(config)
         run_id = config.get("_launch", {}).get("run_id", f"{args.root.name}_{name}_s{config['experiment']['seed']}")
         command = [sys.executable, str(REPO / "run.py"), "--scenario", str(frozen),
                    "--output-dir", str(out), "--run-id", run_id, "--no-render"]
