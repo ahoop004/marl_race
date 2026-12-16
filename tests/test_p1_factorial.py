@@ -202,9 +202,14 @@ def test_update_metrics_and_training_rate(tmp_path):
 
 def test_explicit_stage_a_export(tmp_path, monkeypatch):
     from agents.common import checkpoints
+    import pipeline
+    from unified_v2.plan import export, generate, settings
+    from unified_v2.state import digest, read
 
-    row = row_for(0)
+    winner = "R3-LR3-GL98-B1024-S0"
+    row = row_for(next(i for i, r in enumerate(sweep.design()) if r["configuration_id"] == winner))
     c = sweep.compose(row)
+    c["environment"]["map_dir"] = c["maps"]["root"] = str(tmp_path / "other-worktree/maps_generated")
     row.update(resolved_sha256=sweep.digest(c), configuration_hash=c["configuration_hash"])
     directory = tmp_path / "A"
     out = directory / row["path"]
@@ -242,6 +247,31 @@ def test_explicit_stage_a_export(tmp_path, monkeypatch):
     status.write_text(json.dumps(state))
     source = sweep.selected_stage_a(directory, row["configuration_id"])
     assert source["resolved"] == c and source["checkpoints"] == hashes
+    # Use the existing mocked artifact boundary. No real sweep result is assumed.
+    root = tmp_path / "pipeline"
+    export(root, directory, winner)
+    preset = read(root / "preset.json")
+    assert digest(preset["source"]) == preset["sha256"]
+    assert preset["source"]["configuration_id"] == winner
+    assert preset["source"]["resolved"] == c
+    assert c["reward_variant"] == "R3" and c["initial_action_std"] == 1
+    assert c["environment"]["no_progress"] == dict(timeout_s=5, min_progress_m=0.5)
+    assert dict(learning_rate=0.0003, gae_lambda=0.98, gamma=0.999, batch_size=1024,
+                log_std_init=0., n_epochs=5, clip_range=0.2).items() <= c["training_defaults"].items()
+    assert c["reward"]["reward"] == dict(
+        progress_delta_bonus=dict(enabled=True, positive_only=False, units="metres", weight=.01, max_delta=.5),
+        step_time_penalty=dict(enabled=True, per_second=-.01, apply_on_terminal=True),
+        terminal_outcome=dict(enabled=True, completion=2, failure=-2, timeout=-1))
+    frozen = generate(root, settings())
+    monkeypatch.setenv("MARL_V2_RUNTIME", "1")
+    monkeypatch.setattr(sys, "argv", ["pipeline.py", "validate", "--root", str(root)])
+    pipeline.main()
+    assert read(root / "manifest.json")["paused"]
+    assert frozen["base"]["reward"] == c["reward"]
+    assert frozen["base"]["environment"]["map_dir"] != c["environment"]["map_dir"]
+    assert preset == read(root / "preset.json")
+    with pytest.raises(FileExistsError):
+        export(root, directory, winner)
     hashes["final.pt"] = "changed"
     status.write_text(json.dumps(state))
     with pytest.raises(ValueError, match="artifact"):

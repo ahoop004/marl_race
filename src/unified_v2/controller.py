@@ -4,8 +4,9 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from unified_v2 import slurm
@@ -111,7 +112,8 @@ def observations(state):
 def refresh(plan, state, live):
     config = plan['spec']['scheduler']
     known = {r['name']: r for r in live['history']}
-    known.update({r['name']: r for r in live['queue'] if r['user'] == live['user']})
+    queued = {r['name']: r for r in live['queue'] if r['user'] == live['user']}
+    known.update(queued)
     for job in state['jobs'].values():
         if job['state'] not in slurm.ACTIVE:
             continue
@@ -124,7 +126,7 @@ def refresh(plan, state, live):
             a.update(id=record['id'], slurm=record)
             job['slurm_id'] = a['id']
         status = record['state'] if record else None
-        if status in ('RUNNING', 'PENDING', 'CONFIGURING', 'COMPLETING', 'SUSPENDED', 'REQUEUED', 'RESIZING'):
+        if a['name'] in queued or status in slurm.ALLOCATED | {'PENDING', 'REQUEUED', 'REQUEUE_HOLD'}:
             if job['state'] != 'cancelling':
                 transition(job, 'running' if status == 'RUNNING' else 'submitted')
             continue
@@ -211,24 +213,36 @@ def submit(args):
     return identifier
 
 
-def schedule(plan, state, live, *, dry, partitions=None, selected=None):
+def controllers(plan, live):
+    name = 'uv2-ctl-' + digest(plan['root'])[:10]
+    return [r for r in live['queue'] if r['user'] == live['user'] and r['name'] == name]
+
+
+def commitments(plan, state, live, *, reserve):
+    cfg = plan['spec']['scheduler']
+    requests = [
+        dict(j['attempts'][-1]['profile'], id=j.get('slurm_id'))
+        for j in state['jobs'].values()
+        if j['state'] in slurm.ACTIVE
+    ]
+    ctl = slurm.support_profile(cfg, 'controller')
+    current = os.getenv('SLURM_JOB_ID')
+    ids = {r['id'] for r in controllers(plan, live)}
+    if os.getenv('SLURM_JOB_NAME') == 'uv2-ctl-' + digest(plan['root'])[:10] and current:
+        ids.add(current)
+    requests.extend(dict(ctl, id=i) for i in ids)
+    if reserve and state.get('automatic') and not ids - {current}:
+        requests.append(ctl)
+    return requests
+
+
+def schedule(plan, state, live, *, dry, partitions=None, selected=None, report=None):
     root = Path(plan['root'])
     cfg = plan['spec']['scheduler']
     jobs = state['jobs']
     refresh(plan, state, live)
     history = observations(state)
-    requests = [
-        dict(j['attempts'][-1]['profile'], id=j.get('slurm_id'))
-        for j in jobs.values()
-        if j['state'] in slurm.ACTIVE
-    ]
-    if state.get('automatic'):
-        ctl = cfg['partitions']['main']
-        # Reserve a slot for the next short controller in addition to any
-        # already running controller visible in the user's queue.
-        requests.append(
-            dict(partition='main', account=ctl['account'], qos=ctl['qos'], cpus=1, gpus=0, jobs=1, controller=True)
-        )
+    requests = commitments(plan, state, live, reserve=True)
     active = set(state['active']) if selected is None else selected
     priority = ['backbone', 'pin', 'lora', 'bank', 'generalized', 'full', 'frozen', 'geometry']
     eligible = sorted(
@@ -237,12 +251,43 @@ def schedule(plan, state, live, *, dry, partitions=None, selected=None):
     )
     prefix = digest(str(root))[:10]
     actions = []
-    if not dry and (state['paused'] or not live['queue_known']):
+    cycle = Counter()
+    decisions = []
+    pools = {}
+    if report is not None:
+        summary = []
+        for partition in partitions or cfg['preference']:
+            info = slurm.resources(cfg, live, requests, partition)
+            pools[partition] = info
+            summary.append({k: v for k, v in info.items() if k not in ('nodes', 'reasons')})
+        report.update(
+            partitions=summary,
+            decisions=decisions,
+            waiting=sum(jobs[i]['state'] == 'waiting' for i in active),
+            blocked=sum(jobs[i]['state'] == 'blocked' for i in active),
+            queue_known=live['queue_known'],
+            limited=live['limited'],
+            dry_run=dry,
+        )
+    if not dry and state['paused']:
         return actions
     for job in eligible:
-        p = slurm.choose(plan, job, live, requests, history, partitions)
+        reasons = {}
+        p = slurm.choose(
+            plan, job, live, requests, history, partitions, cycle=cycle, reasons=reasons, pools=pools
+        )
+        decision = dict(experiment=job['id'], reasons=reasons)
+        decisions.append(decision)
         if not p:
             continue
+        decision.update(
+            partition=p['partition'],
+            profile=p['name'],
+            node=p['capacity_node'],
+            cpus=p['cpus'],
+            gpus=p['gpus'],
+            memory_mb=p['memory_mb'],
+        )
         name = f'uv2-{prefix}-{job["id"]}-{len(job["attempts"]) + 1}'
         attempt = dict(
             name=name,
@@ -253,64 +298,167 @@ def schedule(plan, state, live, *, dry, partitions=None, selected=None):
             resume=job.get('resume_from'),
         )
         args = command(plan, attempt)
-        actions.append(dict(experiment=job['id'], profile=p, command=shlex.join(args)))
+        cycle[p['partition']] += 1
         if not dry:
             sources = {i: jobs[i]['result']['files'] for i in job['depends']}
             job.update(sources=sources, partition=p['partition'], profile=p['name'], slurm_id=None)
             transition(job, 'submitting')
             job['attempts'].append(attempt)
-            write(root / 'manifest.json', state)  # persist intent before the external side effect
+            write(root / 'manifest.json', state)
+            if not slurm.fresh(cfg, live):
+                # No external side effect yet. Roll back only this intent.
+                job['attempts'].pop()
+                transition(job, 'eligible')
+                decision['error'] = 'Deferred due to stale snapshot'
+                write(root / 'manifest.json', state)
+                continue
             try:
                 attempt['id'] = submit(args)
             except (FileNotFoundError, subprocess.CalledProcessError) as exc:
                 fail(job, f'Submission rejected: {exc}', 0)
+                decision['error'] = 'Submission rejected'
                 write(root / 'manifest.json', state)
                 continue
             job['slurm_id'] = attempt['id']
             transition(job, 'submitted')
             write(root / 'manifest.json', state)
+            # Keep local commitments even while the new job is invisible in squeue.
+            slurm.snapshot(live)
+        pools.clear()
         requests.append(dict(p, id=attempt.get('id')))
+        actions.append(dict(experiment=job['id'], profile=p, command=shlex.join(args)))
     return actions
 
 
 def periodic(plan, state, live):
-    root = Path(plan['root'])
-    current = os.getenv('SLURM_JOB_ID')
-    name = 'uv2-ctl-' + digest(str(root))[:10]
-    pending = [j for j in live['queue'] if j['name'] == name and j['id'] != current and j['user'] == live['user']]
-    if not live['queue_known']:
-        print('Cannot read squeue. Resume reconciliation manually when it is available.')
-        return
-    if pending:
-        state['controller'] = pending[0]['id']
-        return
     if (
         not state['automatic']
         or state['paused']
         or not any(
-            state['jobs'][i]['state'] in slurm.ACTIVE | {'eligible', 'planned', 'waiting'} for i in state['active']
+            state['jobs'][i]['state'] in slurm.ACTIVE | {'eligible', 'planned', 'waiting'}
+            for i in state['active']
         )
     ):
         return
+    root = Path(plan['root'])
     cfg = plan['spec']['scheduler']
-    part = cfg['partitions']['main']
-    p = dict(partition='main', account=part['account'], qos=part['qos'], cpus=1, gpus=0, jobs=1, memory_mb=1024)
-    requests = [
-        dict(j['attempts'][-1]['profile'], id=j.get('slurm_id'))
-        for j in state['jobs'].values()
-        if j['state'] in slurm.ACTIVE
-    ]
-    if not slurm.capacity(cfg, live, requests, p):
-        print('No remaining capacity for the next controller. Reconcile manually when capacity returns.')
-        return
-    state['controller'] = submit(command(plan, dict(name=name, profile=p), controller=True))
+    p = slurm.support_profile(cfg, 'controller')
+    current = os.getenv('SLURM_JOB_ID')
+    name = 'uv2-ctl-' + digest(str(root))[:10]
+    for retry in range(cfg['discovery_retries'] + 1):
+        if retry:
+            time.sleep(cfg['retry_seconds'])
+            live = slurm.discover()
+        other = [r for r in controllers(plan, live) if r['id'] != current]
+        if other:
+            state.pop('controller_intent', None)
+            state['controller'] = other[0]['id']
+            return
+        if not live['queue_known']:
+            reason = 'Unavailable queue information'
+            continue
+        intent = state.get('controller_intent')
+        if intent and (time.time() - intent < cfg['interval_minutes'] * 60 or not live['accounting_known']):
+            print(
+                'Awaiting controller submission confirmation. Reconcile after the start delay.',
+                file=sys.stderr,
+            )
+            return
+        previous = state.get('controller')
+        if (
+            previous
+            and previous != current
+            and not any(
+                r['name'] == name and r['id'] == previous and r['state'] not in slurm.ALLOCATED | {'PENDING'}
+                for r in live['history']
+            )
+        ):
+            print('Awaiting confirmation of existing controller', previous, file=sys.stderr)
+            return
+        requests = commitments(plan, state, live, reserve=False)
+        info = slurm.resources(cfg, live, requests, p['partition'])
+        _, reason = slurm.placement(live, p, info)
+        if not reason:
+            # Persist the intent across interruption between sbatch and its response.
+            state['controller_intent'] = time.time()
+            write(root / 'manifest.json', state)
+            state['controller'] = submit(command(plan, dict(name=name, profile=p), controller=True))
+            state.pop('controller_intent')
+            write(root / 'manifest.json', state)
+            return
+        if not info['error']:
+            break
+    print('Controller deferred.', reason, 'Run reconcile to restart automatic scheduling.', file=sys.stderr)
+
+
+def show(report):
+    def counts(row):
+        if row is None:
+            return '?'
+        return '/'.join(str(row[k]) if row[k] is not None else '?' for k in slurm.RESOURCES if k in row)
+
+    print(
+        'Simulation' if report['dry_run'] else 'Reconciliation',
+        '(CPUs/GPUs/MiB[/jobs])',
+        'Limited accounting' if report['limited'] else '',
+    )
+    for r in report['partitions']:
+        print(
+            r['partition'],
+            *(
+                f'{k}={counts(r[k])}'
+                for k in ('available', 'pipeline', 'external', 'floor', 'headroom', 'pending')
+            ),
+            r['error'] or '',
+        )
+    groups = defaultdict(list)
+    for d in report['decisions']:
+        result = d.get('error', 'Deferred')
+        if 'profile' in d and not d.get('error'):
+            result = f'{d["profile"]} {counts(d)} on {d["partition"]} (fits {d["node"]})'
+        groups[result, tuple(d['reasons'].items())].append(d['experiment'])
+    for (result, reasons), ids in groups.items():
+        print(
+            ','.join(ids[:5]),
+            f'and {len(ids) - 5} more' if len(ids) > 5 else '',
+            result,
+            ' | '.join(f'{p} {why}' for p, why in reasons),
+        )
+    if report['waiting'] or report['blocked']:
+        print('Waiting for experiment dependency', report['waiting'], 'Blocked', report['blocked'])
+
+
+def record(root, state, report):
+    # Omit fluctuating cluster totals from the change detector.
+    key = digest(
+        [
+            report['decisions'],
+            report['waiting'],
+            report['blocked'],
+            [r['error'] for r in report['partitions']],
+        ]
+    )
+    if key != state.get('decision_hash'):
+        grouped = {}
+        for decision in report['decisions']:
+            fields = {k: v for k, v in decision.items() if k != 'experiment'}
+            group = grouped.setdefault(digest(fields), dict(fields, experiments=[]))
+            group['experiments'].append(decision['experiment'])
+        entry = dict(report, decisions=list(grouped.values()), timestamp=time.time())
+        with (root / 'scheduler.jsonl').open('a') as stream:
+            stream.write(json.dumps(entry, separators=(',', ':')) + '\n')
+        state['decision_hash'] = key
 
 
 def manage(root, args):
     with locked(root):
         plan, state = load(root)
         jobs, action = state['jobs'], args.action
-        selected = subset(jobs, args.select, dependencies=action in ('start', 'dry-run')) if args.select else None
+        selected = (
+            subset(jobs, args.select, dependencies=action in ('start', 'dry-run', 'resources'))
+            if args.select
+            else None
+        )
         cfg = plan['spec']['scheduler']
         if action == 'tick' and (
             not state['automatic']
@@ -318,13 +466,18 @@ def manage(root, args):
             or os.getenv('SLURM_JOB_NAME') != 'uv2-ctl-' + digest(str(root))[:10]
         ):
             return
+        if action == 'tick':
+            # A launched successor also resolves an interrupted submission.
+            state.pop('controller_intent', None)
+            if state.get('controller') == os.environ['SLURM_JOB_ID']:
+                state.pop('controller')
         if action in ('start', 'resume'):
             state['paused'] = False
             if action == 'start':
                 state['automatic'] = args.automatic or cfg['automatic']
                 state['active'] = sorted(selected or subset(jobs, plan['spec']['include']))
                 state['partitions'] = args.partition
-        if action == 'dry-run' and (args.automatic or cfg['automatic']):
+        if action in ('dry-run', 'resources') and (args.automatic or cfg['automatic']):
             state['automatic'] = True  # Include the controller's allocation in the simulation.
         if action == 'pause':
             state['paused'] = True
@@ -357,14 +510,18 @@ def manage(root, args):
                         or any(j['name'] == a['name'] for j in live['queue'] + live['history'])
                         or (Path(a['path']) / 'receipt.json').exists()
                     ):
-                        raise ValueError('Unresolved intent requires absent Slurm records and explicit --reason')
+                        raise ValueError(
+                            'Unresolved intent requires absent Slurm records and explicit --reason'
+                        )
                     a.update(failure=args.reason, ended=time.time())
                     transition(job, 'planned')
                 elif action == 'override':
                     if job['state'] != 'validation_failed' or not args.reason:
                         raise ValueError('Explicit gate override requires --reason and a failed gate')
                     verify(job['result'])
-                    job['gate']['override'] = dict(reason=args.reason, time=time.time(), user=os.getenv('USER'))
+                    job['gate']['override'] = dict(
+                        reason=args.reason, time=time.time(), user=os.getenv('USER')
+                    )
                     transition(job, 'completed')
                 elif job['state'] in (
                     ('infrastructure_failed',)
@@ -376,21 +533,27 @@ def manage(root, args):
                     raise ValueError(f'Ineligible for {action}: {i}')
                 write(root / 'manifest.json', state)
         dependencies(jobs)
-        if action in ('start', 'reconcile', 'dry-run', 'tick', 'resume'):
+        if action in ('start', 'reconcile', 'dry-run', 'tick', 'resume', 'resources'):
             live = slurm.discover()
-            dry = action == 'dry-run'
+            dry = action in ('dry-run', 'resources')
+            report = {}
             actions = schedule(
-                plan, state, live, dry=dry, partitions=args.partition or state.get('partitions'), selected=selected
+                plan,
+                state,
+                live,
+                dry=dry,
+                partitions=args.partition or state.get('partitions'),
+                selected=selected,
+                report=report,
             )
             if not dry:
                 write(root / 'manifest.json', state)
                 periodic(plan, state, live)
-            print(
-                json.dumps(
-                    dict(dry_run=dry, queue_known=live['queue_known'], limited=live['limited'], actions=actions),
-                    indent=2,
-                )
-            )
+                record(root, state, report)
+            if getattr(args, 'json', False):
+                print(json.dumps(dict(**report, actions=actions), indent=2))
+            else:
+                show(report)
             if dry:
                 return
         write(root / 'manifest.json', state)

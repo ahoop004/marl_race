@@ -56,6 +56,19 @@ scheduler:
   dynamic: true
   automatic: false
   interval_minutes: 5
+  max_snapshot_seconds: 60
+  discovery_retries: 2
+  retry_seconds: 15
+  submissions_per_cycle: 5
+  completion_tolerance: 0.15
+  memory_margin: 0.20
+  pending_reasons: [Resources, Priority]
+  support:
+    controller: {partition: main, cpus: 1, memory_mb: 1024}
+    pin: {partition: main, cpus: 2, memory_mb: 8192}
+    bank: {partition: main, cpus: 2, memory_mb: 12288}
+    evaluation: {partition: main, cpus: 5, memory_mb: 24576, workers: 4}
+    analysis: {partition: main, cpus: 4, memory_mb: 32768}
   walltime: '24:00:00'
   retries: 2
   warmup_updates: 2
@@ -63,27 +76,37 @@ scheduler:
   static: {main: CPU-small, gpu: GPU-small, reserved-q1wang: GPU-small}
   qos: {normal: {cpus: 768, gpus: 14}, q1wang: {cpus: 196, gpus: 7}}
   accounts: {odu: {cpus: 768, gpus: 14}, q1wang: {cpus: 196, gpus: 7}}
+  # Shared lab fallbacks also count other users in the account and QoS.
+  account_groups: {q1wang: {cpus: 196, gpus: 7}}
+  qos_groups: {q1wang: {cpus: 196, gpus: 7}}
   partitions:
     main:
       account: odu
       qos: normal
       node: {cpus: 40, gpus: 0, hardware: cpu}
-      ceiling: {cpus: 240, gpus: 0, jobs: 10}
-      reserve: {cpus: 0, gpus: 0, jobs: 0}
+      ceiling: {cpus: 160, gpus: 0, jobs: 6}
+      floor: {cpus: 160, gpus: 0, memory_mb: 0}
+      submissions_per_cycle: 3
+      competition: reserve
     gpu:
       account: odu
       qos: normal
       node: {cpus: 32, gpus: 4, hardware: v100}
       exclude: [d3-w4140b-05]
-      ceiling: {cpus: 120, gpus: 6, jobs: 6}
-      reserve: {cpus: 0, gpus: 0, jobs: 0}
+      ceiling: {cpus: 64, gpus: 3, jobs: 3}
+      floor: {cpus: 64, gpus: 8, memory_mb: 0}
+      submissions_per_cycle: 2
+      competition: reserve
     reserved-q1wang:
       account: q1wang
       qos: q1wang
       node: {cpus: 192, gpus: 7, hardware: l40s}
-      ceiling: {cpus: 96, gpus: 3, jobs: 4}
-      reserve: {cpus: 0, gpus: 0, jobs: 0}
+      ceiling: {cpus: 72, gpus: 3, jobs: 3}
+      floor: {cpus: 64, gpus: 3, memory_mb: 204800}
+      submissions_per_cycle: 1
+      single_node: true
+      competition: defer_gpu
   profiles:
-    small: {cpus: 12, collectors: 8, workers: 2, memory_mb: 24576}
-    medium: {cpus: 24, collectors: 16, workers: 4, memory_mb: 49152}
-    large: {cpus: 40, collectors: 32, workers: 4, memory_mb: 81920}
+    small: {cpus: 12, collectors: 8, workers: 2, memory_mb: 49152}
+    medium: {cpus: 24, collectors: 16, workers: 4, memory_mb: 73728}
+    large: {cpus: 40, collectors: 32, workers: 4, memory_mb: 98304}

@@ -41,11 +41,16 @@ def main():
     parser.add_argument('action', choices=RUNTIME + HOST)
     parser.add_argument('--root', type=Path)
     parser.add_argument('--config', type=Path, default=ROOT / 'configs/unified_v2.yaml')
-    parser.add_argument('--stage-a', type=Path, default=ROOT / 'outputs/p1-factorial-v2/A')
+    parser.add_argument(
+        '--stage-a', type=Path, default=Path.home() / 'marl_race/outputs/p1-factorial-v2-clean/A'
+    )
     parser.add_argument('--winner', help='Explicit Stage A ID')
     parser.add_argument('--select', nargs='+', help='Job IDs or families. Quote globs.')
     parser.add_argument('--partition', action='append', help='Restrict placement, in preference order')
     parser.add_argument('--automatic', action='store_true', help='Schedule periodic Slurm reconciliation')
+    parser.add_argument(
+        '--json', action='store_true', help='Show structured scheduler decisions and commands'
+    )
     parser.add_argument('--reason', help='Scientific override rationale')
     parser.add_argument('--token', help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -56,11 +61,6 @@ def main():
             cwd=ROOT,
             env=dict(os.environ, MARL_V2_RUNTIME='1'),
         ).returncode
-    if action == 'resources':
-        live = slurm.discover()
-        live['queue'] = [j for j in live['queue'] if j['user'] == live['user']]
-        print(json.dumps(live, indent=2))
-        return
     if action == 'candidates':
         from p1_factorial import load as load_stage
         from p1_factorial_analysis import results
@@ -117,6 +117,7 @@ def main():
             return
         from launch_experiment import source_code_sha256
 
+        slurm.validate_settings(plan['spec']['scheduler'])
         check_maps(plan['base'])
         preset = read(root / 'preset.json')
         if (
@@ -136,8 +137,34 @@ def main():
         print('Validated', Counter(j['kind'] for j in plan['jobs'].values()))
         return
     root = (args.root or ROOT / 'outputs/ppo-unified-v2').resolve()
-    from unified_v2.controller import dependencies, manage
+    from unified_v2.controller import dependencies, manage, schedule, show
 
+    if action == 'resources' and not (root / 'manifest.json').exists():
+        # Preflight is available before export. Keep YAML inside the existing
+        # runtime and all Slurm calls on the host.
+        code = 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))["scheduler"]))'
+        cfg = json.loads(
+            subprocess.check_output(
+                ['bash', 'scripts/hpc/runtime.sh', 'python', '-c', code, str(args.config.resolve())], cwd=ROOT
+            )
+        )
+        if args.partition and set(args.partition) - cfg['partitions'].keys():
+            parser.error('Unknown partition')
+        report = {}
+        schedule(
+            dict(root=str(root), spec=dict(scheduler=cfg)),
+            dict(jobs={}, active=[], automatic=args.automatic or cfg['automatic']),
+            slurm.discover(),
+            dry=True,
+            partitions=args.partition,
+            report=report,
+        )
+        print('Preflight without a frozen plan or worker commitments.', file=sys.stderr)
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            show(report)
+        return
     plan, state = load(root)
     jobs = state['jobs']
     if args.partition and set(args.partition) - plan['spec']['scheduler']['partitions'].keys():

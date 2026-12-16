@@ -258,11 +258,11 @@ def build(root, spec, preset):
     from launch_experiment import source_code_sha256
 
     from core.configuration import compose_configuration
+    from unified_v2.slurm import validate_settings
 
     if preset['sha256'] != digest(preset['source']):
         raise ValueError('Preset hash mismatch')
     original = preset['source']['resolved']
-    check_maps(original)
     base = {
         k: deepcopy(original[k])
         for k in (
@@ -270,6 +270,10 @@ def build(root, spec, preset):
             'controllers paths experiment training_defaults diagnostics wandb protocol logging _configuration'
         ).split()
     }
+    # Stage A may have been launched in another worktree. Keep the original
+    # preset intact and require the identical generated map manifest here.
+    base['environment']['map_dir'] = base['maps']['root'] = str(REPO / 'maps_generated')
+    check_maps(base)
     base['maps'].pop('final_test', None)
     base['training_defaults']['device'] = base['execution']['params']['device'] = 'cpu'
     e = base['experiment']
@@ -292,6 +296,7 @@ def build(root, spec, preset):
     b = spec['benchmark']
     h = spec['hierarchy']
     limits = spec['scheduler']
+    validate_settings(limits)
     if (
         not limits['preference']
         or limits['interval_minutes'] < 1
