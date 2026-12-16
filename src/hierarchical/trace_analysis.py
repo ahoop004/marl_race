@@ -53,6 +53,16 @@ def reduce_trace(tables, identity, steps, decisions, names, layers, track):
                 d = decisions[macro[i]]
                 requested = d.get('requested_duration_ll_decisions', identity.get('interval'))
                 counts[labels[i],requested,durations[macro[i]]] += 1
+                if track and requested is not None:
+                    choices = d.get('duration_probabilities') or []
+                    entropy = d.get('duration_policy_entropy')
+                    tables['macro_context'].append(dict(identity, feature=labels[i],
+                        requested=requested, executed=durations[macro[i]], speed_m_s=speed[i],
+                        segment_rms_curvature=features[i].get('severity'),
+                        to_next_entry_m=features[i].get('to_next_entry_m'),
+                        early=durations[macro[i]] < requested, routing_entropy=d.get('routing_policy_entropy'),
+                        duration_entropy=entropy, normalized_entropy=(
+                            np.clip(entropy/np.log(len(choices)),0.,1.) if entropy is not None and len(choices)>1 else None)))
             for (feature,requested,k),n in counts.items():
                 tables['durations'].append(dict(identity, feature=feature, requested=requested, executed=k, decisions=n))
             p = np.bincount(choice[first], minlength=len(names))/len(decisions)

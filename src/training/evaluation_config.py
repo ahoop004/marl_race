@@ -4,7 +4,7 @@ from typing import Any, Dict
 from core.scenario import ScenarioError
 
 
-EVALUATION_STRATEGIES = frozenset({"clean_progress", "completion_progress", "lap_time", "team_completion"})
+EVALUATION_STRATEGIES = frozenset({"clean_progress", "clean_progress_time", "completion_progress", "lap_time", "team_completion"})
 
 
 def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict[str, Any]:
@@ -18,7 +18,7 @@ def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict
         except ValueError as error:
             raise ScenarioError(str(error)) from error
     if evaluation.get("selection_strategy", "completion_progress") not in EVALUATION_STRATEGIES:
-        raise ScenarioError("evaluation.selection_strategy must be clean_progress, completion_progress, lap_time or team_completion")
+        raise ScenarioError(f"Expected one of {sorted(EVALUATION_STRATEGIES)} for evaluation.selection_strategy")
     if "progress_agent_id" in evaluation:
         raise ScenarioError("evaluation.progress_agent_id is unsupported for completion experiments")
     for key in ("terminate_on_track_limit", "terminate_on_collision", "lap_completion"):
@@ -114,8 +114,14 @@ def evaluation_workers(config):
         raise ValueError("evaluation.workers must be a positive integer")
     if count > 1:
         exp = config["experiment"]
+        hierarchy = config.get("hierarchical", {})
+        if hierarchy.get("enabled"):
+            skills = hierarchy.get("bank", {}).get("skills", [])
+            if (not skills or any(not s.get("sha256") for s in skills)
+                    or hierarchy.get("selector", {}).get("type", "learned") != "learned"):
+                raise ValueError("Parallel hierarchical selection needs a learned policy and a pinned bank")
         if (not exp.get("async_evaluation") or exp.get("async_evaluation_device", "cpu") != "cpu"
-                or exp.get("distributed") or config.get("hierarchical", {}).get("enabled")
+                or exp.get("distributed")
                 or config.get("diagnostics", {}).get("evaluation_traces")
                 or not any(a.get("algorithm") == "ppo" for a in config.get("agents", {}).values())):
             raise ValueError("Parallel selection requires non-distributed asynchronous CPU PPO without routing traces")

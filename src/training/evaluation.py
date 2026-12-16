@@ -31,7 +31,7 @@ class EvaluationEpisode:
 def run_evaluation_episode(task, actions_fn, *, episode, seed,
                            reward_mapping=RewardMapping(), completion="race",
                            render=False, progress=None, include_rewards=True, inference_policy=None, trace_context=None,
-                           reset_options=None, on_reset=None, stop_after_step=None):
+                           reset_options=None, on_reset=None, stop_after_step=None, stop_after_ll=None):
     """Advance the physical race or stop when all exposed policy agents retire.
 
     actions_fn sees local composed observations only. Reward composers, physical
@@ -101,7 +101,21 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
         if standard:
             pre = {aid: routing.pre_action(task.env, aid, track, routing.position(snapshot, aid),
                                            elapsed, counts['progress', aid]) for aid in snapshot.agents}
-        step = task.step(actions, on_physics_step=observe)
+        # Segment boundaries are checked inside the macro without resampling
+        # the routing action or replacing the policy's chosen duration.
+        reached = False
+
+        def boundary(result):
+            nonlocal reached
+            reached = stop_after_ll(result)
+            return reached
+
+        if hierarchical and stop_after_ll:
+            step = task.step(actions, on_physics_step=observe, stop_after_ll=boundary)
+        else:
+            step = task.step(actions, on_physics_step=observe)
+            if stop_after_ll:
+                boundary(step)
         if standard:
             elapsed += step.elapsed_seconds
             for aid, decision in step.decisions.items():
@@ -124,7 +138,7 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
         for name, value in step.team_reward_components.items():
             team_components[name] = team_components.get(name, 0.0) + value
         snapshot = step.after
-        if stop_after_step and stop_after_step(step):
+        if reached or (stop_after_step and stop_after_step(step)):
             break
         if progress:
             progress(facts, episode, snapshot.physics_steps, "running")

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import t
 
-from hierarchical.benchmark import ROOT, digest, inventory
+from hierarchical.benchmark import digest, inventory
 from hierarchical.trace_analysis import reduce_trace, ratio
 from training.routing_export import read_traces
 from utils.characteristics import FEATURES, load_characteristics
@@ -96,6 +96,7 @@ def performance(tables):
         metrics = ['completion', 'lap_time_s'] if lap else ['approach_success', 'traversal_success',
             'conditional_success', 'post_exit_success', 'entry_speed_m_s', 'exit_speed_m_s', 'traversal_time_s']
         metrics += ['progress', 'collision', 'mean_speed_m_s']
+        metrics += [k for k in ('timeout','no_progress') if k in frame]
         groups = ['mode','domain','split','policy','training_seed']
         by = 'map' if lap else 'feature'
         summaries.append(describe(frame, groups+[by], metrics))
@@ -114,7 +115,7 @@ def performance(tables):
         pairs = peers.merge(base[['match',*metrics]].drop_duplicates('match'), on='match', suffixes=('', '_base'))
         for key in metrics:
             diff = pairs[key].astype(float)-pairs.pop(key+'_base').astype(float)
-            pairs[key] = -diff if key in ('collision','traversal_time_s','lap_time_s') else diff
+            pairs[key] = -diff if key in ('collision','timeout','no_progress','traversal_time_s','lap_time_s') else diff
         differences.append(pairs)
         tables[mode+'_matched'] = describe(pairs, groups+[by], metrics)
         if not lap:
@@ -143,8 +144,13 @@ def analyze(inputs, output, examples=2):
     catalog = {p.stem:(name,domain,split,p) for name,domain,split,p in inventory()}
     tables = defaultdict(list)
     maps, seen, plots = set(), set(), set()
+    starts = {}
     for report, race, summary, traces, path in episodes(inputs):
         b = report.get('benchmark') or summary.get('benchmark', {})
+        if b.get('condition'):
+            start = b.get('initial') or b.get('skipped')
+            if starts.setdefault(b['condition'],start) != start:
+                raise ValueError(f"Unmatched starting conditions for {b['condition']}")
         if b.get('skipped'):
             tables['skips'].append(b)
             continue
@@ -186,6 +192,8 @@ def analyze(inputs, output, examples=2):
                 policy += ' '+str(checkpoint or summary.get('run_id') or path.parent.name)[:10]
             if training is not None:
                 policy += f' s{training}'
+        if b.get('experiment'):
+            family = policy = b['experiment']
         target = b.get('target') or {}
         seed = summary.get('evaluation_seed', race.get('seed'))
         mode = b.get('mode','lap')
@@ -194,6 +202,8 @@ def analyze(inputs, output, examples=2):
             distribution=distribution, backend=backend, interval=interval)
         agent = next((a for a in race.get('agents',{}).values() if a['team']=='trainable'), {})
         completion = agent.get('finished', race.get('at_least_one_finished'))
+        if b.get('experiment'):
+            completion = race.get('strict_clean_finish', completion)
         progress = race.get('mean_net_progress_laps')
         physical = b.get('distance_m', h.get('metrics',{}).get('hierarchical/physical_distance_m'))
         if physical is None and steps and 'end_x_m' in steps[0]:
@@ -216,11 +226,14 @@ def analyze(inputs, output, examples=2):
             tables['duplicates'].append(identity)
             continue
         seen.add(repeat)
-        row = dict(identity, match=match, backbone=policy=='base', checkpoint=checkpoint,
+        row = dict(identity, match=match, backbone=policy in ('base','P0'), checkpoint=checkpoint,
             start_m=b.get('start_m'), initial_speed_m_s=b.get('speed'), lateral_m=b.get('lateral'),
             heading_rad=b.get('heading'), limit_s=b.get('seconds'),
             feature=target.get('type'), target=target.get('id'), severity=target.get('severity'),
-            alignment=('backbone' if policy=='base' else 'diagonal' if policy==target.get('type') else 'off_diagonal'),
+            alignment=('backbone' if policy in ('base','P0') else 'diagonal'
+                       if (b.get('family') or policy)==target.get('type') else 'off_diagonal'),
+            no_progress=agent.get('terminal_reason')=='no_progress', inference_seconds=b.get('inference_seconds'),
+            low_level_inference_s=h.get('metrics',{}).get('hierarchical/ll_inference_seconds_episode'),
             collision=collision, collision_count=contacts, distance_m=physical, timeout=agent.get('timeout'),
             mean_speed_m_s=agent.get('mean_speed_m_s'), source=str(path))
         if mode=='segment':

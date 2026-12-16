@@ -207,6 +207,8 @@ def validate_configuration(config):
         if lora["mode"] != expected_mode:
             raise ScenarioError(f"{algorithm['name'].upper()} LoRA requires {expected_mode} adapters")
     for key in ("train", "selection", "final_test"):
+        if key == "final_test" and config.get("pipeline") and not config["evaluation"].get("final_test"):
+            continue
         value = config["maps"].get(key)
         if not isinstance(value, list) or not value or any(not isinstance(v, str) or not v for v in value):
             raise ScenarioError(f"maps.{key} must be a nonempty list of map bundles")

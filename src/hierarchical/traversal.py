@@ -25,7 +25,8 @@ def spawn(track, s, lateral, heading, speed):
 def initial_state(task, snapshot, speed):
     car = task.env.sim.agents[0]
     scanner, g = car.scan_simulator, car.geometry
-    state = task.env.get_agent_state(task.aid)
+    aid = task.possible_agents[0]
+    state = task.env.get_agent_state(aid)
     trace = np.zeros((1, 4, 3))
     trace[0, 0] = state.pose
     contact = swept_map_contact(map_motion_trace(trace, scanner.origin),
@@ -36,7 +37,7 @@ def initial_state(task, snapshot, speed):
     if not math.isclose(state.velocity[0], speed, abs_tol=1e-5):
         raise InvalidStart('speed_out_of_range')
     return dict(pose=state.pose.tolist(), velocity=state.velocity.tolist(),
-                s_m=snapshot.infos[task.aid]['centerline']['s'],
+                s_m=snapshot.infos[aid]['centerline']['s'],
                 physics_state=car.physics_state.tolist(), controls=car.control_reference.tolist())
 
 
