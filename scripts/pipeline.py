@@ -19,6 +19,7 @@ HOST = (
     'list',
     'dependencies',
     'resources',
+    'update-scheduler',
     'eligible',
     'estimate',
     'dry-run',
@@ -36,6 +37,17 @@ HOST = (
 )
 
 
+def read_settings(path):
+    # The native host only needs the standard library. Use the existing
+    # container environment for YAML, never for Slurm commands.
+    code = 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1])), allow_nan=False))'
+    return json.loads(
+        subprocess.check_output(
+            ['bash', 'scripts/hpc/runtime.sh', 'python', '-c', code, str(path.resolve())], cwd=ROOT
+        )
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=RUNTIME + HOST)
@@ -51,10 +63,38 @@ def main():
     parser.add_argument(
         '--json', action='store_true', help='Show structured scheduler decisions and commands'
     )
-    parser.add_argument('--reason', help='Scientific override rationale')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--dry-run', action='store_true', help='Preview a scheduler policy update')
+    mode.add_argument('--apply', action='store_true', help='Write the scheduler override and audit')
+    parser.add_argument('--rollback', action='store_true', help='Restore the previous scheduler policy')
+    parser.add_argument(
+        '--controller-only', action='store_true', help='Reconcile only the automatic controller'
+    )
+    parser.add_argument('--reason', help='Policy update, recovery or override rationale')
     parser.add_argument('--token', help=argparse.SUPPRESS)
     args = parser.parse_args()
     action = args.action
+    if args.controller_only and action != 'reconcile':
+        parser.error('--controller-only requires reconcile')
+    if action == 'update-scheduler':
+        from unified_v2.policy import update
+
+        if (
+            not args.root
+            or not (args.dry_run or args.apply)
+            or args.select
+            or args.partition
+            or args.automatic
+        ):
+            parser.error('Use update-scheduler --root ROOT [--rollback] (--dry-run | --apply)')
+        candidate = None if args.rollback else read_settings(args.config)
+        result = update(
+            args.root.resolve(), candidate, apply=args.apply, rollback=args.rollback, reason=args.reason
+        )
+        print(json.dumps(result, indent=2))
+        return
+    if args.apply or args.dry_run or args.rollback:
+        parser.error('Policy update flags require update-scheduler')
     if action in RUNTIME and action != 'worker' and not os.getenv('MARL_V2_RUNTIME'):
         return subprocess.run(
             ['bash', 'scripts/hpc/runtime.sh', 'python', 'scripts/pipeline.py', *sys.argv[1:]],
@@ -142,12 +182,7 @@ def main():
     if action == 'resources' and not (root / 'manifest.json').exists():
         # Preflight is available before export. Keep YAML inside the existing
         # runtime and all Slurm calls on the host.
-        code = 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))["scheduler"]))'
-        cfg = json.loads(
-            subprocess.check_output(
-                ['bash', 'scripts/hpc/runtime.sh', 'python', '-c', code, str(args.config.resolve())], cwd=ROOT
-            )
-        )
+        cfg = read_settings(args.config)['scheduler']
         if args.partition and set(args.partition) - cfg['partitions'].keys():
             parser.error('Unknown partition')
         report = {}

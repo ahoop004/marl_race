@@ -203,8 +203,22 @@ def support_profile(config, kind):
     )
 
 
+def controller_profile(config):
+    profile = support_profile(config, 'controller')
+    if config.get('queue_controller') and (
+        profile['partition'] != 'main'
+        or profile['cpus'] != 1
+        or profile['gpus'] != 0
+        or profile['memory_mb'] != 1024
+        or profile['workers'] != 0
+    ):
+        raise ValueError('Only the 1-CPU, 1024-MiB main controller may queue independently')
+    return profile
+
+
 def validate_settings(config):
-    for kind in ('controller', 'pin', 'bank', 'evaluation', 'analysis'):
+    controller_profile(config)
+    for kind in ('pin', 'bank', 'evaluation', 'analysis'):
         support_profile(config, kind)
     if (
         config['submissions_per_cycle'] < 1
@@ -456,6 +470,25 @@ def best_node(nodes, row):
 
 def resources(config, live, requests, p):
     """Build a fresh virtual node pool. Never mutate the live inventory during a simulation."""
+    return _resources(config, live, requests, p, queue_controller=False)
+
+
+def controller_admission(config, live, requests):
+    # No caller-supplied worker profile can opt in to controller admission.
+    profile = controller_profile(config)
+    p = profile['partition']
+    info = _resources(config, live, requests, p, queue_controller=config.get('queue_controller', False))
+    if not info['error']:
+        limit = live['partitions'][p].get('MaxTime', 'UNLIMITED')
+        try:
+            if limit != 'UNLIMITED' and wall_seconds(limit) < 300:
+                return 'Partition cannot run a five-minute controller'
+        except ValueError:
+            return 'Unavailable partition time limit'
+    return placement(live, profile, info)[1]
+
+
+def _resources(config, live, requests, p, *, queue_controller):
     part = config['partitions'][p]
     rows = ledger(live, requests)
     local = [r for r in rows if belongs(r, p)]
@@ -463,8 +496,13 @@ def resources(config, live, requests, p):
     outside = [r for r in local if not r.get('pipeline') and r['state'] in ALLOCATED]
     pending = {r['id']: r for r in rows if not r.get('pipeline') and eligible(config, live, r)}
     competing = [r for r in pending.values() if belongs(r, p) and r['user'] != live['user']]
+    reserve_external = not queue_controller and part['competition'] != 'ignore'
+    applied = competing if reserve_external else []
     result = dict(
         partition=p,
+        competition=part['competition'],
+        ceiling=part['ceiling'],
+        pending_applied=totals(applied) if live['queue_known'] else None,
         available=None,
         pipeline=totals(pipeline),
         external=totals(outside) if live['queue_known'] else None,
@@ -497,26 +535,6 @@ def resources(config, live, requests, p):
             return result
     available = {k: sum(n[k] for n in nodes) for k in PHYSICAL}
     result.update(available=available, nodes=nodes)
-    # Only pending or unconfirmed commitments consume additional physical
-    # capacity. Running allocations are already in CPUAlloc/AllocTRES/AllocMem.
-    free = available.copy()
-    names = {n['name'] for n in nodes}
-    for r in rows:
-        if not r.get('pipeline') or r.get('state') in ALLOCATED:
-            continue
-        if not belongs(r, p) and r.get('capacity_node') not in names:
-            continue
-        target = best_node(nodes, r)
-        for k in PHYSICAL:
-            free[k] -= r[k]
-            if target:
-                target[k] -= r[k]
-        if target is None:
-            nodes.clear()
-    if part['competition'] != 'ignore':
-        for r in competing:
-            for k in PHYSICAL:
-                free[k] -= r['jobs'] * (r.get(k) or 0)
     headroom = {}
 
     def constrain(k, value, reason):
@@ -524,22 +542,59 @@ def resources(config, live, requests, p):
             headroom[k] = value
             result['reasons'][k] = reason
 
-    for k, label in zip(PHYSICAL, ('CPU reserve', 'GPU reserve', 'memory'), strict=True):
-        constrain(k, free[k] - part['floor'][k], 'Insufficient remaining ' + label)
-    for k, value in part['ceiling'].items():
-        constrain(
-            k,
-            value - result['pipeline'][k],
-            'Pipeline concurrency ceiling' if k == 'jobs' else f'Pipeline {k} ceiling',
-        )
-    if part['competition'] == 'defer_gpu' and any(r.get('gpus') is None or r['gpus'] > 0 for r in competing):
-        headroom['gpus'] = 0
-        result['reasons']['gpus'] = 'Competing reserved-partition GPU workload'
+    if queue_controller:
+        # Slurm may queue this job. Check installed capacity on an operational
+        # node and all Slurm restrictions, even when no hardware is idle.
+        if any('total' not in n for n in nodes):
+            result['error'] = 'Unavailable controller node capacity'
+            return result
+        result['nodes'] = [dict(n, **n['total']) for n in nodes]
+    else:
+        # Only pending or unconfirmed commitments consume additional physical
+        # capacity. Running allocations are already in CPUAlloc/AllocTRES/AllocMem.
+        free = available.copy()
+        names = {n['name'] for n in nodes}
+        for r in rows:
+            if not r.get('pipeline') or r.get('state') in ALLOCATED:
+                continue
+            if not belongs(r, p) and r.get('capacity_node') not in names:
+                continue
+            target = best_node(nodes, r)
+            for k in PHYSICAL:
+                free[k] -= r[k]
+                if target:
+                    target[k] -= r[k]
+            if target is None:
+                nodes.clear()
+        for r in applied:
+            for k in PHYSICAL:
+                free[k] -= r['jobs'] * (r.get(k) or 0)
+        for k, label in zip(PHYSICAL, ('CPU reserve', 'GPU reserve', 'memory'), strict=True):
+            constrain(k, free[k] - part['floor'][k], 'Insufficient remaining ' + label)
+        for k, value in part['ceiling'].items():
+            constrain(
+                k,
+                value - result['pipeline'][k],
+                'Pipeline concurrency ceiling' if k == 'jobs' else f'Pipeline {k} ceiling',
+            )
+        if part['competition'] == 'defer_gpu' and any(
+            r.get('gpus') is None or r['gpus'] > 0 for r in competing
+        ):
+            headroom['gpus'] = 0
+            result['reasons']['gpus'] = 'Competing reserved-partition GPU workload'
     try:
         for label, cap, scope in restrictions(config, live, p, rows):
             if not cap:
                 continue
-            active = [r for r in scope if r.get('pipeline') or r['state'] != 'PENDING' or r['id'] in pending]
+            # Submission limits below still count every submitted job. Pending
+            # external demand on general partitions has no allocation yet.
+            active = [
+                r
+                for r in scope
+                if r.get('pipeline')
+                or r['state'] != 'PENDING'
+                or (r['id'] in pending and (r['user'] == live['user'] or reserve_external))
+            ]
             for k, limit in cap.items():
                 if k.startswith('gpu:'):
                     if k[4:] != part['node']['hardware'].lower():

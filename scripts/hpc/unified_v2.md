@@ -1,17 +1,141 @@
 # Unified V2 on Wahab
 
+## Active bank pipeline at f885f4f
+
+For the existing pipeline, use **only this section**. Leave the execution checkout at `$HOME/marl_race`. Keep the original preset, plan, manifest and attempt directories there. Do not switch the active checkout, export, generate, run `start`, cancel P0 or create a second root. Use the scheduler checkout for management and the original checkout for scientific validation.
+
+### Install the isolated scheduler
+
+Transfer the hotfix bundle from the local machine after review. The bundle requires commit `f885f4f`.
+
+```bash
+read -r -p 'Wahab SSH destination (user@host) ' WAHAB
+scp "$HOME/v2-scheduler-hotfix.bundle" "$WAHAB:~/"
+ssh "$WAHAB"
+```
+
+On Wahab, confirm the running worker and the original revision. Check that the old automatic chain has no outstanding controller for this root before switching management commands. An existing controller from the original checkout cannot read the new policy.
+
+```bash
+squeue -j 8377426 -o "%.18i %.16P %.45j %.12T %.10M %R"
+squeue -u "$USER" -o "%.18i %.16P %.45j %.12T %R"
+cd "$HOME/marl_race"
+test "$(git rev-parse HEAD)" = f885f4fd15466dda18257a83b0d832eccfa5441d &&
+git bundle verify "$HOME/v2-scheduler-hotfix.bundle" &&
+git fetch "$HOME/v2-scheduler-hotfix.bundle" refs/heads/v2-scheduler-hotfix &&
+git worktree add --detach "$HOME/marl_race-scheduler" FETCH_HEAD
+git -C "$HOME/marl_race-scheduler" rev-parse HEAD
+```
+
+Repeat these lines in each management shell. Leave both worktrees at their verified revisions. The controller invokes the same absolute native interpreter and scheduler script on every tick. Workers use the original checkout's existing container runtime.
+
+```bash
+module load container_env/0.1 python3/2025.1-py312
+export HOST_PYTHON="$(uv python find 3.12)"
+export PATH="$(dirname "$HOST_PYTHON"):$PATH"
+hash -r
+"$HOST_PYTHON" --version
+command -v squeue sinfo scontrol sbatch
+export MARL_RUNTIME=crun CRUN=/cm/shared/containers/python3/2025.1-py312/crun.python3
+export VENV="$HOME/envs/marl-race" MARL_THREADS=1 WEIGHT_SYNC_TIMEOUT=900
+EXECUTION="$HOME/marl_race"
+SCHED="$HOME/marl_race-scheduler"
+V2_ROOT="$EXECUTION/outputs/ppo-unified-v2"
+cd "$SCHED"
+unified_v2() {
+    "$HOST_PYTHON" "$SCHED/scripts/pipeline.py" "$@" --root "$V2_ROOT"
+}
+unified_v2 status
+unified_v2 inspect --select P0
+```
+
+Check that automatic scheduling is enabled, the pipeline is unpaused, the active scope contains the eight bank jobs and P0 has a single active GPU-small attempt for job 8377426. If P0 finishes during review, inspect its state and receipt. Leave the original attempt in place.
+
+### Back up and preview without submitting
+
+Copy the administrative files under the same lock used by reconciliation. This backup deliberately omits live checkpoints and training outputs.
+
+```bash
+BACKUP=$(mktemp -d "$HOME/v2-scheduler-backup.XXXXXXXX")
+echo "$BACKUP"
+"$HOST_PYTHON" - "$V2_ROOT" "$BACKUP" <<'PY'
+import fcntl, pathlib, shutil, sys
+root, backup = map(pathlib.Path, sys.argv[1:])
+with (root / ".controller.lock").open() as lock:
+    fcntl.flock(lock, fcntl.LOCK_SH)
+    for name in ("plan.json", "preset.json", "manifest.json"):
+        shutil.copy2(root / name, backup / name)
+    for name in ("scheduler.jsonl", "scheduler-policy.json"):
+        if (root / name).exists():
+            shutil.copy2(root / name, backup / name)
+PY
+(cd "$BACKUP" && sha256sum plan.json preset.json manifest.json > SHA256SUMS)
+unified_v2 update-scheduler --config "$SCHED/configs/unified_v2.yaml" --dry-run
+```
+
+Review the original revision, scheduler revision, both checkout paths, host executable and old and new policy hashes. The only permitted differences are the competition modes on main and gpu and the lightweight controller queue switch. The existing reserved policy, worker limits, profiles and every scientific field must match. If the paths, hashes, revision, preset or source checks fail, investigate the discrepancy without rewriting the plan.
+
+### Apply after review and verify integrity
+
+```bash
+unified_v2 update-scheduler --config "$SCHED/configs/unified_v2.yaml" --apply \
+    --reason "Leave main and gpu backfill to Slurm and allow the lightweight controller to queue"
+(cd "$V2_ROOT" && sha256sum -c "$BACKUP/SHA256SUMS")
+(cd "$EXECUTION" && "$HOST_PYTHON" scripts/pipeline.py validate --root "$V2_ROOT")
+unified_v2 resources
+unified_v2 resources --json
+unified_v2 dry-run
+squeue -j 8377426 -o "%.18i %.16P %.45j %.12T %.10M %R"
+```
+
+The update writes only `scheduler-policy.json`, under the existing controller lock. Its versioned history records the plan hash, old and new policy hashes, operational changes, timestamp, reason, interpreter and both checkout identities. Repeating the same update is a no-op. Compare the manifest before rearming the controller. Normal reconciliation subsequently updates it as jobs progress.
+
+The original digest covers `run.py` and every Python file in `src`, including scheduler code. The host rechecks the execution checkout's full digest against the plan, verifies Git and preset identity, and rejects unexpected scientific differences between worktrees. The management process applies the allowlisted fields to an in-memory copy. Workers load the original plan and perform their original map, configuration, dependency, checkpoint, receipt and gate checks. A running worker never needs the override.
+
+The resource report lists available capacity, running external usage, eligible external pending demand, pending demand applied to physical admission, pipeline commitments, floors, ceilings and headroom. Counts use CPUs/GPUs/MiB and, when applicable, jobs. For the 1,367-free-CPU example on main, expect 1,280 external pending CPUs, zero applied, a 160-CPU floor and a 160-CPU ceiling. The automatic controller reservation leaves at most 159 CPUs of new worker headroom before other commitments and Slurm limits. `worker_eligible` tests a reference training fit independently of dependency status. `controller_eligible` checks capacity and duplicate protection for another successor. An existing controller is reported with its ID. While P0 is running, the bank-only dry run should have no new worker action.
+
+### Restore the controller only after approval
+
+**This command can submit one delayed controller.** It skips worker scheduling, scope changes, progress refresh and retry processing. Later automatic ticks can submit eligible workers. The controller requests one main CPU, 1 GiB, zero GPUs and five minutes. Slurm can queue it when CPUs are busy. Queue discovery, operational node capacity, permissions, account, QoS and submission limits still apply.
+
+```bash
+unified_v2 reconcile --controller-only
+CTL=$("$HOST_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["controller"])' "$V2_ROOT/manifest.json")
+squeue -j "$CTL" -o "%.18i %.16P %.45j %.12T %.20S %R"
+scontrol show job "$CTL"
+unified_v2 resources
+unified_v2 inspect --select P0
+```
+
+Check the controller's working directory, start time and allocation. If the command reports deferral, inspect the reason and queue before retrying. Repeated calls recognize the existing successor. A healthy P0 continues to completion. Only a verified receipt and passing gate release pinning.
+
+### Roll back the policy
+
+```bash
+unified_v2 update-scheduler --rollback --dry-run
+unified_v2 update-scheduler --rollback --apply --reason "Restore previous scheduler admission policy"
+unified_v2 resources
+```
+
+Rollback appends an audit entry restoring the previous policy hash. It retains the isolated scheduler path and leaves queued controllers, workers and completed attempts intact. A subsequent tick reads the restored policy, which can once again defer future controllers. Never restore an old manifest over live progress.
+
+---
+
+## Fresh pipeline only
+
+
 Use a new worktree and a new output root. The original Stage A files stay in `$HOME/marl_race/outputs/p1-factorial-v2-clean/A`. Keep both worktree paths stable. Review [the settings](../../configs/unified_v2.yaml) before generation. The scheduler, scientific settings and code digest are frozen in the plan.
 
-## Prepare the worktree
+### Prepare the worktree
 
-The incremental bundle needs `b3e22be` in the Wahab clone. On the local machine, from the corrected branch, create and transfer the bundle. Skip creation if the current bundle is already available.
+The incremental bundle needs `f885f4f` in the Wahab clone. On the local machine, from the corrected branch, create and transfer the bundle. Skip creation if the current bundle is already available.
 
 ```bash
 cd "$HOME/marl_race"
-git bundle create "$HOME/unified-v2-scheduler.bundle" refs/heads/unified-v2-pipeline ^b3e22be
-git rev-parse unified-v2-pipeline
+git bundle create "$HOME/v2-scheduler-hotfix.bundle" refs/heads/v2-scheduler-hotfix ^f885f4f
+git rev-parse v2-scheduler-hotfix
 read -r -p 'Wahab SSH destination (user@host) ' WAHAB
-scp "$HOME/unified-v2-scheduler.bundle" "$WAHAB:~/"
+scp "$HOME/v2-scheduler-hotfix.bundle" "$WAHAB:~/"
 ssh "$WAHAB"
 ```
 
@@ -19,8 +143,8 @@ On Wahab, use the existing clone to verify the bundle. Fetch into `FETCH_HEAD` a
 
 ```bash
 cd "$HOME/marl_race"
-git bundle verify "$HOME/unified-v2-scheduler.bundle" &&
-git fetch "$HOME/unified-v2-scheduler.bundle" refs/heads/unified-v2-pipeline &&
+git bundle verify "$HOME/v2-scheduler-hotfix.bundle" &&
+git fetch "$HOME/v2-scheduler-hotfix.bundle" refs/heads/v2-scheduler-hotfix &&
 git worktree add --detach "$HOME/marl_race-v2" FETCH_HEAD
 git -C "$HOME/marl_race-v2" rev-parse HEAD
 ```
@@ -30,17 +154,20 @@ Use these setup lines in each Wahab shell. Host Python runs Slurm commands. The 
 ```bash
 cd "$HOME/marl_race-v2"
 module load container_env/0.1 python3/2025.1-py312
+export HOST_PYTHON="$(uv python find 3.12)"
+export PATH="$(dirname "$HOST_PYTHON"):$PATH"
+hash -r
 export MARL_RUNTIME=crun CRUN=/cm/shared/containers/python3/2025.1-py312/crun.python3
 export VENV="$HOME/envs/marl-race" MARL_THREADS=1 WEIGHT_SYNC_TIMEOUT=900
 STAGE_A="$HOME/marl_race/outputs/p1-factorial-v2-clean/A"
 V2_ROOT="$PWD/outputs/ppo-unified-v2"
 unified_v2() {
-    python3 scripts/pipeline.py "$@" --root "$V2_ROOT"
+    "$HOST_PYTHON" scripts/pipeline.py "$@" --root "$V2_ROOT"
 }
 bash scripts/hpc/runtime.sh python -c 'import torch, torchrl, wandb, pandas, matplotlib, yaml; print(torch.__version__, torchrl.__version__)'
 ```
 
-## Freeze and validate the full plan
+### Freeze and validate the full plan
 
 Export requires a fresh root. It verifies the explicit choice against the original manifest, resolved launch, completed budget, validation history and checkpoint identities. Stage B is unnecessary. Generation checks the worktree's generated maps against the frozen manifest hash and split lists. The exported preset retains its original paths.
 
@@ -65,7 +192,7 @@ unified_v2 estimate
 
 Check for R3, learning rate 0.0003, lambda 0.98, gamma 0.999, minibatches of 1024 samples, initial log standard deviation 0 (standard deviation 1), five PPO epochs and clip range 0.2. Training requires 0.5 m of progress within 5 seconds. R3 uses signed metres with weight 0.01 and a 0.5 m cap, −0.01 per second and terminal rewards of +2 for completion, −2 for failure and −1 for timeout. Expect 48 training runs, eight geometry selectors, 48 evaluations, pinning, bank assembly and analysis. Generation leaves the pipeline paused.
 
-## Inspect live placement and simulate both scopes
+### Inspect live placement and simulate both scopes
 
 ```bash
 unified_v2 resources --automatic
@@ -88,13 +215,13 @@ The summary shows free physical capacity, pipeline commitments including control
 | gpu | 64 / 3 / 3 | 64 / 8 / 0 | 2 |
 | reserved-q1wang | 72 / 3 / 3 | 64 / 3 / 204800 | 1 |
 
-The global limit is five new workers per pass. Physical headroom starts with eligible operational nodes and subtracts pending commitments, prospective jobs, competing demand and floors. Running allocations are already reflected in the live inventory. Each worker must fit one node. Pipeline ceilings and live partition, account, association and QoS restrictions apply independently. Configured fallback limits include 768 CPUs and 14 GPUs for normal and 196 CPUs and seven GPUs for q1wang. Prefer the stricter limit where both exist.
+The global limit is five new workers per pass. Physical headroom starts with eligible operational nodes and subtracts pending pipeline commitments, prospective jobs and floors. External pending demand is reported on all partitions and reserved only on reserved-q1wang by default. Running allocations are already reflected in the live inventory. Each worker must fit one node. Pipeline ceilings and live partition, account, association and QoS restrictions apply independently. Configured fallback limits include 768 CPUs and 14 GPUs for normal and 196 CPUs and seven GPUs for q1wang. Prefer the stricter limit where both exist.
 
 On the shared node, seven free GPUs allow up to three new GPU workers over successive passes, four allow one and three allow none, assuming CPU, memory and other limits permit. A competing feasible GPU job waiting for Resources or Priority defers new reserved GPU workers. Held, dependency-blocked and impossible requests do not reserve hardware. Pending jobs can still count against submission limits. Other partitions remain candidates. Change `competition`, `pending_reasons`, ceilings, floors or throttles before generation. Slurm can change allocations after a snapshot. The controller refreshes after submissions, leaves healthy jobs alone and defers further work when needed.
 
 Small, medium and large training profiles use 12/24/40 CPUs, 8/16/32 collectors, 2/4/4 evaluation workers and at least 48/72/96 GiB. GPU profiles add one GPU. Requests increase to cover measured peaks plus a 20% margin. Cold starts favor small CPU profiles when feasible. Measured placement considers queue delay, effective throughput including evaluation stalls and failure history, then prefers lower costs within 15% of the fastest adjusted prediction. Static placement uses `scheduler.dynamic: false` and per-partition `static` settings. CPU-only controller, pin, bank, evaluation and analysis profiles request 1/2/2/5/4 CPUs and 1/8/12/24/32 GiB on main.
 
-## Launch the bank after reviewing the dry run
+### Launch the bank after reviewing the dry run
 
 Choose one mode. Both include P0, pinning, L1–L5 and bank verification. In manual mode, run the first command once, then repeat reconciliation as work finishes.
 

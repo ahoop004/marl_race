@@ -55,6 +55,7 @@ hierarchy:
 scheduler:
   dynamic: true
   automatic: false
+  queue_controller: true  # allow the 1-CPU main controller to wait for Slurm capacity
   interval_minutes: 5
   max_snapshot_seconds: 60
   discovery_retries: 2
@@ -87,7 +88,7 @@ scheduler:
       ceiling: {cpus: 160, gpus: 0, jobs: 6}
       floor: {cpus: 160, gpus: 0, memory_mb: 0}
       submissions_per_cycle: 3
-      competition: reserve
+      competition: ignore
     gpu:
       account: odu
       qos: normal
@@ -96,7 +97,7 @@ scheduler:
       ceiling: {cpus: 64, gpus: 3, jobs: 3}
       floor: {cpus: 64, gpus: 8, memory_mb: 0}
       submissions_per_cycle: 2
-      competition: reserve
+      competition: ignore
     reserved-q1wang:
       account: q1wang
       qos: q1wang

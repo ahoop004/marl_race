@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from unified_v2 import controller, slurm
+from unified_v2 import controller, policy, slurm
 from unified_v2.plan import matrix, settings
 from unified_v2.state import read, sha, write
 
@@ -72,7 +72,13 @@ def example(tmp_path):
     spec = settings()
     jobs = matrix(spec)
     plan = dict(
-        root=str(tmp_path), spec=spec, code='revision', preset_sha256='preset', ll_slots=192, jobs=jobs
+        root=str(tmp_path),
+        spec=spec,
+        code=policy.source_hash(policy.REPO),
+        preset_sha256='preset',
+        base=dict(environment=dict(map_dir=str(policy.REPO / 'maps_generated'))),
+        ll_slots=192,
+        jobs=jobs,
     )
     state = dict(
         paused=False,
@@ -330,6 +336,8 @@ def test_competing_cpu_and_memory(example, cluster):
         assert not slurm.choose(plan, state['jobs']['P0'], cluster, [], {}, [RESERVED])
         cluster['queue'].pop()
     cluster['queue'].append(waiting(partition='main', cpus=30, gpus=0))
+    assert slurm.resources(cfg, cluster, [], 'main')['headroom']['cpus'] == 40
+    cfg['partitions']['main']['competition'] = 'reserve'
     assert slurm.resources(cfg, cluster, [], 'main')['headroom']['cpus'] == 10
 
 
@@ -679,3 +687,462 @@ def test_fallback_queue_and_truncation(example, responses, monkeypatch):
     assert slurm.discover()['queue'][0]['gpus'] == 4
     responses['squeue'][0] = responses['squeue'][0].replace('cpu=8', 'cpu=8,gres/gpu=1+')
     assert not slurm.discover()['queue_known']
+
+
+def wahab_pending(cluster):
+    # 35 usable nodes, 33 CPUs allocated by other jobs. The 32-node
+    # extended-QoS request is feasible but still waiting on Slurm.
+    main = cluster['nodes'][0]
+    cluster['nodes'] = [n for n in cluster['nodes'] if n['partition'] != 'main']
+    for i in range(35):
+        cluster['nodes'].append(
+            dict(
+                main,
+                name=f'm{i}',
+                cpus=7 if i == 0 else 40,
+                memory_mb=380000,
+                total=dict(main['total'], memory_mb=380000),
+            )
+        )
+    cluster['queue'].append(
+        waiting(
+            partition='main', account='other', qos='extended', cpus=1280, gpus=0, memory_mb=11219763, node=32
+        )
+    )
+
+
+def test_main_backfill_and_reporting(example, cluster):
+    plan, state = example
+    wahab_pending(cluster)
+    cfg = plan['spec']['scheduler']
+    info = slurm.resources(cfg, cluster, [], 'main')
+    assert info['available']['cpus'] == 1367 and info['pending']['cpus'] == 1280
+    assert info['pending_applied']['cpus'] == 0 and info['floor']['cpus'] == 160
+    assert info['competition'] == 'ignore' and info['headroom']['cpus'] == 160
+    small, medium, _ = slurm.profiles(plan, state['jobs']['P0'], 'main')
+    assert all(slurm.capacity(cfg, cluster, [], p) for p in (small, medium))
+    assert slurm.controller_admission(cfg, cluster, []) is None
+    state['automatic'] = True
+    report = {}
+    controller.schedule(plan, state, cluster, dry=True, report=report)
+    row = report['partitions'][0]
+    assert row['controller_eligible'] and row['worker_eligible']
+    assert row['pipeline']['cpus'] == 1 and row['headroom']['cpus'] == 159
+    cfg['partitions']['main']['competition'] = 'reserve'
+    assert not slurm.capacity(cfg, cluster, [], small)
+    assert slurm.controller_admission(cfg, cluster, []) is None
+
+
+def test_gpu_ignores_pending_but_keeps_floors_commitments_and_caps(example, cluster):
+    plan, state = example
+    cfg = plan['spec']['scheduler']
+    p = next(slurm.profiles(plan, state['jobs']['P0'], 'gpu'))
+    cluster['queue'].append(waiting(partition='gpu', cpus=96, gpus=12, node=3))
+    info = slurm.resources(cfg, cluster, [], 'gpu')
+    assert info['pending']['gpus'] == 12 and info['pending_applied']['gpus'] == 0
+    assert slurm.capacity(cfg, cluster, [], p)
+    assert not slurm.capacity(cfg, cluster, [p] * 3, p)
+    for n in cluster['nodes']:
+        if n['partition'] == 'gpu':
+            n.update(cpus=18, gpus=3)
+    assert not slurm.capacity(cfg, cluster, [], p)
+    for n in cluster['nodes']:
+        if n['partition'] == 'gpu':
+            n.update(cpus=32, gpus=2)
+    assert not slurm.capacity(cfg, cluster, [], p)
+    cluster['nodes'][1]['gpus'] += 1
+    assert slurm.capacity(cfg, cluster, [], p)
+    assert not slurm.capacity(cfg, cluster, [p], p)
+
+
+def test_controller_exception_has_narrow_scope(example, cluster):
+    plan, state = example
+    cfg = plan['spec']['scheduler']
+    for n in cluster['nodes']:
+        if n['partition'] == 'main':
+            n.update(cpus=0, memory_mb=0, state='allocated')
+    for name in ('P0', 'pin', 'bank', 'analysis', 'eval-P0', 'G1-K05'):
+        assert not slurm.choose(plan, state['jobs'][name], cluster, [], {}, ['main'])
+    p = next(slurm.profiles(plan, state['jobs']['P0'], 'main'))
+    assert slurm.controller_admission(cfg, cluster, [p] * 6) is None
+    cfg['queue_controller'] = False
+    assert slurm.controller_admission(cfg, cluster, [])
+    cfg['queue_controller'] = True
+    with pytest.raises(ValueError, match='controller'):
+        controller.command(plan, dict(name='pretend', profile=p, experiment='P0'), controller=True)
+    cfg['support']['controller']['cpus'] = 2
+    with pytest.raises(ValueError, match='controller'):
+        slurm.controller_admission(cfg, cluster, [])
+
+
+@pytest.mark.parametrize(
+    'cause', ['queue', 'account', 'permission', 'qos', 'group_submit', 'node', 'time', 'stale']
+)
+def test_controller_still_honors_live_restrictions(example, cluster, cause):
+    plan, _ = example
+    cfg = plan['spec']['scheduler']
+    if cause == 'queue':
+        cluster['queue_known'] = False
+    elif cause == 'account':
+        cfg['accounts']['odu']['cpus'] = 6
+    elif cause == 'permission':
+        cluster['partitions']['main']['AllowAccounts'] = 'other'
+    elif cause == 'qos':
+        cluster['qos']['normal']['jobs'] = 1
+    elif cause == 'group_submit':
+        cluster['queue'].append(waiting(partition='main', account='odu', qos='normal', gpus=0))
+        cluster['groups']['normal']['submit'] = 2
+    elif cause == 'node':
+        cluster['nodes'] = [n for n in cluster['nodes'] if n['partition'] != 'main']
+    elif cause == 'time':
+        cluster['partitions']['main']['MaxTime'] = '00:04:00'
+    elif cause == 'stale':
+        cluster['snapshot_at'] -= 90
+    assert slurm.controller_admission(cfg, cluster, [])
+
+
+@pytest.fixture
+def deployed(example, cluster, monkeypatch, tmp_path):
+    """An f885f4f-format bank manifest and separate, real Git worktrees in a sandbox."""
+    from types import SimpleNamespace
+
+    from unified_v2.state import digest, subset
+
+    plan, state = example
+    repo = tmp_path / 'execution'
+    host = tmp_path / 'scheduler'
+    (repo / 'src/unified_v2').mkdir(parents=True)
+    (repo / 'src/unified_v2/worker.py').write_text('# frozen execution\n')
+    (repo / 'run.py').write_text('# original\n')
+    policy.git(repo, 'init', '-q')
+
+    def commit(directory):
+        policy.git(directory, 'add', '.')
+        policy.git(
+            directory, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'fixture'
+        )
+        return policy.git(directory, 'rev-parse', 'HEAD')
+
+    original = commit(repo)
+    policy.git(repo, 'worktree', 'add', '-q', '--detach', str(host), 'HEAD')
+    (host / 'src/unified_v2/slurm.py').write_text('# operational change\n')
+    revision = commit(host)
+    monkeypatch.setattr(controller, 'REPO', host)
+    monkeypatch.setattr(policy, 'REPO', host)
+    root = repo / 'outputs/ppo-unified-v2'
+    source = dict(configuration_id='R3-LR3-GL98-B1024-S0', resolved=dict(training_seed=42))
+    preset = dict(source=source, sha256=digest(source))
+    write(root / 'preset.json', preset, freeze=True)
+    (root / '.controller.lock').touch()
+    cfg = plan['spec']['scheduler']
+    cfg.pop('queue_controller')
+    for p in ('main', 'gpu'):
+        cfg['partitions'][p]['competition'] = 'reserve'
+    plan.update(
+        root=str(root),
+        git=dict(commit=original, dirty=False),
+        code=policy.source_hash(repo),
+        preset_sha256=preset['sha256'],
+        base=dict(environment=dict(map_dir=str(repo / 'maps_generated')), wandb=dict(id='frozen')),
+    )
+    state.update(automatic=True, active=sorted(subset(plan['jobs'], ['bank'])), partitions=None)
+    for name, j in plan['jobs'].items():
+        j['configuration_hash'] = digest([name, 42, preset['sha256']])
+        state['jobs'][name].update(configuration_hash=j['configuration_hash'], output=str(root / name))
+    assert len(plan['jobs']) == 107
+    p0 = state['jobs']['P0']
+    token = 'uv2-' + digest(str(root))[:10] + '-P0-1'
+    path = root / 'attempts' / token
+    write(path / 'latest.pt', dict(steps=614400, seed=42, wandb_id='frozen'))
+    write(path / 'telemetry.json', dict(environment_steps=614400, rate=2000))
+    profile = slurm.choose(plan, p0, cluster, [], {}, ['gpu'])
+    p0.update(
+        state='running',
+        slurm_id='8377426',
+        partition='gpu',
+        profile='GPU-small',
+        completed_steps=614400,
+        attempts=[
+            dict(
+                name=token,
+                id='8377426',
+                profile=profile,
+                experiment='P0',
+                path=str(path),
+                resume=None,
+                telemetry=read(path / 'telemetry.json'),
+            )
+        ],
+    )
+    controller.dependencies(state['jobs'])
+    state['plan_sha256'] = digest(plan)
+    write(root / 'plan.json', plan, freeze=True)
+    write(root / 'manifest.json', state)
+    wahab_pending(cluster)
+    cluster['queue'].append(
+        waiting(
+            id='8377426',
+            name=token,
+            user='me',
+            partition='gpu',
+            account='odu',
+            qos='normal',
+            state='RUNNING',
+            memory_mb=49152,
+        )
+    )
+    calls = []
+    monkeypatch.setattr(slurm, 'discover', lambda: deepcopy(cluster))
+    monkeypatch.setattr(controller, 'submit', lambda args: calls.append(args) or str(800 + len(calls)))
+    args = SimpleNamespace(
+        action='reconcile', select=None, partition=None, automatic=False, controller_only=False
+    )
+    return SimpleNamespace(
+        root=root,
+        plan=plan,
+        state=state,
+        repo=repo,
+        host=host,
+        original=original,
+        revision=revision,
+        cluster=cluster,
+        path=path,
+        calls=calls,
+        args=args,
+        commit=commit,
+    )
+
+
+def test_scheduler_update_idempotence_and_rollback(deployed):
+    d = deployed
+
+    def files():
+        return {f: sha(f) for f in d.root.rglob('*') if f.is_file()}
+
+    before = files()
+    preview = policy.update(d.root, settings())
+    assert not preview['applied'] and preview['changed'] and files() == before
+    applied = policy.update(d.root, settings(), apply=True, reason='Wahab backfill')
+    assert applied['original_revision'] == d.original and applied['scheduler_revision'] == d.revision
+    assert applied['new_sha256'] == preview['new_sha256'] and len(applied['changes']) == 3
+    assert applied['previous_sha256'] == policy.digest(d.plan['spec']['scheduler'])
+    for path, hash_value in before.items():
+        assert sha(path) == hash_value
+    updated = files()
+    assert not policy.update(d.root, settings(), apply=True)['changed'] and files() == updated
+    frozen, state = policy.load(d.root)
+    assert frozen == d.plan and state == d.state
+    effective = policy.for_scheduler(frozen)
+    assert effective['spec'] == settings() and frozen == d.plan
+    assert effective['code'] == d.plan['code'] and effective['jobs'] == d.plan['jobs']
+    assert not policy.update(d.root, None, rollback=True)['applied'] and files() == updated
+    restored = policy.update(d.root, None, rollback=True, apply=True)
+    assert restored['new_sha256'] == applied['previous_sha256']
+    assert policy.for_scheduler(frozen)['spec'] == d.plan['spec']
+    assert policy.load(d.root) == (d.plan, d.state)
+    assert len(read(d.root / policy.FILE)['history']) == 2 and not d.calls
+
+
+def test_controller_restore_p0_receipt_and_pinning(deployed):
+    d = deployed
+    policy.update(d.root, settings(), apply=True)
+    d.args.controller_only = True
+    controller.manage(d.root, d.args)
+    controller.manage(d.root, d.args)
+    assert len(d.calls) == 1
+    ctl = d.calls[0]
+    assert '--chdir=' + str(d.host) in ctl and '--time=00:05:00' in ctl
+    assert policy.host_python() in ctl[-1] and str(d.host / 'scripts/pipeline.py') in ctl[-1]
+    assert ' tick ' in ctl[-1] and '--begin=now+5minutes' in ctl
+    saved = read(d.root / 'manifest.json')
+    assert saved.pop('controller') == '801' and saved == d.state
+    d.args.controller_only = False
+    controller.manage(d.root, d.args)
+    p0 = read(d.root / 'manifest.json')['jobs']['P0']
+    assert p0['state'] == 'running' and p0['slurm_id'] == '8377426' and len(d.calls) == 1
+    assert p0['resume_from'] == str(d.path) and p0['resume_profile'] == 'GPU-small'
+    assert p0['attempts'][0]['telemetry'] == d.state['jobs']['P0']['attempts'][0]['telemetry']
+
+    def receipt(job, path, result):
+        write(
+            path / 'receipt.json',
+            dict(
+                attempt=job['attempts'][0]['name'],
+                configuration_hash=job['configuration_hash'],
+                result=result,
+                started=1,
+                ended=2,
+                hardware={},
+            ),
+        )
+
+    d.cluster['queue'].pop()
+    checkpoint = d.path / 'best.pt'
+    write(checkpoint, dict(seed=42))
+    expected = sha(checkpoint)
+    receipt(
+        p0,
+        d.path,
+        dict(
+            output=str(d.path),
+            files={'best.pt': expected},
+            target=18432000,
+            completed_steps=18432000,
+            checkpoint='best.pt',
+            sha256=expected,
+            validation=dict(clean_completion_rate=0.99),
+        ),
+    )
+    controller.manage(d.root, d.args)
+    jobs = read(d.root / 'manifest.json')['jobs']
+    assert jobs['P0']['gate']['passed'] and jobs['P0']['state'] == 'completed'
+    assert jobs['pin']['state'] == 'submitted' and jobs['pin']['sources']['P0']['best.pt'] == expected
+    assert len(d.calls) == 2 and '--chdir=' + str(d.repo) in d.calls[1]
+    assert 'scripts/hpc/runtime.sh python scripts/pipeline.py worker' in d.calls[1][-1]
+    write(d.root / 'pin/p0.pt', read(checkpoint))
+    receipt(
+        jobs['pin'],
+        Path(jobs['pin']['attempts'][0]['path']),
+        dict(output=str(d.root / 'pin'), files={'p0.pt': expected}),
+    )
+    controller.manage(d.root, d.args)
+    jobs = read(d.root / 'manifest.json')['jobs']
+    assert jobs['pin']['state'] == 'completed'
+    for i in range(1, 6):
+        job = jobs[f'L{i}']
+        assert job['state'] == 'submitted' and job['sources']['pin']['p0.pt'] == expected
+        assert job['configuration_hash'] == d.plan['jobs'][f'L{i}']['configuration_hash']
+    assert all('--chdir=' + str(d.repo) in c and '--select P0' not in c[-1] for c in d.calls[1:])
+    assert sha(checkpoint) == expected
+
+
+def test_recover_preserves_original_attempt_and_layout(deployed):
+    d = deployed
+    policy.update(d.root, settings(), apply=True)
+    worker = d.cluster['queue'].pop()
+    d.cluster['history'].append(dict(worker, state='NODE_FAIL'))
+    before = sha(d.path / 'latest.pt')
+    controller.manage(d.root, d.args)
+    p0 = read(d.root / 'manifest.json')['jobs']['P0']
+    first, retry = p0['attempts']
+    assert first['id'] == '8377426' and retry['resume'] == str(d.path)
+    assert retry['profile']['name'] == first['profile']['name'] == 'GPU-small'
+    assert sha(d.path / 'latest.pt') == before and '--chdir=' + str(d.repo) in d.calls[0]
+
+
+def test_disallow_scientific_or_resource_drift(deployed):
+    d = deployed
+    for key, value in [
+        ('seed', 99),
+        ('budgets', {}),
+        ('hierarchy', {}),
+        ('evaluation', {}),
+        ('checkpoint', 'new'),
+        ('reward', {}),
+        ('jobs', {}),
+        ('maps', {}),
+        ('dependencies', []),
+        ('lora', {}),
+    ]:
+        candidate = settings()
+        candidate[key] = value
+        with pytest.raises(ValueError, match='Only'):
+            policy.update(d.root, candidate, apply=True)
+    for key in ('floor', 'ceiling', 'competition'):
+        candidate = settings()
+        candidate['scheduler']['partitions'][RESERVED][key] = 'ignore'
+        with pytest.raises(ValueError, match='Only'):
+            policy.update(d.root, candidate, apply=True)
+    candidate = settings()
+    candidate['scheduler']['profiles']['small']['collectors'] = 16
+    with pytest.raises(ValueError, match='Only'):
+        policy.update(d.root, candidate, apply=True)
+    assert not (d.root / policy.FILE).exists() and policy.load(d.root) == (d.plan, d.state)
+
+
+def test_refuse_source_drift_and_malformed_policy(deployed):
+    d = deployed
+    with pytest.raises(ValueError, match='isolated worktree'):
+        controller.manage(d.root, d.args)
+    policy.update(d.root, settings(), apply=True)
+    worker = d.repo / 'src/unified_v2/worker.py'
+    worker.write_text('changed')
+    with pytest.raises(ValueError, match='source hash'):
+        controller.manage(d.root, d.args)
+    worker.write_text('# frozen execution\n')
+    (d.host / 'src/unified_v2/worker.py').write_text('changed')
+    d.commit(d.host)
+    with pytest.raises(ValueError, match='Non-scheduler'):
+        policy.update(d.root, settings(), apply=True)
+    record = read(d.root / policy.FILE)
+    record['history'][0]['settings']['seed'] = 99
+    write(d.root / policy.FILE, record)
+    with pytest.raises(ValueError, match='Unsupported'):
+        controller.manage(d.root, d.args)
+    assert not d.calls and policy.load(d.root) == (d.plan, d.state)
+
+
+def test_concurrent_policy_writes(deployed):
+    from concurrent.futures import ThreadPoolExecutor
+
+    d = deployed
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: policy.update(d.root, settings(), apply=True), range(4)))
+    assert sum(r['applied'] for r in results) == 1
+    assert len(read(d.root / policy.FILE)['history']) == 1
+    assert policy.load(d.root) == (d.plan, d.state)
+
+
+def test_bound_successor_runs_new_scheduler_once(deployed, monkeypatch):
+    d = deployed
+    policy.update(d.root, settings(), apply=True)
+    d.args.controller_only = True
+    controller.manage(d.root, d.args)
+    name = 'uv2-ctl-' + policy.digest(d.plan['root'])[:10]
+    monkeypatch.setenv('SLURM_JOB_NAME', name)
+    monkeypatch.setenv('SLURM_JOB_ID', '801')
+    d.cluster['queue'].append(
+        waiting(
+            id='801',
+            name=name,
+            state='RUNNING',
+            user='me',
+            partition='main',
+            account='odu',
+            qos='normal',
+            cpus=1,
+            gpus=0,
+            memory_mb=1024,
+        )
+    )
+    d.args.controller_only = False
+    d.args.action = 'tick'
+    controller.manage(d.root, d.args)
+    controller.manage(d.root, d.args)
+    assert len(d.calls) == 2
+    assert '--dependency=afterany:801' in d.calls[-1]
+    assert all('--chdir=' + str(d.host) in c and policy.host_python() in c[-1] for c in d.calls)
+    state = read(d.root / 'manifest.json')
+    assert state['controller'] == '802' and state['jobs']['P0']['slurm_id'] == '8377426'
+
+
+@pytest.mark.parametrize('target', ['preset', 'plan', 'manifest'])
+def test_existing_integrity_checks_remain_enforced(deployed, target):
+    d = deployed
+    path = d.root / (target + '.json')
+    data = read(path)
+    if target == 'preset':
+        data['source']['configuration_id'] = 'other'
+    else:
+        data['jobs']['P0']['configuration_hash'] = 'other'
+    write(path, data)
+    with pytest.raises(ValueError):
+        policy.update(d.root, settings(), apply=True)
+    assert not d.calls and not (d.root / policy.FILE).exists()
+
+
+def test_scheduler_reproduces_original_source_digest(monkeypatch):
+    monkeypatch.syspath_prepend(str(policy.REPO / 'scripts'))
+    from launch_experiment import source_code_sha256
+
+    assert policy.source_hash(policy.REPO) == source_code_sha256()

@@ -9,7 +9,7 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from unified_v2 import slurm
+from unified_v2 import policy, slurm
 from unified_v2.state import REPO, digest, load, locked, read, sha, subset, write
 
 INFRA = {'NODE_FAIL', 'TIMEOUT', 'PREEMPTED', 'BOOT_FAIL', 'CUDA_INIT'}
@@ -155,6 +155,8 @@ def command(plan, attempt, *, controller=False):
     p = attempt['profile']
     cfg = plan['spec']['scheduler']
     root = Path(plan['root'])
+    binding = plan.get('orchestration', {})
+    checkout = REPO if controller else binding.get('execution_repo', REPO)
     args = [
         'sbatch',
         '--parsable',
@@ -162,7 +164,7 @@ def command(plan, attempt, *, controller=False):
         '--ntasks=1',
         '--no-requeue',
         '--job-name=' + attempt['name'],
-        '--chdir=' + str(REPO),
+        '--chdir=' + str(checkout),
         '--partition=' + p['partition'],
         '--account=' + p['account'],
         '--qos=' + p['qos'],
@@ -177,10 +179,14 @@ def command(plan, attempt, *, controller=False):
     if exclude:
         args.append('--exclude=' + ','.join(exclude))
     if controller:
+        if attempt != dict(
+            name='uv2-ctl-' + digest(plan['root'])[:10], profile=slurm.controller_profile(cfg)
+        ):
+            raise ValueError('Unexpected controller identity or allocation')
         args.append('--begin=now+' + str(cfg['interval_minutes']) + 'minutes')
-        if os.getenv('SLURM_JOB_NAME', '').startswith('uv2-ctl-'):
+        if os.getenv('SLURM_JOB_NAME') == attempt['name']:
             args.append('--dependency=afterany:' + os.environ['SLURM_JOB_ID'])
-        cmd = ['python3', 'scripts/pipeline.py', 'tick', '--root', str(root)]
+        cmd = [policy.host_python(), str(REPO / 'scripts/pipeline.py'), 'tick', '--root', str(root)]
     else:
         cmd = [
             'srun',
@@ -225,7 +231,7 @@ def commitments(plan, state, live, *, reserve):
         for j in state['jobs'].values()
         if j['state'] in slurm.ACTIVE
     ]
-    ctl = slurm.support_profile(cfg, 'controller')
+    ctl = slurm.controller_profile(cfg)
     current = os.getenv('SLURM_JOB_ID')
     ids = {r['id'] for r in controllers(plan, live)}
     if os.getenv('SLURM_JOB_NAME') == 'uv2-ctl-' + digest(plan['root'])[:10] and current:
@@ -259,7 +265,19 @@ def schedule(plan, state, live, *, dry, partitions=None, selected=None, report=N
         for partition in partitions or cfg['preference']:
             info = slurm.resources(cfg, live, requests, partition)
             pools[partition] = info
-            summary.append({k: v for k, v in info.items() if k not in ('nodes', 'reasons')})
+            row = {k: v for k, v in info.items() if k not in ('nodes', 'reasons')}
+            if 'P0' in jobs:
+                # Reference fit independent of whether the backbone has already started.
+                reference = dict(jobs['P0'], resume_profile=None)
+                row['worker_eligible'] = bool(
+                    slurm.choose(plan, reference, live, requests, history, [partition], pools=pools)
+                )
+            else:
+                row['worker_eligible'] = None
+            if partition == cfg['support']['controller']['partition']:
+                _, reason = successor(plan, state, live)
+                row.update(controller_eligible=reason is None, controller_reason=reason)
+            summary.append(row)
         report.update(
             partitions=summary,
             decisions=decisions,
@@ -268,6 +286,7 @@ def schedule(plan, state, live, *, dry, partitions=None, selected=None, report=N
             queue_known=live['queue_known'],
             limited=live['limited'],
             dry_run=dry,
+            orchestration=plan.get('orchestration'),
         )
     if not dry and state['paused']:
         return actions
@@ -330,6 +349,32 @@ def schedule(plan, state, live, *, dry, partitions=None, selected=None, report=N
     return actions
 
 
+def successor(plan, state, live):
+    cfg = plan['spec']['scheduler']
+    current = os.getenv('SLURM_JOB_ID')
+    name = 'uv2-ctl-' + digest(plan['root'])[:10]
+    if not live['queue_known']:
+        return None, 'Unavailable queue information'
+    other = [r for r in controllers(plan, live) if r['id'] != current]
+    if other:
+        return other[0]['id'], 'Existing controller ' + other[0]['id']
+    intent = state.get('controller_intent')
+    if intent and (time.time() - intent < cfg['interval_minutes'] * 60 or not live['accounting_known']):
+        return None, 'Awaiting controller submission confirmation'
+    previous = state.get('controller')
+    if (
+        previous
+        and previous != current
+        and not any(
+            r['name'] == name and r['id'] == previous and r['state'] not in slurm.ALLOCATED | {'PENDING'}
+            for r in live['history']
+        )
+    ):
+        return None, 'Awaiting confirmation of existing controller ' + previous
+    requests = commitments(plan, state, live, reserve=False)
+    return None, slurm.controller_admission(cfg, live, requests)
+
+
 def periodic(plan, state, live):
     if (
         not state['automatic']
@@ -342,42 +387,17 @@ def periodic(plan, state, live):
         return
     root = Path(plan['root'])
     cfg = plan['spec']['scheduler']
-    p = slurm.support_profile(cfg, 'controller')
-    current = os.getenv('SLURM_JOB_ID')
+    p = slurm.controller_profile(cfg)
     name = 'uv2-ctl-' + digest(str(root))[:10]
     for retry in range(cfg['discovery_retries'] + 1):
         if retry:
             time.sleep(cfg['retry_seconds'])
             live = slurm.discover()
-        other = [r for r in controllers(plan, live) if r['id'] != current]
-        if other:
+        existing, reason = successor(plan, state, live)
+        if existing:
             state.pop('controller_intent', None)
-            state['controller'] = other[0]['id']
-            return
-        if not live['queue_known']:
-            reason = 'Unavailable queue information'
-            continue
-        intent = state.get('controller_intent')
-        if intent and (time.time() - intent < cfg['interval_minutes'] * 60 or not live['accounting_known']):
-            print(
-                'Awaiting controller submission confirmation. Reconcile after the start delay.',
-                file=sys.stderr,
-            )
-            return
-        previous = state.get('controller')
-        if (
-            previous
-            and previous != current
-            and not any(
-                r['name'] == name and r['id'] == previous and r['state'] not in slurm.ALLOCATED | {'PENDING'}
-                for r in live['history']
-            )
-        ):
-            print('Awaiting confirmation of existing controller', previous, file=sys.stderr)
-            return
-        requests = commitments(plan, state, live, reserve=False)
-        info = slurm.resources(cfg, live, requests, p['partition'])
-        _, reason = slurm.placement(live, p, info)
+            state['controller'] = existing
+            return existing
         if not reason:
             # Persist the intent across interruption between sbatch and its response.
             state['controller_intent'] = time.time()
@@ -385,8 +405,8 @@ def periodic(plan, state, live):
             state['controller'] = submit(command(plan, dict(name=name, profile=p), controller=True))
             state.pop('controller_intent')
             write(root / 'manifest.json', state)
-            return
-        if not info['error']:
+            return state['controller']
+        if not reason.startswith('Unavailable'):
             break
     print('Controller deferred.', reason, 'Run reconcile to restart automatic scheduling.', file=sys.stderr)
 
@@ -405,10 +425,27 @@ def show(report):
     for r in report['partitions']:
         print(
             r['partition'],
+            'competition=' + r['competition'],
             *(
                 f'{k}={counts(r[k])}'
-                for k in ('available', 'pipeline', 'external', 'floor', 'headroom', 'pending')
+                for k in (
+                    'available',
+                    'external',
+                    'pending',
+                    'pending_applied',
+                    'pipeline',
+                    'floor',
+                    'ceiling',
+                    'headroom',
+                )
             ),
+            'worker_eligible=' + str(r['worker_eligible']).lower()
+            if r['worker_eligible'] is not None
+            else '',
+            'controller_eligible=' + str(r['controller_eligible']).lower()
+            if 'controller_eligible' in r
+            else '',
+            r.get('controller_reason') or '',
             r['error'] or '',
         )
     groups = defaultdict(list)
@@ -454,6 +491,18 @@ def manage(root, args):
     with locked(root):
         plan, state = load(root)
         jobs, action = state['jobs'], args.action
+        if action in ('start', 'reconcile', 'dry-run', 'tick', 'resume', 'resources'):
+            plan = policy.for_scheduler(plan)
+        if action == 'reconcile' and getattr(args, 'controller_only', False):
+            if not state['automatic'] or state['paused']:
+                raise ValueError('Controller-only reconciliation requires an active automatic pipeline')
+            had_intent = 'controller_intent' in state
+            previous = state.get('controller')
+            identifier = periodic(plan, state, slurm.discover())
+            if identifier and (identifier != previous or had_intent):
+                write(root / 'manifest.json', state)
+            print('Controller', identifier or 'deferred')
+            return
         selected = (
             subset(jobs, args.select, dependencies=action in ('start', 'dry-run', 'resources'))
             if args.select
