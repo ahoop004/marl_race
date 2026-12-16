@@ -315,6 +315,7 @@ class CheckpointHook(TrainingHook):
         self._save_every_steps, self._save_every_updates = save_every_steps, save_every_updates
         self._environment_steps = self._policy_version = self._latest_update = 0
         self._due = False
+        self._crossed = []
         self._trainer = None
 
     def bind_trainer(self, trainer):
@@ -330,7 +331,9 @@ class CheckpointHook(TrainingHook):
         previous_steps, previous_updates = self._environment_steps, self._policy_version
         self._environment_steps = int(metrics["train/environment_steps"])
         self._policy_version = int(metrics["train/updates"])
-        self._due = ((self._save_every_steps is not None and
+        self._crossed = [n for n in self._configuration.get("checkpoint", {}).get("milestones", [])
+                         if previous_steps < n <= self._environment_steps]
+        self._due = (bool(self._crossed) or (self._save_every_steps is not None and
                       self._environment_steps // self._save_every_steps > previous_steps // self._save_every_steps)
                      or (self._save_every_updates is not None and
                          self._policy_version // self._save_every_updates > previous_updates // self._save_every_updates))
@@ -339,8 +342,9 @@ class CheckpointHook(TrainingHook):
         if self._due:
             self._latest_update = self._policy_version
             self._save(self._dir / "latest.pt", resumable=True)
-            if self._environment_steps in self._configuration.get("checkpoint", {}).get("milestones", []):
-                self._save(self._dir / f"step_{self._environment_steps}.pt", resumable=True)
+            for milestone in self._crossed:
+                self._save(self._dir / f"step_{milestone}.pt", resumable=True)
+            self._crossed.clear()
             self._due = False
 
     def request_recovery_checkpoint(self):
@@ -352,7 +356,7 @@ class CheckpointHook(TrainingHook):
         if self._trainer.checkpoint_ready and self._policy_version > self._latest_update:
             self._latest_update = self._policy_version
             self._save(self._dir / "latest.pt", resumable=True)
-        if self._trainer.budget_reached():
+        if self._trainer.budget_reached() and not self._configuration.get("pipeline"):
             self._save(self._dir / "final.pt")
 
     def _save(self, path, *, selection=None, resumable=False):
@@ -433,6 +437,12 @@ class EvaluationCheckpointHook(CheckpointHook):
         if self._background is not None and self._trainer is not None and self._trainer.budget_reached():
             if self._best_score is None or not (self._dir / "best.pt").is_file():
                 raise RuntimeError("Training reached its budget without a validation-selected best.pt")
+            if self._configuration.get("pipeline"):
+                with self._history_path.open() as stream:
+                    last = json.loads(list(stream)[-1])
+                if (last["environment_steps"], last["policy_version"]) != (self._environment_steps, self._policy_version):
+                    raise ValueError("Missing final evaluation")
+                self._save(self._dir / "final.pt", selection=last)
 
     def state_dict(self):
         return {"best_score": self._best_score, "evaluation_count": self._evaluation_count,
@@ -509,6 +519,13 @@ class EvaluationCheckpointHook(CheckpointHook):
     def selection_score(summary: Dict[str, Any], strategy: str = "completion_progress") -> tuple[float, ...]:
         if strategy not in EVALUATION_STRATEGIES:
             raise ValueError(f"Unknown checkpoint selection strategy: {strategy!r}")
+        if strategy == "clean_progress_time":
+            values = (summary["clean_completion_rate"], summary["earned_normalized_progress"])
+            if any(v is None or not np.isfinite(v) or not 0 <= v <= 1 for v in values):
+                raise ValueError("Invalid completion or earned progress")
+            lap = summary.get("successful_lap_time_s")
+            valid = lap is not None and np.isfinite(lap) and lap > 0
+            return (*[round(float(v), 9) for v in values], -round(float(lap), 6) if valid else -float("inf"))
         if strategy == "clean_progress":
             return (summary["clean_completion_rate"], summary["earned_normalized_progress"])
         if strategy == "team_completion":
@@ -560,7 +577,7 @@ class EvaluationCheckpointHook(CheckpointHook):
         due = self._next_evaluation_step is not None and self._environment_steps >= self._next_evaluation_step
         final_fallback = (self._background is not None and not self._evaluation_count and not self._pending
                           and self._trainer is not None and self._trainer.budget_reached())
-        if due or final_fallback or (self._selection_strategy == "clean_progress" and
+        if due or final_fallback or (self._selection_strategy in ("clean_progress", "clean_progress_time") and
                 (self._environment_steps == 0 or self._trainer.budget_reached()
                  or getattr(self._trainer.continual, "last_transition", False))):
             if self._background is None:
@@ -649,7 +666,7 @@ class EvaluationCheckpointHook(CheckpointHook):
                   "evaluation_episodes_per_second", "evaluation_imbalance", "evaluation_cpu_seconds",
                   "evaluation_peak_rss_kib", "evaluation_blocked_seconds", "evaluation_blocked_total",
                   "evaluation_blocked_fraction")
-        if self._selection_strategy == "clean_progress":
+        if self._selection_strategy in ("clean_progress", "clean_progress_time"):
             fields += ("clean_completion_rate", "earned_normalized_progress", "successful_lap_time_s")
         path = self._evaluation_csv.with_suffix(".tmp") if rebuild else self._evaluation_csv
         header = rebuild or not path.exists()
@@ -682,7 +699,7 @@ class EvaluationCheckpointHook(CheckpointHook):
                        episode_id=f"{run_id}_eval{self._evaluation_count:06d}_ep{index:06d}",
                        policy_version=policy_version,
                        reported_at_environment_steps=self._environment_steps)
-        if self._selection_strategy == "clean_progress":
+        if self._selection_strategy in ("clean_progress", "clean_progress_time"):
             maps = self._configuration["maps"]["selection"]
             counts = [summary["per_map"][name]["episodes"] for name in maps]
             if len(set(counts)) != 1 or sum(counts) != summary["episodes"]:
@@ -735,7 +752,7 @@ class EvaluationCheckpointHook(CheckpointHook):
             scalar_metrics["eval/environment_steps"] = environment_steps
             for group in ("transfer", "adaptation"):
                 scalar_metrics.update({f"{group}/{k}": v for k, v in record.get(group, {}).items()})
-            if self._selection_strategy == "clean_progress":
+            if self._selection_strategy in ("clean_progress", "clean_progress_time"):
                 best = score if is_best else self._best_score
                 scalar_metrics.update({"eval/policy_version": policy_version,
                     "eval/best_clean_completion_rate": best[0], "eval/best_earned_normalized_progress": best[1]})
@@ -763,9 +780,9 @@ class EvaluationCheckpointHook(CheckpointHook):
         elif self._console is not None:
             finish = summary.get("mean_clean_finish_time_s")
             finish_text = "n/a" if finish is None else f"{float(finish):.1f}"
-            progress_key = {"clean_progress": "earned_normalized_progress",
+            progress_key = {"clean_progress_time": "earned_normalized_progress", "clean_progress": "earned_normalized_progress",
                             "completion_progress": "mean_net_progress"}.get(self._selection_strategy, "mean_progress")
-            completion_key = "clean_completion_rate" if self._selection_strategy == "clean_progress" else "completion_rate"
+            completion_key = "clean_completion_rate" if self._selection_strategy in ("clean_progress", "clean_progress_time") else "completion_rate"
             self._console.print_info(
                 "checkpoint eval  "
                 f"episode={completed_episodes}  steps={environment_steps}  "

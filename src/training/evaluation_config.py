@@ -4,7 +4,7 @@ from typing import Any, Dict
 from core.scenario import ScenarioError
 
 
-EVALUATION_STRATEGIES = frozenset({"clean_progress", "completion_progress", "lap_time", "team_completion"})
+EVALUATION_STRATEGIES = frozenset({"clean_progress", "clean_progress_time", "completion_progress", "lap_time", "team_completion"})
 
 
 def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict[str, Any]:

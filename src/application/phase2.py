@@ -14,17 +14,25 @@ from training.algorithms import create_learner, learner_params
 from utils.torch_io import validate_checkpoint_compatibility
 
 
-def validate_p0(checkpoint):
+def validate_p0(checkpoint, *, expected=None):
     meta = checkpoint["metadata"]
     config, provenance = meta["configuration"], meta["provenance"]
     directory = PROJECT_ROOT / "scenarios"
-    expected = load_and_expand_scenario(directory / "ppo_p0.yaml")
+    if expected is None:
+        expected = load_and_expand_scenario(directory / "ppo_p0.yaml")
+    elif (config["pipeline"] != expected["pipeline"] or config["_launch"] != expected["_launch"]
+          or provenance["seed"] != expected["experiment"]["seed"]):
+        raise ValueError("Different V2 preset, seed or run")
     if (meta["adaptation"] != dict(method="scratch", lora=None, source_checkpoint=None)
             or config["experiment"]["name"] != expected["experiment"]["name"]
             or config.get("continual") or config.get("phase2")):
         raise ValueError("Phase 2 requires a scratch unified P0 checkpoint")
     validate_checkpoint_compatibility(config, {key: expected[key] for key in
-        ("protocol", "algorithm", "network", "reward", "agents", "evaluation")})
+        ("protocol", "algorithm", "network", "reward", "agents")})
+    evaluation = dict(expected["evaluation"])
+    if expected.get("pipeline"):
+        evaluation.pop("workers", None)
+    validate_checkpoint_compatibility(config["evaluation"], evaluation)
     validate_checkpoint_compatibility(config["environment"], {
         k: v for k, v in expected["environment"].items() if k not in ("map_dir", "render")})
     validate_checkpoint_compatibility(config["training_defaults"], expected["algorithm"]["params"])

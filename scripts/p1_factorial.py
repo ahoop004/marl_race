@@ -223,6 +223,39 @@ def preset(config):
                 evaluation=dict(no_progress=config["evaluation"]["no_progress"]))
 
 
+def selected_stage_a(directory, configuration_id):
+    """Read the original resolved launch, even after training code has advanced."""
+    from agents.common.checkpoints import read_checkpoint
+    plan = load(directory, offline=True)
+    if plan["stage"] != "A" or plan["spec_sha256"] != digest(SPEC):
+        raise ValueError("Expected the V2 Stage A design")
+    matches = [r for r in plan["trials"] if r["configuration_id"] == configuration_id]
+    if len(matches) != 1:
+        raise ValueError("Choose one explicit Stage A configuration ID")
+    row = matches[0]
+    out = directory / row["path"]
+    status = json.loads(out.with_suffix(".json").read_text())
+    config = yaml.safe_load((out / "launch_config.yaml").read_text())
+    budget = SPEC["stages"]["A"]["budget"]
+    if (status["status"] != "completed" or status["trial"] != row or row["budget"] != budget
+            or digest(config) != row["resolved_sha256"] or digest(preset(config)) != row["configuration_hash"]
+            or config["experiment"]["total_steps"] != budget or config["training_defaults"]["gamma"] != .999
+            or config["configuration_id"] != configuration_id or not native.completed(out, config)
+            or not (out / "completed.json").is_file()):
+        raise ValueError("Invalid or incomplete Stage A trial")
+    p1.history(out, row, plan["interval"])
+    for name in ("initial.pt", "latest.pt", "best.pt", "final.pt"):
+        checkpoint = read_checkpoint(out / name)
+        meta = checkpoint["metadata"]
+        if (status["checkpoint_sha256"][name] != checkpoint["_identity"]["sha256"]
+                or meta["provenance"]["run_id"] != row["run_id"]
+                or name in ("latest.pt", "final.pt") and meta["progress"]["environment_steps"] != budget):
+            raise ValueError(f"Wrong Stage A artifact: {name}")
+    return dict(sweep=NAME, stage="A", configuration_id=configuration_id, trial=row,
+                git=plan["git"], source_code_sha256=plan["source_code_sha256"],
+                checkpoints=status["checkpoint_sha256"], resolved=config)
+
+
 def validate(rows):
     import torch
     from core.task_builder import create_race_task

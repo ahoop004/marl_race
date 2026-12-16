@@ -191,7 +191,7 @@ def validate_training_scenario(scenario):
         raise ScenarioError("Asynchronous evaluation requires PPO and enabled step-based checkpoint evaluation")
     evaluation_strategy = evaluation.get("selection_strategy")
     if evaluation_strategy is not None:
-        supported = {"team_completion"} if trainable_algos == {"mappo"} else {"completion_progress", "lap_time", "clean_progress"}
+        supported = {"team_completion"} if trainable_algos == {"mappo"} else {"completion_progress", "lap_time", "clean_progress", "clean_progress_time"}
         if evaluation_strategy not in supported:
             raise ScenarioError(f"Unsupported evaluation selection strategy for {sorted(trainable_algos)}: {evaluation_strategy}")
     if total_steps is not None and trainable_algos not in ({"ppo"}, {"mappo"}):

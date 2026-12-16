@@ -40,7 +40,7 @@ def create_selection_evaluator(algorithm, scenario, scenario_dir, training_spec,
             from training.ppo_evaluator import DeterministicPPOEvaluator
             evaluator = DeterministicPPOEvaluator(**options)
             evaluator.hash_trajectory = scenario.get("_benchmark_hash_trajectory", False)
-            evaluator.clean_progress = evaluation["evaluation"].get("selection_strategy") == "clean_progress"
+            evaluator.clean_progress = evaluation["evaluation"].get("selection_strategy") in ("clean_progress", "clean_progress_time")
             if scenario.get("diagnostics", {}).get("evaluation_traces"):
                 evaluator.trace_context = dict(training_seed=scenario["experiment"]["seed"],
                     run_id=scenario.get("_launch", {}).get("run_id", scenario["experiment"].get("name")),
