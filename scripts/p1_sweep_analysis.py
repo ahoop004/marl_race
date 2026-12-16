@@ -13,7 +13,12 @@ FIELDS = ("environment_steps", "policy_version", "snapshot_sha256", "clean_compl
 UNREACHED = "unreached"
 
 
-def history(out, row, interval):
+POOL_FIELDS = ("evaluation_workers", "evaluation_steps", "evaluation_steps_per_second",
+               "evaluation_wall_seconds", "evaluation_queue_depth", "evaluation_queue_wait_seconds",
+               "evaluation_imbalance", "evaluation_blocked_seconds", "evaluation_blocked_fraction")
+
+
+def history(out, row, interval, *, through=None):
     points = []
     with (out / "evaluation_history.jsonl").open() as stream:
         for line in stream:
@@ -24,8 +29,17 @@ def history(out, row, interval):
                     or sorted(m["episodes"] for m in event["per_map"].values()) != [10] * 8
                     or any(not 0 <= event[k] <= 1 for k in ("clean_completion_rate", "earned_normalized_progress"))):
                 raise ValueError("Inconsistent evaluation snapshot or protocol")
-            points.append({k: event[k] for k in FIELDS})
-    if [p["environment_steps"] for p in points] != list(range(0, row["budget"] + 1, interval)):
+            fields = FIELDS
+            if "evaluation_workers" in row:
+                if (event["evaluation_workers"] != row["evaluation_workers"]
+                        or event["evaluation_protocol"]["max_steps"] != 8000
+                        or set(event["per_map"]) != set(row["validation_maps"])):
+                    raise ValueError("Unexpected evaluation pool, horizon or maps")
+                fields += POOL_FIELDS
+            points.append({k: event[k] for k in fields})
+            if through is not None and event["environment_steps"] == through:
+                break
+    if [p["environment_steps"] for p in points] != list(range(0, (through or row["budget"]) + 1, interval)):
         raise ValueError("Incomplete or duplicated validation curve")
     return points
 

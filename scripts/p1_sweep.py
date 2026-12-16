@@ -21,14 +21,14 @@ INTERVAL = SPEC["evaluation_interval"]
 DOMAINS = SPEC["search"]["parameters"]
 
 
-def compose(row, workers, envs, cpus):
-    overrides = [f"{key}={value}" for key, value in row["parameters"].items()]
+def compose(row, workers, envs, cpus, *, extra=(), group=NAME):
+    overrides = [f"{key}={value}" for key, value in row["parameters"].items() if value is not None]
     device = "cpu" if row["profile"] == "main" else "cuda"
-    config = native.load_and_expand_scenario(SPEC["scenario"], overrides=overrides + [
+    config = native.load_and_expand_scenario(SPEC["scenario"], overrides=overrides + [*extra,
         f"experiment.name={row['run_id']}", f"experiment.seed={row['seed']}",
         f"experiment.total_steps={row['budget']}", f"evaluation.every_steps={INTERVAL}",
         f"execution.params.device={device}", f"execution.collector.workers={workers}",
-        f"execution.collector.envs_per_worker={envs}", f"wandb.group={NAME}",
+        f"execution.collector.envs_per_worker={envs}", f"wandb.group={group}",
     ])
     # Provenance hashes all available bundles, including otherwise unused ones.
     maps = config["maps"]
@@ -38,13 +38,14 @@ def compose(row, workers, envs, cpus):
     for key in ("project", "entity"):
         if value := os.getenv("SWEEP_WANDB_" + key.upper()):
             config["wandb"][key] = value
-    config["_launch"] = dict(run_id=row["run_id"], configuration_hash=row["configuration_hash"])
+    config["_launch"] = dict(run_id=row["run_id"], configuration_hash=row.get("configuration_hash"))
     native.resolve_collectors(config, cpus)
     validate_search_effect(config, row["parameters"])
     p, e, v = config["training_defaults"], config["experiment"], config["evaluation"]
     if (workers * envs < 2 or row["budget"] % INTERVAL or INTERVAL % p["n_steps"]
             or p["frames_per_batch"] != 6144 or p["device"] != device or p["collection_device"] != "cpu"
-            or p["gamma"] != .999 or p["lr_schedule"] != "constant" or p["log_std_init"] != 0
+            or p["gamma"] != .999 or p["lr_schedule"] != "constant"
+            or p["log_std_init"] != row["parameters"].get("algorithm.params.log_std_init", 0)
             or p["target_kl"] is not None or e["collection_backend"] != "process"
             or not e["async_evaluation"] or not v["enabled"] or v["final_test"] is not None
             or v["selection_strategy"] != "clean_progress" or (v["episodes"], v["seed"]) != (80, 10042)
@@ -67,6 +68,7 @@ def check_learner(config, spec):
     for key, value in actual.items():
         if not math.isclose(value, params[key], rel_tol=1e-6):
             raise ValueError(f"Ineffective {key}: {value} vs {params[key]}")
+    return learner
 
 
 def read_manifest(directory):
@@ -159,7 +161,7 @@ def check_device(config):
         torch.ones(1, device="cuda").sum().item()
 
 
-def execute(directory, row, args):
+def execute(directory, row, args, *, resolver=None):
     if (os.environ.get("SLURM_JOB_PARTITION") != row["profile"]
             or int(os.environ["SLURM_CPUS_PER_TASK"]) != args.cpus):
         raise ValueError("Slurm allocation does not match this trial")
@@ -180,18 +182,21 @@ def execute(directory, row, args):
         attempts = previous.get("attempts", [])
         attempt = dict(start=time.time(), job=os.environ["SLURM_JOB_ID"], node=socket.gethostname(),
                        partition=row["profile"], affinity=identity[2], cpus=args.cpus,
-                       collectors=args.workers, envs_per_collector=args.envs, evaluation_workers=args.evaluation_workers,
+                       collectors=args.workers, envs_per_collector=args.envs,
+                       evaluation_workers=getattr(args, "evaluation_workers", None),
                        git=native.source_revision(native.REPO))
+        if resolver:
+            attempt.update(array_job=os.getenv("SLURM_ARRAY_JOB_ID"), array_task=os.getenv("SLURM_ARRAY_TASK_ID"))
         attempts.append(attempt)
         state = dict(status="running", attempts=attempts, trial=row)
         atomic_json(status, state)
         try:
             if len(identity[2]) < args.cpus:
                 raise ValueError("Insufficient Slurm CPU affinity")
-            config = resolve(row, args)
+            config = (resolver or resolve)(row, args)
             attempt["cpu"] = next((s.split(":", 1)[1].strip() for s in Path("/proc/cpuinfo").read_text().splitlines()
                                    if s.startswith("model name")), "unknown")
-            if row["profile"] == "gpu":
+            if row["profile"] != "main":
                 import torch
                 attempt["gpu"] = torch.cuda.get_device_name(0)
             atomic_json(status, state)
@@ -199,6 +204,8 @@ def execute(directory, row, args):
             native.run_item(SimpleNamespace(root=out.parent, resume=args.resume, prepare_only=False), out.name,
                             config, identity, device_check=check_device)
             history(out, row, INTERVAL)
+            if resolver:
+                state["checkpoint_sha256"] = {p.name: native.sha256(p) for p in out.glob("*.pt")}
             state["status"] = "completed"
         except BaseException as exc:
             state.update(status="failed", reason=str(exc))

@@ -216,6 +216,12 @@ def unified_metrics(bundles, exposure, races):
         for key in ("steps", "episodes", "laps"):
             metrics[f"train/map/{name}/{key}"] = exposure[bundle, key]
     if races:
+        if "decisions" in races[0]:
+            metrics["train/episodes/count"] = len(races)
+            metrics["train/episodes/episode_length"] = sum(r["decisions"] for r in races) / len(races)
+            metrics["train/episodes/net_progress_laps"] = sum(r["net_progress_laps"] for r in races) / len(races)
+            metrics["train/episodes/no_progress_termination_rate"] = sum(
+                r["terminal_reason"] == "no_progress" for r in races) / len(races)
         for key, field in (("collision_rate", "collision_dnf"), ("track_limit_rate", "boundary_dnf"),
                            ("timeout_rate", "timeout"), ("reward", "reward"), ("mean_speed", "mean_speed_m_s"),
                            ("successful_lap_time_s", "mean_valid_lap_time_s")):

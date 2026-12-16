@@ -1119,7 +1119,10 @@ class OnPolicyTrainer:
                             self.reports.completed += 1
                             race = metrics["race_record"]
                             if "exposure" in packet:
-                                self.finished_races.append(race["agents"]["car_0"])
+                                facts = race["agents"]["car_0"]
+                                if self.scenario.get("logging", {}).get("episode_update_metrics"):
+                                    facts = dict(facts, decisions=race["environment_decisions"])
+                                self.finished_races.append(facts)
                             race.update(environment_decisions_total=self._environment_steps,
                                         reported_at_environment_steps=self._environment_steps,
                                         policy_version_start=self._worker_policy_starts.pop(key),
