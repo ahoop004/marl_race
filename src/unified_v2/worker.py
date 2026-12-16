@@ -127,17 +127,19 @@ def execute(root, name, token):
     from launch_experiment import source_code_sha256
 
     from unified_v2.baselines import expand
-    from unified_v2.policy import execution_repo
+    from unified_v2.policy import evaluator_hash, execution_repo
 
-    plan, state = load(root)
-    plan = expand(plan, state)
+    frozen, state = load(root)
+    plan = expand(frozen, state)
     is_test = name in plan.get('heldout', {}).get('jobs', {})
     extension = name in plan.get('baseline_ids', ())
-    if not is_test and extension and plan['baseline_repo'] != str(REPO):
-        raise ValueError('Run original workers in their frozen worktrees')
     jobs = state['jobs']
     job = jobs[name]
     a = job['attempts'][-1]
+    evaluation_code = evaluator_hash(frozen, job, a)
+    if not evaluation_code and not is_test and extension and plan['baseline_repo'] != str(REPO):
+        raise ValueError('Run original workers in their frozen worktrees')
+    expected = plan['heldout']['code'] if is_test else plan['baseline_code' if extension else 'code']
     p = a['profile']
     if (
         token != a['name']
@@ -155,11 +157,10 @@ def execute(root, name, token):
             p['partition'] != os.environ['SLURM_JOB_PARTITION']
             or p['cpus'] != int(os.environ['SLURM_CPUS_PER_TASK'])
             or len(os.sched_getaffinity(0)) < p['cpus']
-            or source_code_sha256()
-            != (plan['heldout']['code'] if is_test else plan['baseline_code' if extension else 'code'])
+            or source_code_sha256() != (evaluation_code or expected)
         ):
             raise ValueError('Allocation or frozen training code changed')
-        check_maps(plan['base'], execution_repo(plan) if extension or is_test else REPO)
+        check_maps(plan['base'], execution_repo(plan) if evaluation_code or extension or is_test else REPO)
         torch.set_num_threads(1)
         hardware = dict(
             node=socket.gethostname(),

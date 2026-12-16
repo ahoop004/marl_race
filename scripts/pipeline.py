@@ -33,6 +33,7 @@ HOST = (
     'resume',
     'retry',
     'recover',
+    'recover-json',
     'override',
     'cancel',
     'tick',

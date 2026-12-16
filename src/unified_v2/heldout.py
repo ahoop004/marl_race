@@ -139,6 +139,24 @@ def install(root, apply):
         )
 
 
+def compatible_binding(plan, original):
+    current = plan.get('orchestration')
+    if original['scheduler_repo'] == str(REPO):
+        return current is None or current == original
+    # Accept only the deployed held-out protocol when moving evaluation workers.
+    # Read-only commands and workers load the frozen plan without orchestration.
+    return (
+        original['scheduler_revision'] == '66880f2a83fdae4dabbdc88e42588b6c5e48bdb5'
+        and original['original_revision'] == plan['git']['commit']
+        and (current is None or (
+            current['scheduler_repo'] == str(REPO)
+            and current['execution_repo'] == original['execution_repo']
+            and current['original_revision'] == original['original_revision']
+            and bool(current.get('evaluation_code'))
+        ))
+    )
+
+
 def expand(plan, state):
     extra = state.get('heldout')
     if not extra:
@@ -149,8 +167,7 @@ def expand(plan, state):
         digest(spec) != extra['sha256']
         or spec['parent'] != state['plan_sha256']
         or spec['baseline'] != state['baselines']['sha256']
-        or spec['binding']['scheduler_repo'] != str(REPO)
-        or spec['binding'] != plan.get('orchestration', spec['binding'])
+        or not compatible_binding(plan, spec['binding'])
         or rows.keys() != spec['jobs'].keys()
         or rows.keys() & state['jobs'].keys()
         or not set(extra['active']) <= rows.keys()

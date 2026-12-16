@@ -166,7 +166,8 @@ def command(plan, attempt, *, controller=False):
     checkout = binding.get('execution_repo', REPO)
     if extension:
         checkout = plan.get('baseline_repo', REPO)
-    if controller or attempt.get('experiment') in plan.get('heldout', {}).get('jobs', {}):
+    if (controller or 'evaluation_revision' in attempt
+            or attempt.get('experiment') in plan.get('heldout', {}).get('jobs', {})):
         checkout = REPO
     args = [
         'sbatch',
@@ -327,6 +328,9 @@ def schedule(plan, state, live, *, dry, partitions=None, selected=None, report=N
             path=str(root / 'attempts' / name),
             resume=job.get('resume_from'),
         )
+        binding = plan.get('orchestration', {})
+        if binding.get('evaluation_code') and policy.uses_evaluator(job):
+            attempt['evaluation_revision'] = binding['scheduler_revision']
         args = command(plan, attempt)
         cycle[p['partition']] += 1
         if not dry:
@@ -498,11 +502,26 @@ def record(root, state, report):
         state['decision_hash'] = key
 
 
+def recover_json(jobs, selected):
+    """Reopen only failed, pre-fix benchmark attempts. Preserve all prior receipts."""
+    error = 'TypeError: Object of type float32 is not JSON serializable'
+    recovered = []
+    for name in sorted(selected):
+        job = jobs[name]
+        if (job['kind'] in ('evaluate', 'selector') and job['state'] == 'failed'
+                and job.get('failure') == error and job.get('attempts')
+                and job['attempts'][-1].get('failure') == error
+                and 'evaluation_revision' not in job['attempts'][-1]):
+            transition(job, 'planned')
+            recovered.append(name)
+    return recovered
+
+
 def manage(root, args):
     with locked(root):
         plan, state = load(root)
         jobs, action = state['jobs'], args.action
-        if action in ('start', 'reconcile', 'dry-run', 'tick', 'resume', 'resources'):
+        if action in ('start', 'reconcile', 'dry-run', 'tick', 'resume', 'resources', 'recover-json'):
             plan = policy.for_scheduler(plan)
         plan = baselines.expand(plan, state)
         if action == 'reconcile' and getattr(args, 'controller_only', False):
@@ -540,6 +559,15 @@ def manage(root, args):
                 state['partitions'] = args.partition
         if action in ('dry-run', 'resources') and (args.automatic or cfg['automatic']):
             state['automatic'] = True  # Include the controller's allocation in the simulation.
+        if action == 'recover-json':
+            if not plan.get('orchestration', {}).get('evaluation_code'):
+                raise ValueError('Bind the evaluation checkout with update-scheduler first')
+            recovered = recover_json(jobs, selected if selected is not None else state['active'])
+            if recovered:
+                dependencies(jobs)
+                baselines.save(root, state)
+            print('Reopened', len(recovered), *recovered)
+            return
         if action == 'pause':
             state['paused'] = True
         if action in ('retry', 'recover', 'override', 'cancel'):
