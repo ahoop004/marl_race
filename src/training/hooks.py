@@ -303,7 +303,6 @@ class CheckpointHook(TrainingHook):
 
     def __init__(self, agent, output_dir, *, provenance=None, configuration=None,
                  save_every_steps=None, save_every_updates=None):
-        from pathlib import Path
         self._agent = agent
         self._dir = Path(output_dir)
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -331,12 +330,16 @@ class CheckpointHook(TrainingHook):
         previous_steps, previous_updates = self._environment_steps, self._policy_version
         self._environment_steps = int(metrics["train/environment_steps"])
         self._policy_version = int(metrics["train/updates"])
-        self._crossed = [n for n in self._configuration.get("checkpoint", {}).get("milestones", [])
-                         if previous_steps < n <= self._environment_steps]
-        self._due = (bool(self._crossed) or (self._save_every_steps is not None and
+        milestones = self._configuration.get("checkpoint", {}).get("milestones", [])
+        self._due = ((self._save_every_steps is not None and
                       self._environment_steps // self._save_every_steps > previous_steps // self._save_every_steps)
                      or (self._save_every_updates is not None and
                          self._policy_version // self._save_every_updates > previous_updates // self._save_every_updates))
+        if self._configuration.get("pipeline"):
+            self._crossed = [n for n in milestones if previous_steps < n <= self._environment_steps]
+            self._due |= bool(self._crossed)
+        else:
+            self._crossed = [self._environment_steps] if self._environment_steps in milestones else []
 
     def on_checkpoint_boundary(self):
         if self._due:
@@ -756,7 +759,6 @@ class EvaluationCheckpointHook(CheckpointHook):
                 best = score if is_best else self._best_score
                 scalar_metrics.update({"eval/policy_version": policy_version,
                     "eval/best_clean_completion_rate": best[0], "eval/best_earned_normalized_progress": best[1]})
-                from pathlib import Path
                 for bundle, row in summary["per_map"].items():
                     name = Path(bundle).parent.name or bundle
                     for key in ("clean_completion_rate", "earned_normalized_progress", "successful_lap_time_s"):

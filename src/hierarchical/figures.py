@@ -170,6 +170,8 @@ def figures(output, tables):
             'conditional_success':'Traversal success fraction after entry',
             'post_exit_success':'Success through exit buffer (fraction)'}
         metrics.update(progress='Normalized progress',collision='Episodes with a collision (fraction)')
+        if 'no_progress' in episodes:
+            metrics.update(timeout='Timeout fraction', no_progress='No-progress termination fraction')
         for name,df in [('outcomes',episodes),('differences',subset('matched_trials'))]:
             if df.empty:
                 continue

@@ -58,9 +58,10 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         p = scenario["training_defaults"]
         slots = exp_cfg["parallel_envs"] * exp_cfg["envs_per_worker"]
         if (slots < 2 or exp_cfg["collection_backend"] != "process" or distributed
-                or p["frames_per_batch"] % slots or p["n_steps"] % p["frames_per_batch"]
-                or (not hierarchy.get("rollout_ll_steps")
-                    and (total_steps % p["n_steps"] or p["n_steps"] % p["batch_size"]))):
+                or p["frames_per_batch"] % slots
+                or (not hierarchy.get("rollout_ll_steps") and (
+                    p["n_steps"] % p["frames_per_batch"] or total_steps % p["n_steps"]
+                    or p["n_steps"] % p["batch_size"]))):
             raise ValueError("Unified PPO needs aligned grouped process collection and whole updates")
         if phase:
             from application.phase2 import pinned_source
@@ -223,6 +224,7 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
 
     learner = create_learner(algorithm, spec, params)
     learner.unified_metrics = unified
+    learner.require_finite = bool(pipeline)
     if getattr(task, "hierarchical", False):
         learner.frozen_bank_accounting = task.bank.accounting()
     workers = exp_cfg.get("parallel_envs", 1)
@@ -454,6 +456,9 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
                 recovery_checkpoint=recovery_checkpoint,
                 backbone=backbone["models"]["actor"] if phase else None,
             ))
+        if pipeline:
+            from unified_v2.telemetry import Telemetry
+            hooks.append(Telemetry(output_dir,scenario))
         if continual_enabled:
             if unified:
                 from training.curriculum import CurriculumHook as ContinualHook

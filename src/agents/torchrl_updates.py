@@ -218,7 +218,8 @@ def optimize_ppo(agent, data, *, group=None):
     rows, early_stop = [], False
     last_kl = torch.zeros((), device=agent.device)
     target_kl = getattr(agent, "target_kl", None)
-    samples = (profiling_sample_indices(agent.n_epochs * math.ceil(total_samples / agent.batch_size),
+    batches = len(sizes) if sizes else math.ceil(total_samples / agent.batch_size)
+    samples = (profiling_sample_indices(agent.n_epochs * batches,
                                         getattr(agent, "profiling_detail_samples", 0) or 0)
                if region else ())
     minibatches = replay_samples = actor_forwards = 0
@@ -271,7 +272,8 @@ def optimize_ppo(agent, data, *, group=None):
                     if execution:
                         execution.finish_backward()
                 with detail("sampled_gradient_clipping") if detail else nullcontext():
-                    norm = torch.nn.utils.clip_grad_norm_(agent._optim_parameters, agent.max_grad_norm)
+                    norm = torch.nn.utils.clip_grad_norm_(agent._optim_parameters, agent.max_grad_norm,
+                                                         error_if_nonfinite=getattr(agent,'require_finite',False))
                     if getattr(agent, "unified_metrics", False):
                         norms.append(norm.detach())
                 with detail("sampled_optimizer_step") if detail else nullcontext():
@@ -319,7 +321,7 @@ def optimize_ppo(agent, data, *, group=None):
         metrics[_ENTROPY_METRIC + "routing_entropy_coef"] = objective.get("routing_entropy_coef", agent.ent_coef)
         if getattr(distribution, "durations", ()):
             metrics[_ENTROPY_METRIC + "normalized_duration_entropy"] = (
-                metrics[_ENTROPY_METRIC + "duration_policy_entropy"] / math.log(len(distribution.durations))
+                min(1., max(0., metrics[_ENTROPY_METRIC + "duration_policy_entropy"] / math.log(len(distribution.durations))))
                 if len(distribution.durations) > 1 else 0.)
             metrics[_ENTROPY_METRIC + "duration_entropy_coef"] = objective.get("duration_entropy_coef", agent.ent_coef)
         metrics.pop("train/action_std", None)

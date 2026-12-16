@@ -138,7 +138,7 @@ def run_group(job):
                             trial_id=key, spawn=options, training_seed=(scenario['experiment']['seed']
                                 if descriptor else task.bank.training_seeds[policy]))
                 if descriptor:
-                    info.update(experiment=descriptor['name'], family=descriptor.get('family'))
+                    info.update(experiment=descriptor['name'], family=descriptor.get('family'),condition=digest(trial))
                 monitor = None
 
                 def start(snapshot):

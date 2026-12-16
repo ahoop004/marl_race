@@ -53,6 +53,7 @@ def count_step(counts, feature, progress, collision):
 
 def count_macro(counts, skill, previous, requested, k, progress, exposure, coefficients, change, entropy):
     counts['hl'] += 1
+    counts['early'] += k < requested
     counts['requested'] += requested
     counts['requested', requested] += 1
     counts['executed', k] += 1
@@ -95,10 +96,10 @@ def summarize(counts, manifest=(), layers=()):
     result = dict(ll_decisions=ll, forward_progress_m=distance)
     composition = 'sum' in counts
     if hl:
-        result.update(hl_decisions=hl, mean_requested_k=counts['requested']/hl, mean_executed_k=ll/hl,
+        result.update(early_macro_fraction=counts['early']/hl, hl_decisions=hl, mean_requested_k=counts['requested']/hl, mean_executed_k=ll/hl,
                       switches=counts['switches'], switch_frequency=counts['switches']/max(1, transitions))
         if distance:
-            result.update(switches_per_100m=100*counts['switches']/distance, decisions_per_100m=100*hl/distance)
+            result.update(decisions_per_km=1000*hl/distance, switches_per_100m=100*counts['switches']/distance, decisions_per_100m=100*hl/distance)
         if counts['entropy_samples']:
             result['policy_entropy'] = counts['entropy']/counts['entropy_samples']
         for key, value in counts.items():

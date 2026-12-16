@@ -198,3 +198,51 @@ def test_update_metrics_and_training_rate(tmp_path):
         "10,2,.5\n20,3,1\n20,3,0\n30,5,1\n")
     assert analysis.training(tmp_path, 20) == .2
     assert sweep.allocation() == {"normal": {"cpus": 636, "gpus": 6}, "q1wang": {"cpus": 180, "gpus": 6}}
+
+
+def test_explicit_stage_a_export(tmp_path, monkeypatch):
+    from agents.common import checkpoints
+
+    row = row_for(0)
+    c = sweep.compose(row)
+    row.update(resolved_sha256=sweep.digest(c), configuration_hash=c["configuration_hash"])
+    directory = tmp_path / "A"
+    out = directory / row["path"]
+    out.mkdir(parents=True)
+    sweep.native.atomic_yaml(out / "launch_config.yaml", c)
+    plan = dict(
+        trials=[row],
+        interval=sweep.INTERVAL,
+        stage="A",
+        spec_sha256=sweep.digest(sweep.SPEC),
+        git={},
+        source_code_sha256="earlier",
+    )
+    monkeypatch.setattr(sweep, "load", lambda *a, **kw: plan)
+    monkeypatch.setattr(sweep.native, "completed", lambda *a: True)
+    monkeypatch.setattr(sweep.p1, "history", lambda *a: None)
+
+    def checkpoint(path):
+        return dict(
+            _identity=dict(sha256=path.name),
+            metadata=dict(provenance=dict(run_id=row["run_id"]), progress=dict(environment_steps=9216000)),
+        )
+
+    monkeypatch.setattr(checkpoints, "read_checkpoint", checkpoint)
+    (out / "completed.json").write_text("{}")
+    hashes = {name: name for name in ("initial.pt", "best.pt", "latest.pt", "final.pt")}
+    state = dict(trial=row, status="running", checkpoint_sha256=hashes)
+    status = out.with_suffix(".json")
+    status.write_text(json.dumps(state))
+    with pytest.raises(ValueError):
+        sweep.selected_stage_a(directory, row["configuration_id"])
+    with pytest.raises(ValueError):
+        sweep.selected_stage_a(directory, "missing")
+    state["status"] = "completed"
+    status.write_text(json.dumps(state))
+    source = sweep.selected_stage_a(directory, row["configuration_id"])
+    assert source["resolved"] == c and source["checkpoints"] == hashes
+    hashes["final.pt"] = "changed"
+    status.write_text(json.dumps(state))
+    with pytest.raises(ValueError, match="artifact"):
+        sweep.selected_stage_a(directory, row["configuration_id"])

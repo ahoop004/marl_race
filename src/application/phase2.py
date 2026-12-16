@@ -27,12 +27,13 @@ def validate_p0(checkpoint, *, expected=None):
             or config["experiment"]["name"] != expected["experiment"]["name"]
             or config.get("continual") or config.get("phase2")):
         raise ValueError("Phase 2 requires a scratch unified P0 checkpoint")
-    validate_checkpoint_compatibility(config, {key: expected[key] for key in
-        ("protocol", "algorithm", "network", "reward", "agents")})
-    evaluation = dict(expected["evaluation"])
+    keys = ("protocol", "algorithm", "network", "reward", "agents", "evaluation")
+    actual = {key: config[key] for key in keys}
+    reference = {key: expected[key] for key in keys}
     if expected.get("pipeline"):
-        evaluation.pop("workers", None)
-    validate_checkpoint_compatibility(config["evaluation"], evaluation)
+        for values in (actual, reference):
+            values["evaluation"] = {k: v for k, v in values["evaluation"].items() if k != "workers"}
+    validate_checkpoint_compatibility(actual, reference)
     validate_checkpoint_compatibility(config["environment"], {
         k: v for k, v in expected["environment"].items() if k not in ("map_dir", "render")})
     validate_checkpoint_compatibility(config["training_defaults"], expected["algorithm"]["params"])

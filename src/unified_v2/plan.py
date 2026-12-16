@@ -1,7 +1,8 @@
 """Materialize the scientific plan once. Only placement and dependency hashes are late bound."""
+
+import time
 from copy import deepcopy
 from pathlib import Path
-import time
 
 import yaml
 
@@ -30,8 +31,14 @@ def matrix(spec):
     def add(name, kind, family, depends=(), **fields):
         if name in jobs or set(depends) - jobs.keys():
             raise ValueError(f'Duplicate ID or invalid dependencies for {name}')
-        jobs[name] = dict(id=name, kind=kind, family=family, depends=list(depends),
-                          budget=spec['budgets'][family] if kind == 'train' else 0, **fields)
+        jobs[name] = dict(
+            id=name,
+            kind=kind,
+            family=family,
+            depends=list(depends),
+            budget=spec['budgets'][family] if kind == 'train' else 0,
+            **fields,
+        )
 
     add('P0', 'train', 'backbone')
     add('pin', 'pin', 'pin', ['P0'])
@@ -52,15 +59,20 @@ def matrix(spec):
     for name, job in list(jobs.items()):
         if job['kind'] == 'train':
             frozen = job['family'] in ('backbone', 'lora')
-            add('eval-' + name, 'evaluate', 'frozen' if frozen else 'evaluation',
-                ['bank'] if frozen else [name], policy=name)
-    add('analysis', 'analysis', 'analysis',
-        [i for i, j in jobs.items() if j['kind'] in ('selector', 'evaluate')])
+            add(
+                'eval-' + name,
+                'evaluate',
+                'frozen' if frozen else 'evaluation',
+                ['bank'] if frozen else [name],
+                policy=name,
+            )
+    add('analysis', 'analysis', 'analysis', [i for i, j in jobs.items() if j['kind'] in ('selector', 'evaluate')])
     return jobs
 
 
 def export(root, directory, name):
     from p1_factorial import selected_stage_a
+
     source = selected_stage_a(directory, name)
     source.update(export_git=source_revision(REPO), directory=str(directory))
     write(root / 'preset.json', dict(source=source, sha256=digest(source)), freeze=True)
@@ -70,7 +82,10 @@ def check_maps(c):
     maps = c['maps']
     env = c['environment']
     root = Path(env['map_dir'])
-    if root.resolve() != (REPO / 'maps_generated').resolve() or sha(root / 'manifest.json') != maps['manifest_sha256']:
+    if (
+        root.resolve() != (REPO / 'maps_generated').resolve()
+        or sha(root / 'manifest.json') != maps['manifest_sha256']
+    ):
         raise ValueError('Changed generated map manifest')
     rows = read(root / 'manifest.json')['accepted']
     for key, split, count in [('train', 'train', 40), ('selection', 'validation', 8)]:
@@ -99,7 +114,9 @@ def scenario(plan, job):
     if skill := job.get('skill'):
         run += '-' + skill
         for key, n in [('train', 4), ('selection', 1)]:
-            maps[key] = [m for m in maps[key] if f'{key if key == "train" else "validation"}_specialist_{skill}_' in m]
+            maps[key] = [
+                m for m in maps[key] if f'{key if key == "train" else "validation"}_specialist_{skill}_' in m
+            ]
             if len(maps[key]) != n:
                 raise ValueError(f'Invalid specialist maps for {skill}')
     if 'pin' in job['depends']:
@@ -114,8 +131,8 @@ def scenario(plan, job):
         h = spec['hierarchy']
         slots = h['envs']
         hierarchy = c['hierarchical'] = deepcopy(plan['hierarchy'])
-        hierarchy.update(interval=job.get('k', 5), gamma=.999, bank={'skills': []})
-        hierarchy['preview'].update(enabled=True, spacing_m=h['preview_m']/hierarchy['preview']['samples'])
+        hierarchy.update(interval=job.get('k', 5), gamma=0.999, bank={'skills': []})
+        hierarchy['preview'].update(enabled=True, spacing_m=h['preview_m'] / hierarchy['preview']['samples'])
         hierarchy['composition'].update(job.get('method', {}))
         hierarchy['selector']['type'] = job.get('selector', 'learned')
         hierarchy['selector']['preview_geometry']['distance_m'] = h['preview_m']
@@ -123,17 +140,26 @@ def scenario(plan, job):
             reg = hierarchy['regularization'] = dict(h['regularization'])
             if 'choices' in job:
                 hierarchy.update(duration_mode='learned', duration_choices=job['choices'])
-                run += f"-K{len(job['choices'])}choices"
+                run += f'-K{len(job["choices"])}choices'
             else:
                 reg.pop('duration_entropy_coef', None)
         c['network'] = deepcopy(plan['network'])
         for key in ('actor_hidden_dims', 'critic_hidden_dims'):
             c['network'][key] = h[key]
-        c['network']['actor']['distribution'] = ('categorical' if
-            hierarchy['composition']['distribution'] == 'categorical' else 'composition')
-        p = dict(h["params"], lr_scheduler_kwargs={}, gamma=.999, target_kl=None, n_steps=h['rollout_ll_steps'],
-                 frames_per_batch=slots, minibatches=h['minibatches'], batch_size=1,
-                 progress_unit='environment_steps', update_version='torchrl-ppo-v1')
+        c['network']['actor']['distribution'] = (
+            'categorical' if hierarchy['composition']['distribution'] == 'categorical' else 'composition'
+        )
+        p = dict(
+            h['params'],
+            lr_scheduler_kwargs={},
+            gamma=0.999,
+            target_kl=None,
+            n_steps=h['rollout_ll_steps'],
+            frames_per_batch=slots,
+            minibatches=h['minibatches'],
+            progress_unit='environment_steps',
+            update_version='torchrl-ppo-v1',
+        )
         c['algorithm'].update(params=p, optimizer=h['optimizer'], optimizer_kwargs=h.get('optimizer_kwargs', {}))
         c['training_defaults'] = dict(p, device='cpu', collection_device='cpu')
         hierarchy['rollout_ll_steps'] = p['n_steps']
@@ -142,17 +168,61 @@ def scenario(plan, job):
     env.update(map_bundles_train=maps['train'], map_bundles_eval=maps['selection'])
     c['paths'].update(pretrained_checkpoint=c['adaptation']['checkpoint'], output_root=str(root))
     c['diagnostics'].update(evaluation_traces=v['traces'], format=v['format'])
-    e.update(seed=seed, total_steps=job['budget'] or None, name=run, parallel_envs=8,
-             envs_per_worker=slots//8, profiling_warmup_updates=spec['scheduler']['warmup_updates'])
-    c['execution']['collector'].update(workers=8, envs_per_worker=slots//8, reserved_cpus=2)
-    c['evaluation'].update(episodes=setting('episodes'), every_steps=setting('every_steps'),
-                           selection_strategy=v['ranking'], workers=1)
+    e.update(
+        seed=seed,
+        total_steps=job['budget'] or None,
+        name=run,
+        parallel_envs=8,
+        envs_per_worker=slots // 8,
+        profiling_warmup_updates=spec['scheduler']['warmup_updates'],
+    )
+    c['execution']['collector'].update(workers=8, envs_per_worker=slots // 8, reserved_cpus=2)
+    c['evaluation'].update(
+        episodes=setting('episodes'),
+        every_steps=setting('every_steps'),
+        selection_strategy=v['ranking'],
+        workers=1,
+    )
     cadence = setting('milestones')
-    c['checkpoint']['milestones'] = list(range(cadence, job['budget']+1, cadence)) if cadence else []
-    c['wandb'].update(project=spec['project'], name=run, job_type=family, group=family,
-                      id=digest([str(root), plan['preset_sha256'], run])[:32], tags=['V2', name])
-    c['pipeline'] = dict(id=spec['id'], experiment=name, preset_sha256=plan['preset_sha256'],
-                         family=family, checkpoint=setting('checkpoint'), slots=slots)
+    c['checkpoint']['milestones'] = list(range(cadence, job['budget'] + 1, cadence)) if cadence else []
+    c['wandb'].update(
+        project=spec['project'],
+        name=run,
+        job_type=family,
+        group=family,
+        id=digest([str(root), plan['preset_sha256'], run])[:32],
+        tags=['V2', name],
+    )
+    c['wandb']['logging']['metrics'] += [
+        'train/updates',
+        'train/learning_rate',
+        'train/gradient_norm',
+        'train/optimizer_steps_total',
+        'train/update_environment_steps',
+        'train/update_agent_samples',
+        'train/agent_steps',
+        'train/optimizer_entropy/routing_policy_entropy',
+        'train/optimizer_entropy/duration_policy_entropy',
+        'train/optimizer_entropy/normalized_duration_entropy',
+        'train/routing/mean_requested_k',
+        'train/routing/mean_executed_k',
+        'train/routing/early_macro_fraction',
+        'train/routing/switch_frequency',
+        'train/routing/decisions_per_km',
+        'train/routing/selection/*/execution_fraction',
+        'train/routing/dominant/*/execution_fraction',
+        'train/routing/coefficient/*/mean',
+        'eval/evaluation_queue_wait_seconds',
+        'eval/evaluation_startup_seconds',
+    ]
+    c['pipeline'] = dict(
+        id=spec['id'],
+        experiment=name,
+        preset_sha256=plan['preset_sha256'],
+        family=family,
+        checkpoint=setting('checkpoint'),
+        slots=slots,
+    )
     c['_launch'] = dict(run_id=run, configuration_hash=digest(c))
     return c
 
@@ -160,42 +230,90 @@ def scenario(plan, job):
 def validate(c):
     validate_experiment_scenario(c)
     p, e, v, env = (c[k] for k in ('training_defaults', 'experiment', 'evaluation', 'environment'))
-    if (not c.get('hierarchical') and (e['total_steps'] % p['n_steps'] or p['n_steps'] % p['frames_per_batch']
-            or p['frames_per_batch'] % c['pipeline']['slots'] or p['n_steps'] % p['batch_size'])):
+    if not c.get('hierarchical') and (
+        e['total_steps'] % p['n_steps']
+        or p['n_steps'] % p['frames_per_batch']
+        or p['frames_per_batch'] % c['pipeline']['slots']
+        or p['n_steps'] % p['batch_size']
+    ):
         raise ValueError('LL training needs aligned PPO updates')
-    if (v['episodes'] % len(c['maps']['selection']) or c['maps'].get('final_test') or v['final_test']
-            or c.get('continual') or c['pipeline']['checkpoint'] not in ('best', 'final')
-            or p['gamma'] != .999 or env['timestep']*env['action_repeat'] != .05
-            or env['no_progress'] != dict(timeout_s=5., min_progress_m=.5)
-            or v['no_progress']['timeout_s'] != 0 or not env['terminate_on_collision']
-            or c['reward'] != c['agents']['car_0']['reward']):
+    if (
+        v['selection_strategy'] not in ('clean_progress', 'clean_progress_time')
+        or v['episodes'] % len(c['maps']['selection'])
+        or c['maps'].get('final_test')
+        or v['final_test']
+        or c.get('continual')
+        or c['pipeline']['checkpoint'] not in ('best', 'final')
+        or p['gamma'] != 0.999
+        or env['timestep'] * env['action_repeat'] != 0.05
+        or env['no_progress'] != dict(timeout_s=5.0, min_progress_m=0.5)
+        or v['no_progress']['timeout_s'] != 0
+        or not env['terminate_on_collision']
+        or c['reward'] != c['agents']['car_0']['reward']
+    ):
         raise ValueError('Inconsistent V2 protocol')
 
 
 def build(root, spec, preset):
     from launch_experiment import source_code_sha256
+
     from core.configuration import compose_configuration
+
     if preset['sha256'] != digest(preset['source']):
         raise ValueError('Preset hash mismatch')
     original = preset['source']['resolved']
     check_maps(original)
-    base = {k: deepcopy(original[k]) for k in (
-        'algorithm network checkpoint adaptation environment observation reward agents maps evaluation execution '
-        'controllers paths experiment training_defaults diagnostics wandb protocol logging _configuration').split()}
+    base = {
+        k: deepcopy(original[k])
+        for k in (
+            'algorithm network checkpoint adaptation environment observation reward agents maps evaluation execution '
+            'controllers paths experiment training_defaults diagnostics wandb protocol logging _configuration'
+        ).split()
+    }
     base['maps'].pop('final_test', None)
     base['training_defaults']['device'] = base['execution']['params']['device'] = 'cpu'
     e = base['experiment']
     reference = compose_configuration('scenarios/ppo_hierarchical.yaml')
     hierarchy = reference['hierarchical']
     hierarchy.pop('bank')
-    plan = dict(root=str(root), spec=spec, preset_sha256=preset['sha256'], git=source_revision(REPO),
-                code=source_code_sha256(), base=base, hierarchy=hierarchy, network=reference['network'],
-                lora=settings(REPO/'configs/adaptation/ppo_lora.yaml')['lora'],
-                ll_slots=e['parallel_envs'] * e['envs_per_worker'], jobs=matrix(spec))
+    plan = dict(
+        root=str(root),
+        spec=spec,
+        preset_sha256=preset['sha256'],
+        git=source_revision(REPO),
+        code=source_code_sha256(),
+        base=base,
+        hierarchy=hierarchy,
+        network=reference['network'],
+        lora=settings(REPO / 'configs/adaptation/ppo_lora.yaml')['lora'],
+        ll_slots=e['parallel_envs'] * e['envs_per_worker'],
+        jobs=matrix(spec),
+    )
     b = spec['benchmark']
-    if (plan['ll_slots'] != 192 or spec['hierarchy']['envs'] != 64 or spec['hierarchy']['minibatches'] < 1
-            or b['splits'] != ['validation'] or not set(b['domains']) <= {'specialist','composite'}
-            or not b['domains'] or any(not 0 <= n <= 1 for n in spec['evaluation']['gates'].values())):
+    h = spec['hierarchy']
+    limits = spec['scheduler']
+    if (
+        not limits['preference']
+        or limits['interval_minutes'] < 1
+        or limits['retries'] < 0
+        or any(n <= 0 for n in spec['budgets'].values())
+        or h['rollout_ll_steps'] <= 0
+        or any(type(k) is not int or k <= 0 for k in h['fixed'])
+        or h['preview_m'] <= 0
+        or not b['modes']
+        or not set(b['modes']) <= {'lap', 'segment'}
+        or spec['evaluation']['format'] not in ('parquet', 'jsonl.gz')
+    ):
+        raise ValueError('Invalid V2 execution settings')
+    if (
+        plan['ll_slots'] != 192
+        or spec['hierarchy']['envs'] != 64
+        or spec['hierarchy']['minibatches'] < 1
+        or b['splits'] != ['validation']
+        or not set(b['domains']) <= {'specialist', 'composite'}
+        or not b['domains']
+        or any(not 0 <= n <= 1 for n in spec['evaluation']['gates'].values())
+    ):
         raise ValueError('Unexpected slots, gate or benchmark split')
     jobs = plan['jobs']
     for job in jobs.values():
@@ -206,7 +324,7 @@ def build(root, spec, preset):
         else:
             job['configuration_hash'] = digest([job, preset['sha256'], b])
     for i in range(1, 6):
-        pair = [scenario(plan, jobs[p+str(i)]) for p in 'LF']
+        pair = [scenario(plan, jobs[p + str(i)]) for p in 'LF']
         for key in ('environment', 'maps', 'evaluation', 'reward'):
             if pair[0][key] != pair[1][key] or spec['budgets']['lora'] != spec['budgets']['full']:
                 raise ValueError(f'Unmatched specialist pair {i}')
@@ -214,16 +332,27 @@ def build(root, spec, preset):
 
 
 def generate(root, spec):
-    plan = build(root, spec, read(root/'preset.json'))
+    plan = build(root, spec, read(root / 'preset.json'))
     jobs = plan['jobs']
     included = subset(jobs, spec['include'])
     now = time.time()
-    state = dict(plan_sha256=digest(plan), created=now, paused=True, automatic=False,
-                 active=sorted(included), jobs={
-                     i: dict(**j, output=str(root/i), attempts=[], completed_steps=0,
-                             state='planned', updated=now) for i, j in jobs.items()})
-    if set(p.name for p in root.iterdir()) - {'preset.json', '.controller.lock'}:
+    state = dict(
+        plan_sha256=digest(plan),
+        created=now,
+        paused=True,
+        automatic=False,
+        active=sorted(included),
+        jobs={
+            i: dict(**j, output=str(root / i), attempts=[], completed_steps=0, state='planned', updated=now)
+            for i, j in jobs.items()
+        },
+    )
+    if set(p.name for p in root.iterdir()) - {'preset.json', '.controller.lock', 'plan.json'}:
         raise FileExistsError('Use a fresh pipeline root')
-    write(root/'plan.json', plan, freeze=True)
-    write(root/'manifest.json', state)
+    if (root / 'plan.json').exists():
+        if read(root / 'plan.json') != plan:
+            raise ValueError('Conflicting interrupted plan')
+    else:
+        write(root / 'plan.json', plan, freeze=True)
+    write(root / 'manifest.json', state)
     return plan

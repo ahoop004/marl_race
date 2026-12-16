@@ -508,6 +508,8 @@ def optimization_contract(policy):
              "ent_coef", "vf_coef", "max_grad_norm", "n_steps", "n_epochs", "batch_size",
              "optimizer_name", "optimizer_kwargs", "scheduler_kwargs", "scheduler_clock", "loss", "critic_loss")
     entropy = getattr(policy, "entropy_objective", None)
+    if getattr(policy, "minibatches", None):
+        names = tuple(key for key in names if key != "batch_size")
     return {**{key: getattr(policy, key) for key in names},
             "min_rollout_steps": getattr(policy, "min_rollout_steps", 1),
             **({"minibatches": policy.minibatches, "rollout_ll_steps": policy.hierarchical["rollout_ll_steps"]}

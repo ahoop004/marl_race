@@ -1,12 +1,13 @@
 """The host controller only needs the standard library, even with container training."""
+
 import fcntl
 import fnmatch
 import hashlib
 import json
 import os
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -54,8 +55,11 @@ def locked(root):
 def subset(jobs, patterns, *, dependencies=True):
     selected = set()
     for pattern in patterns:
-        matches = {i for i, j in jobs.items() if fnmatch.fnmatchcase(i, pattern)
-                   or fnmatch.fnmatchcase(j['family'], pattern)}
+        matches = {
+            i
+            for i, j in jobs.items()
+            if fnmatch.fnmatchcase(i, pattern) or fnmatch.fnmatchcase(j['family'], pattern)
+        }
         if not matches:
             raise ValueError(f'Unknown experiment or family {pattern}')
         selected.update(matches)
@@ -73,4 +77,11 @@ def load(root):
     plan = read(root / 'plan.json')
     if str(root) != plan['root'] or digest(plan) != state['plan_sha256']:
         raise ValueError('Changed pipeline plan or root')
+    jobs = state['jobs']
+    if (
+        jobs.keys() != plan['jobs'].keys()
+        or any(jobs[i].get(k) != v for i, j in plan['jobs'].items() for k, v in j.items())
+        or not set(state['active']) <= jobs.keys()
+    ):
+        raise ValueError('Manifest differs from the frozen experiment graph')
     return plan, state
