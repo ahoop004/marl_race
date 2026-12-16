@@ -40,7 +40,12 @@ class TaskEvaluator:
                 output = self.agent.evaluation_actions(ids, observations)
                 for aid in ids:
                     trajectory.update(observations[aid].tobytes())
-                    trajectory.update(output[aid].tobytes())
+                    action = output[aid]
+                    if hasattr(action, "duration_index"):
+                        trajectory.update(str((action.skill, action.duration_index)).encode())
+                        action = action.coefficients
+                    if action is not None:
+                        trajectory.update(action.tobytes())
                 return output
 
         result = run_evaluation_episode(

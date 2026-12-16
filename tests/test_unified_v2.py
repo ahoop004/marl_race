@@ -69,3 +69,92 @@ def test_balanced(n, low, high):
     from agents.torchrl_updates import balanced_sizes
     sizes = balanced_sizes(n,12)
     assert (min(sizes),max(sizes),sum(sizes),len(sizes)) == (low,high,n,min(n,12))
+
+
+@pytest.fixture(scope='module')
+def bank(plan):
+    """Construct tiny test artifacts from untrained V2 policies in a temporary root."""
+    import torch
+    from core.task_builder import create_race_task
+    from training.algorithms import create_learner, learner_params
+    from unified_v2.state import sha
+    from phase2 import parity
+    torch.set_num_threads(1)
+    skills = []
+    for i in range(6):
+        name = f'L{i}' if i else 'P0'
+        c = scenario(plan, plan['jobs'][name])
+        task = create_race_task(c)
+        try:
+            agent = create_learner('ppo', task.spec, learner_params(c,task.spec,'ppo'))
+            if i:
+                agent.initialize_from_checkpoint(Path(skills[0]['checkpoint']),scope='actor_and_critic')
+            path = Path(plan['root']) / (name+'.pt')
+            split = dict(train=c['maps']['train'],eval=c['maps']['selection'])
+            agent.save_checkpoint(path, configuration=c, provenance=dict(seed=42,map_split=split),
+                                  selection={'fixture':True})
+            skills.append(dict(id=i,name=plan['jobs'][name].get('skill','base'),checkpoint=str(path),sha256=sha(path)))
+        finally:
+            task.close()
+    parity(dict(skills=skills))
+    return dict(skills=skills)
+
+
+def test_parallel_adaptive_parity(plan,bank,tmp_path):
+    from training.algorithms import create_learner, learner_params
+    from training.evaluation_pool import EvaluationPool
+    from core.task_builder import create_race_task
+    from unified_v2.state import sha
+    c = scenario(plan,plan['jobs']['E2'])
+    c['hierarchical']['bank'] = bank
+    c['_benchmark_hash_trajectory'] = True
+    c['evaluation'].update(max_steps=7,episodes=4,workers=2)
+    task = create_race_task(c)
+    try:
+        params = learner_params(c,task.spec,'ppo')
+        policy = create_learner('ppo',task.spec,params)
+        file = tmp_path/'test.pt'
+        policy.save_checkpoint(file,progress={'updates':1})
+        args = ('ppo', c, None, task.spec, params)
+        results = []
+        for n in (1,2):
+            pool = EvaluationPool(args,n)
+            try:
+                summary, stats = pool.evaluate(file,(sha(file),1))
+                assert stats['evaluation_workers'] == n
+                keys = ['map_id','seed','spawn_configuration','trajectory_sha256','strict_clean_finish',
+                        'mean_net_progress_laps','geometry_metrics']
+                results.append((summary['evaluation_protocol'],[
+                    {k:r[k] for k in keys} for r in summary['episode_results']]))
+            finally:
+                pool.close()
+        assert results[0] == results[1]
+    finally:
+        task.close()
+
+
+def test_segment_preserves_k_and_resumes(plan, bank, tmp_path):
+    from hierarchical.benchmark import run_policy
+    from training.routing_export import read_traces
+    from unified_v2.state import read
+    cfg = dict(plan['spec']['benchmark'], maps=['validation_composite_01'],
+               lap_seconds=.15, segment_seconds=.15, max_segments_per_map=1)
+    for name in ['G2-K20','P0']:
+        c = scenario(plan,plan['jobs'][name])
+        if name == 'P0':
+            descriptor = dict(bank['skills'][0],name=name)
+        else:
+            c['hierarchical']['bank'] = bank
+            descriptor = dict(name=name, sha256=digest(c))
+        c['_benchmark_policy'] = descriptor
+        path = tmp_path/name
+        assert run_policy(path,c,cfg,1)['completed'] == 2
+        assert run_policy(path,c,cfg,1)['resumed'] == 2
+        if name != 'P0':
+            for file in path.rglob('routing_summary.json'):
+                macros = dict(read_traces(file))['routing_decisions']
+                assert len(macros)==1 and macros[0]['requested_duration_ll_decisions']==20
+                assert macros[0]['duration_ll_decisions'] <= 3 and macros[0]['early_termination']
+    from hierarchical.analysis import analyze
+    analyze([tmp_path/'P0',tmp_path/'G2-K20'],tmp_path/'report', examples=0)
+    assert (tmp_path/'report'/'performance.csv').exists()

@@ -93,16 +93,28 @@ def run_group(job):
     env['max_steps'] = horizon
     scenario['evaluation'].update(max_steps=horizon, lap_completion=not controlled)
     if controlled:
-        scenario['hierarchical']['interval'] = 1
         scenario['evaluation']['terminate_on_collision'] = True
     track = load_characteristics(path)
     task = create_race_task(scenario, mode='eval')
     counts = Counter()
+    aid = task.possible_agents[0]
     try:
+        learner = None
+        descriptor = scenario.get('_benchmark_policy')
+        if descriptor and descriptor.get('checkpoint'):
+            from agents.common.checkpoints import read_checkpoint
+            from training.algorithms import create_learner, learner_params
+            params = learner_params(scenario, task.spec, 'ppo')
+            learner = create_learner('ppo', task.spec, dict(params, device='cpu'), training=False)
+            checkpoint = read_checkpoint(descriptor['checkpoint'])
+            if checkpoint['_identity']['sha256'] != descriptor['sha256']:
+                raise ValueError('Changed benchmark checkpoint')
+            learner.load_for_evaluation(checkpoint)
+            learner.actor.eval()
         for trial in trials:
             expected = None
             for policy in policies:
-                skill = task.bank.manifest[policy]
+                skill = descriptor or task.bank.manifest[policy]
                 key = digest([trial, skill['sha256']])
                 dest = root/key
                 report = dest/'evaluation_report.json'
@@ -110,17 +122,23 @@ def run_group(job):
                     if not resume:
                         raise FileExistsError(f'{report} exists. Use --resume or change --output')
                     prior = json.loads(report.read_text())
+                    if prior['benchmark']['trial_id'] != key or prior['benchmark']['checkpoint'] != skill['sha256']:
+                        raise ValueError(f'Wrong benchmark shard {dest}')
                     if prior.get('episode_results'):
                         summary = dest/'routing'/prior['episode_results'][0]['race_record']['routing_episode_id']/'routing_summary.json'
                         if not all((summary.parent/f).exists() for f in json.loads(summary.read_text())['artifacts'].values()):
                             raise ValueError(f'Incomplete artifacts in {dest}')
                     counts['resumed'] += 1
                     continue
-                task.config['selector'].update(type='fixed', skill=policy)
-                scenario['hierarchical']['selector'].update(type='fixed', skill=policy)
+                if not descriptor:
+                    task.config['selector'].update(type='fixed', skill=policy)
+                    scenario['hierarchical']['selector'].update(type='fixed', skill=policy)
                 options = spawn(track, trial['start_m'], trial['lateral'], trial['heading'], trial['speed'])
                 info = dict(**trial, policy=skill['name'], skill_id=policy, checkpoint=skill['sha256'],
-                            trial_id=key, spawn=options, training_seed=task.bank.training_seeds[policy])
+                            trial_id=key, spawn=options, training_seed=(scenario['experiment']['seed']
+                                if descriptor else task.bank.training_seeds[policy]))
+                if descriptor:
+                    info.update(experiment=descriptor['name'], family=descriptor.get('family'))
                 monitor = None
 
                 def start(snapshot):
@@ -135,22 +153,40 @@ def run_group(job):
                         monitor = Traversal(trial['target'], track.length, trial['approach_m'],
                                             trial['beyond_m'], state)
 
+                def boundary(step):
+                    d = step.decisions[aid]
+                    state = step.substeps[-1].facts.agent_states[aid]
+                    center = d.info['centerline']
+                    return monitor.advance(dict(x=state.pose[0], y=state.pose[1], s=center['s'],
+                        decision_dt=step.elapsed_seconds, speed=float(np.linalg.norm(state.velocity)),
+                        lateral_error=center.get('d',0.), steering=d.action_physical[0],
+                        terminated=d.terminated, truncated=d.truncated, collision=bool(d.info.get('collision'))))
+
+                def actions(ids, obs):
+                    before = time.perf_counter()
+                    action = learner.evaluation_actions(ids, obs) if learner else {aid: np.array([policy or 0])}
+                    info['inference_seconds'] += time.perf_counter() - before
+                    return action
+
                 with tempfile.TemporaryDirectory(dir=root, prefix='.pending-') as tmp:
                     folder = Path(tmp)
                     payload = dict(benchmark=info, episode_results=[], configuration=scenario)
                     try:
                         seed_process(trial['seed'])
                         with preserve_random_state():
-                            result = run_evaluation_episode(task, lambda *_: {task.aid: np.array([policy])},
+                            info['inference_seconds'] = 0.
+                            result = run_evaluation_episode(task, actions, inference_policy=learner,
                                 episode=0, seed=trial['seed'], reset_options=options, on_reset=start,
-                                stop_after_step=(lambda step: monitor.advance(task.trace[-1])) if controlled else None,
+                                stop_after_ll=boundary if controlled else None,
                                 trace_context=dict(output=folder, run_id=key, checkpoint=skill['sha256'],
                                                    training_seed=info['training_seed'],
                                                    evaluation=scenario['evaluation']))
                         record = result.record
                         record['routing_summary'] = str(dest/Path(record['routing_summary']).relative_to(folder))
-                        info.update(distance_m=task.physical_distance_m, physics=result.physics,
-                                    trajectory_hash=digest([(r['x'], r['y'], r['speed'], r['collision']) for r in task.trace]))
+                        info.update(physics=result.physics)
+                        if getattr(task, 'hierarchical', False):
+                            info.update(distance_m=task.physical_distance_m,
+                                trajectory_hash=digest([(r['x'], r['y'], r['speed'], r['collision']) for r in task.trace]))
                         if monitor:
                             info.update(monitor.result())
                         # Keep direct artifact inputs self-describing after a result tree is copied.
@@ -162,11 +198,34 @@ def run_group(job):
                     except InvalidStart as error:
                         info['skipped'] = str(error)
                         counts['skipped'] += 1
-                    (folder/'evaluation_report.json').write_text(json.dumps(payload, allow_nan=False))
+                    (folder/'evaluation_report.json').write_text(json.dumps(payload, allow_nan=False,
+                        default=lambda value: value.item()))
                     folder.rename(dest)
     finally:
         task.close()
     return counts
+
+
+def run_policy(root, scenario, profile, workers):
+    """Each map/mode group owns one task and policy. Completed shards survive retries."""
+    root.mkdir(parents=True, exist_ok=True)
+    scenario = deepcopy(scenario)
+    scenario['diagnostics'].update(characteristics=True, evaluation_traces=True)
+    groups = {}
+    for trial in enumerate_trials(profile):
+        if trial['split'] != 'validation':
+            raise ValueError('V2 benchmarks only accept generated validation maps')
+        groups.setdefault((trial['map'],trial['mode']), []).append(trial)
+    if not groups:
+        raise ValueError('No benchmark trials')
+    jobs = [(root, scenario, rows, [None], True) for rows in groups.values()]
+    if workers == 1:
+        results = list(map(run_group, jobs))
+    else:
+        with ProcessPoolExecutor(min(workers,len(jobs)), mp_context=multiprocessing.get_context('spawn'),
+                                 initializer=initialize) as pool:
+            results = list(pool.map(run_group, jobs))
+    return dict(sum(results, Counter()))
 
 
 def main():

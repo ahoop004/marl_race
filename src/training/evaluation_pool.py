@@ -52,7 +52,7 @@ def _worker(pipe, args, rewards):
             evaluator.include_rewards = rewards
             evaluator.bind_agent(create_learner("ppo", *args[-2:], training=False))
             protocol = evaluator.protocol()
-            pipe.send(("ready", None))
+            pipe.send(("ready", protocol))
             while (job := pipe.recv()) is not None:
                 if isinstance(job, tuple):
                     started = time.process_time()
@@ -118,8 +118,12 @@ class EvaluationPool:
                     process.start()
                     remote.close()
                     self.children[pipe] = process
-                for pipe in self.children:
-                    receive(pipe, "ready")
+                # The coordinator has no actor. Preserve the workers' actual
+                # inference strategy (including learned duration) in reports.
+                protocols = [receive(pipe, "ready") for pipe in self.children]
+                self.protocol = protocols[0]
+                if any(p != self.protocol for p in protocols):
+                    raise ValueError("Inconsistent worker evaluation protocols")
         except BaseException:
             self.close()
             raise
@@ -163,7 +167,7 @@ class EvaluationPool:
 
     def _dispatch(self):
         ev = self.evaluator
-        protocol = ev.protocol()
+        protocol = dict(self.protocol)
         # Each global index controls both map scheduler seek and spawn reset.
         schedule = deque(enumerate(protocol["seeds"]))
         active, results = {}, {}

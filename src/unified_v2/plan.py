@@ -131,7 +131,7 @@ def scenario(plan, job):
             c['network'][key] = h[key]
         c['network']['actor']['distribution'] = ('categorical' if
             hierarchy['composition']['distribution'] == 'categorical' else 'composition')
-        p = dict(h['params'], gamma=.999, target_kl=None, n_steps=h['rollout_ll_steps'],
+        p = dict(h["params"], lr_scheduler_kwargs={}, gamma=.999, target_kl=None, n_steps=h['rollout_ll_steps'],
                  frames_per_batch=slots, minibatches=h['minibatches'], batch_size=1,
                  progress_unit='environment_steps', update_version='torchrl-ppo-v1')
         c['algorithm'].update(params=p, optimizer=h['optimizer'], optimizer_kwargs=h.get('optimizer_kwargs', {}))

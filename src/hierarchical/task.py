@@ -236,7 +236,7 @@ class HierarchicalTask:
         self._snapshot = snapshot
         return self.snapshot(snapshot)
 
-    def step(self, actions, *, on_physics_step=None):
+    def step(self, actions, *, on_physics_step=None, stop_after_ll=None):
         if self._snapshot is None or self.episode_done:
             raise RuntimeError('Reset before hierarchical stepping')
         if set(actions) != {self.aid}:
@@ -445,6 +445,8 @@ class HierarchicalTask:
                 components[name] = components.get(name, 0.) + self.gamma ** i * value
             substeps.extend(result.substeps)
             self._snapshot = result.after
+            if stop_after_ll and stop_after_ll(result):
+                break
             if decision.terminated or decision.truncated or result.after.episode_done:
                 break
         k = i + 1

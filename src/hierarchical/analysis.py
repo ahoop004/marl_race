@@ -95,7 +95,7 @@ def performance(tables):
         lap = mode == 'lap'
         metrics = ['completion', 'lap_time_s'] if lap else ['approach_success', 'traversal_success',
             'conditional_success', 'post_exit_success', 'entry_speed_m_s', 'exit_speed_m_s', 'traversal_time_s']
-        metrics += ['progress', 'collision', 'mean_speed_m_s']
+        metrics += ['progress', 'collision', 'mean_speed_m_s', 'timeout', 'no_progress']
         groups = ['mode','domain','split','policy','training_seed']
         by = 'map' if lap else 'feature'
         summaries.append(describe(frame, groups+[by], metrics))
@@ -186,6 +186,8 @@ def analyze(inputs, output, examples=2):
                 policy += ' '+str(checkpoint or summary.get('run_id') or path.parent.name)[:10]
             if training is not None:
                 policy += f' s{training}'
+        if b.get('experiment'):
+            family = policy = b['experiment']
         target = b.get('target') or {}
         seed = summary.get('evaluation_seed', race.get('seed'))
         mode = b.get('mode','lap')
@@ -193,7 +195,7 @@ def analyze(inputs, output, examples=2):
             episode=b.get('trial_id') or summary.get('episode_id') or race.get('episode_id') or digest([str(path),seed,name]),
             distribution=distribution, backend=backend, interval=interval)
         agent = next((a for a in race.get('agents',{}).values() if a['team']=='trainable'), {})
-        completion = agent.get('finished', race.get('at_least_one_finished'))
+        completion = race.get('strict_clean_finish', agent.get('finished', race.get('at_least_one_finished')))
         progress = race.get('mean_net_progress_laps')
         physical = b.get('distance_m', h.get('metrics',{}).get('hierarchical/physical_distance_m'))
         if physical is None and steps and 'end_x_m' in steps[0]:
@@ -216,11 +218,13 @@ def analyze(inputs, output, examples=2):
             tables['duplicates'].append(identity)
             continue
         seen.add(repeat)
-        row = dict(identity, match=match, backbone=policy=='base', checkpoint=checkpoint,
+        row = dict(identity, match=match, backbone=policy in ('base','P0'), checkpoint=checkpoint,
             start_m=b.get('start_m'), initial_speed_m_s=b.get('speed'), lateral_m=b.get('lateral'),
             heading_rad=b.get('heading'), limit_s=b.get('seconds'),
             feature=target.get('type'), target=target.get('id'), severity=target.get('severity'),
-            alignment=('backbone' if policy=='base' else 'diagonal' if policy==target.get('type') else 'off_diagonal'),
+            alignment=('backbone' if policy in ('base','P0') else 'diagonal'
+                       if (b.get('family') or policy)==target.get('type') else 'off_diagonal'),
+            no_progress=agent.get('terminal_reason')=='no_progress', inference_seconds=b.get('inference_seconds'),
             collision=collision, collision_count=contacts, distance_m=physical, timeout=agent.get('timeout'),
             mean_speed_m_s=agent.get('mean_speed_m_s'), source=str(path))
         if mode=='segment':

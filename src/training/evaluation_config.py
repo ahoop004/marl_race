@@ -114,8 +114,14 @@ def evaluation_workers(config):
         raise ValueError("evaluation.workers must be a positive integer")
     if count > 1:
         exp = config["experiment"]
+        hierarchy = config.get("hierarchical", {})
+        if hierarchy.get("enabled"):
+            skills = hierarchy.get("bank", {}).get("skills", [])
+            if (not skills or any(not s.get("sha256") for s in skills)
+                    or hierarchy.get("selector", {}).get("type", "learned") != "learned"):
+                raise ValueError("Parallel hierarchical selection needs a learned policy and a pinned bank")
         if (not exp.get("async_evaluation") or exp.get("async_evaluation_device", "cpu") != "cpu"
-                or exp.get("distributed") or config.get("hierarchical", {}).get("enabled")
+                or exp.get("distributed")
                 or config.get("diagnostics", {}).get("evaluation_traces")
                 or not any(a.get("algorithm") == "ppo" for a in config.get("agents", {}).values())):
             raise ValueError("Parallel selection requires non-distributed asynchronous CPU PPO without routing traces")
