@@ -70,7 +70,36 @@ def test_frozen_wandb_init(tmp_path, monkeypatch):
     policy = MetricPolicy(loaded["wandb"]["logging"], loaded)
     event = {"train/environment_steps": 100, "eval/environment_steps": 50, "eval/policy_version": 1}
     assert policy.filter(event) == {"eval/environment_steps": 50, "eval/policy_version": 1}
-    assert not policy.filter({"episode/reward": 10})
+    assert policy.filter({"episode/reward": 10}) == {"episode/reward": 10}
+    assert not policy.filter({"train/map/foo/steps": 1, "train/episodes/reward": 3,
+                              "perf/workload/foo": 4, "eval/map/foo/clean_completion_rate": 1})
+
+
+def test_per_episode_dashboard(monkeypatch):
+    from loggers.wandb_logger import WandbLogger
+    from training.hooks import WandbHook
+    fake = Mock()
+    monkeypatch.setitem(sys.modules, "wandb", fake)
+    logger = WandbLogger("test", config=sweep.compose(row_for(0)))
+    hook = WandbHook(logger)
+    for index, reason in enumerate(["no_progress", "time_limit"]):
+        facts = {"team": "trainable", "mean_speed_m_s": 2.0}
+        hook.on_episode_end(index, -1., {}, {
+            "episode/completion_index": index, "train/environment_steps": 61440,
+            "agent_terminal_reasons": {"car_0": reason},
+            "race_record": {"agents": {"car_0": facts}, "mean_net_progress_laps": 0.25}})
+    hook.on_update({"train/environment_steps": 61440, "train/entropy": 0.9,
+                    "train/map/foo/steps": 10, "perf/update_seconds": 3})
+    first, second, update = [call.args[0] for call in fake.log.call_args_list]
+    for i, event in enumerate([first, second]):
+        assert event["episode/completion_index"] == i
+        assert event["episode/environment_steps"] == 61440
+        assert event["episode/net_progress_laps"] == 0.25
+        assert event["episode/mean_speed_m_s"] == 2.0
+        assert event["episode/no_progress"] == 1 - i
+        assert event["episode/timeout"] == i
+    assert update == {"train/environment_steps": 61440, "optimizer/entropy": 0.9,
+                      "perf/update_seconds": 3}
 
 
 def test_retry_and_recovery(tmp_path, monkeypatch):

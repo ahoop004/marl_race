@@ -244,6 +244,13 @@ class WandbHook(TrainingHook):
             log["episode/failed"] = float(reasons[0] in {"collision", "track_boundary"}
                                            or outcomes[0] in {"self_crash", "collision", "track_boundary"})
             log["episode/timeout"] = float(reasons[0] == "time_limit" or outcomes[0] == "timeout")
+            if getattr(self._wandb, "logging_config", {}).get("episode_details"):
+                facts = next(iter(learners.values()), {})
+                log["episode/no_progress"] = float(reasons[0] == "no_progress")
+                log["episode/collision"] = float(facts.get("collision_dnf", reasons[0] == "collision"))
+                log["episode/track_limit"] = float(facts.get("boundary_dnf", reasons[0] == "track_boundary"))
+                if facts.get("mean_speed_m_s") is not None:
+                    log["episode/mean_speed_m_s"] = facts["mean_speed_m_s"]
         if should_log("reward_components"):
             totals: Dict[str, float] = {}
             for aid, facts in learners.items():

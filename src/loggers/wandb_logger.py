@@ -111,6 +111,8 @@ class WandbLogger:
                 if self.should_log("define_metrics"):
                     try:
                         self._wandb.define_metric("episode/completion_index")
+                        if self.logging_config.get("optimizer_namespace"):
+                            self._wandb.define_metric("optimizer/*", step_metric=AXES["train"])
                         for namespace, axis in AXES.items():
                             self._wandb.define_metric(axis)
                             self._wandb.define_metric(f"{namespace}/*", step_metric=axis)
@@ -124,7 +126,12 @@ class WandbLogger:
         return self.enabled and self.policy.group_enabled(key)
 
     def _filter_metrics(self, metrics: Dict[str, Any]) -> Dict[str, Any]:
-        return self.policy.filter(metrics)
+        selected = self.policy.filter(metrics)
+        if self.logging_config.get("optimizer_namespace"):
+            # Keep the native training-step axis shared with performance charts.
+            return {("optimizer/" + key[6:] if key.startswith("train/") and key != AXES["train"]
+                     else key): value for key, value in selected.items()}
+        return selected
 
     def log_metrics(
         self,

@@ -24,6 +24,21 @@ PROJECT = "marl-f110-hparam-v2"
 ENTITY = "ahoop004-old-dominion-university"
 
 
+# Dashboard only. Native CSV and JSONL keep the complete diagnostics.
+WANDB_METRICS = [
+    "episode/completion_index", "episode/reward", "episode/steps", "episode/net_progress_laps",
+    "episode/lap_time_s", "episode/mean_speed_m_s", "episode/completed", "episode/collision",
+    "episode/track_limit", "episode/timeout", "episode/no_progress",
+    "train/policy_loss", "train/value_loss", "train/entropy", "train/approx_kl",
+    "train/clip_fraction", "train/action_std", "train/explained_variance",
+    "perf/environment_steps_per_second", "perf/elapsed_seconds", "perf/update_seconds",
+    "eval/policy_version", "eval/clean_completion_rate", "eval/earned_normalized_progress",
+    "eval/successful_lap_time_s", "eval/collision_rate", "eval/timeout_rate",
+    "eval/evaluation_workers", "eval/evaluation_wall_seconds", "eval/evaluation_steps_per_second",
+    "eval/evaluation_queue_depth", "eval/evaluation_lag_steps", "eval/evaluation_blocked_fraction",
+]
+
+
 def allocation():
     usage = Counter()
     for hw in PROFILES.values():
@@ -109,7 +124,8 @@ def compose(row, args=None):
     # V1's environment overrides must never redirect a V2 run.
     wandb.update(project=PROJECT, entity=ENTITY, job_type=stage,
                  tags=["V2", "P1", variant, stage, hw["tag"]])
-    wandb["logging"].update(metrics=["train/*", "perf/*", "eval/*"])
+    wandb["logging"].update(metrics=list(WANDB_METRICS), episode_details=True, optimizer_namespace=True)
+    wandb["logging"].setdefault("groups", {})["reward_components"] = False
     config["logging"]["episode_update_metrics"] = True
     config["_launch"]["configuration_hash"] = digest(preset(config))
     config.update({k: p[k] for k in (*FACTORS, "gamma", "n_epochs", "n_steps")})
