@@ -163,7 +163,11 @@ def command(plan, attempt, *, controller=False):
     root = Path(plan['root'])
     binding = plan.get('orchestration', {})
     extension = attempt.get('experiment') in plan.get('baseline_ids', ())
-    checkout = REPO if controller or extension else binding.get('execution_repo', REPO)
+    checkout = binding.get('execution_repo', REPO)
+    if extension:
+        checkout = plan.get('baseline_repo', REPO)
+    if controller or attempt.get('experiment') in plan.get('heldout', {}).get('jobs', {}):
+        checkout = REPO
     args = [
         'sbatch',
         '--parsable',

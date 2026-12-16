@@ -131,7 +131,10 @@ def execute(root, name, token):
 
     plan, state = load(root)
     plan = expand(plan, state)
+    is_test = name in plan.get('heldout', {}).get('jobs', {})
     extension = name in plan.get('baseline_ids', ())
+    if not is_test and extension and plan['baseline_repo'] != str(REPO):
+        raise ValueError('Run original workers in their frozen worktrees')
     jobs = state['jobs']
     job = jobs[name]
     a = job['attempts'][-1]
@@ -152,10 +155,11 @@ def execute(root, name, token):
             p['partition'] != os.environ['SLURM_JOB_PARTITION']
             or p['cpus'] != int(os.environ['SLURM_CPUS_PER_TASK'])
             or len(os.sched_getaffinity(0)) < p['cpus']
-            or source_code_sha256() != plan['baseline_code' if extension else 'code']
+            or source_code_sha256()
+            != (plan['heldout']['code'] if is_test else plan['baseline_code' if extension else 'code'])
         ):
             raise ValueError('Allocation or frozen training code changed')
-        check_maps(plan['base'], execution_repo(plan) if extension else REPO)
+        check_maps(plan['base'], execution_repo(plan) if extension or is_test else REPO)
         torch.set_num_threads(1)
         hardware = dict(
             node=socket.gethostname(),
@@ -186,7 +190,15 @@ def execute(root, name, token):
                 raise ValueError('Unverified dependency')
             verify(jobs[parent]['result'])
         kind = job['kind']
-        if kind == 'train':
+        if job['family'] == 'heldout':
+            from unified_v2 import heldout
+
+            result = (
+                heldout.report(plan, jobs, job, out)
+                if kind == 'analysis'
+                else heldout.evaluate(plan, jobs, job, p, out)
+            )
+        elif kind == 'train':
             result = train(out, prepare(plan, jobs, job, p), a['resume'])
         elif kind in ('pin', 'bank'):
             result = publish(plan, jobs, kind == 'bank')

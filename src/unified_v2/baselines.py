@@ -132,8 +132,10 @@ def expand(plan, state):
     if (
         spec['parent'] != state['plan_sha256']
         or digest(spec) != extra['sha256']
-        or spec['binding']['scheduler_repo'] != str(REPO)
-        or ('orchestration' in plan and spec['binding'] != plan['orchestration'])
+        or (
+            spec['binding']['scheduler_repo'] != str(REPO)
+            and spec['binding'].get('scheduler_revision') != '88a64ca73b0344d7f82d38c8e07cce9625fa88b8'
+        )
         or set(rows) != set(spec['jobs'])
         or set(rows) & state['jobs'].keys()
         or not set(extra['active']) <= rows.keys()
@@ -142,24 +144,32 @@ def expand(plan, state):
         raise ValueError('Baseline extension identity mismatch')
     state['jobs'].update(rows)
     state['active'] = sorted(set(state['active']) | set(extra['active']))
-    return dict(
-        plan,
-        jobs={**plan['jobs'], **spec['jobs']},
-        curriculum=spec['curriculum'],
-        baseline_code=spec['code'],
-        baseline_ids=list(rows),
+    from unified_v2.heldout import expand as join
+
+    return join(
+        dict(
+            plan,
+            baseline_repo=spec['binding']['scheduler_repo'],
+            jobs={**plan['jobs'], **spec['jobs']},
+            curriculum=spec['curriculum'],
+            baseline_code=spec['code'],
+            baseline_ids=list(rows),
+        ),
+        state,
     )
 
 
 def save(root, state):
     # One atomic replacement under the controller lock. Legacy load() sees only its own graph.
-    if 'baselines' in state:
-        ids = state['baselines']['jobs'].keys()
+    for section in ('heldout', 'baselines'):
+        if section not in state:
+            continue
+        ids = state[section]['jobs'].keys()
         state = dict(
             state,
             jobs={k: v for k, v in state['jobs'].items() if k not in ids},
             active=[i for i in state['active'] if i not in ids],
-            baselines=dict(state['baselines'], active=[i for i in state['active'] if i in ids]),
+            **{section: dict(state[section], active=[i for i in state['active'] if i in ids])},
         )
     write(root / 'manifest.json', state)
 

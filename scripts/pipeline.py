@@ -21,6 +21,7 @@ HOST = (
     'resources',
     'update-scheduler',
     'add-baselines',
+    'add-heldout',
     'eligible',
     'estimate',
     'dry-run',
@@ -77,6 +78,13 @@ def main():
     action = args.action
     if args.controller_only and action != 'reconcile':
         parser.error('--controller-only requires reconcile')
+    if action == 'add-heldout':
+        from unified_v2.heldout import install
+
+        if not args.root or not (args.dry_run or args.apply) or args.rollback or args.select:
+            parser.error('Use add-heldout --root ROOT (--dry-run | --apply)')
+        print(json.dumps(install(args.root.resolve(), args.apply), indent=2))
+        return
     if action == 'add-baselines':
         from unified_v2.baselines import install
 
@@ -163,6 +171,8 @@ def main():
 
             from unified_v2.baselines import expand
 
+            # Validation-only reports must never discover held-out jobs.
+            state.pop('heldout', None)
             expand(plan, state)
             print(report(state, root / 'reports' / datetime.now().strftime('%Y%m%d-%H%M%S'))['output'])
             return

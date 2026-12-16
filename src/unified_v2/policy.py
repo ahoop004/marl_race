@@ -22,9 +22,9 @@ OPERATIONAL_FILES = {
 }
 # Admit only the reviewed extension. Never allow arbitrary worker or plan edits.
 BASELINE_FILES = {
-    'src/unified_v2/' + n + '.py' for n in ('analysis', 'artifacts', 'plan', 'baselines', 'worker')
+    'src/unified_v2/' + n + '.py' for n in ('analysis', 'artifacts', 'plan', 'baselines', 'worker', 'heldout')
 }
-BASELINE_SHA256 = 'bc2bc020950427fc2a41438ba9a96e9f8b0233bbf391be2fb5557d6a7d1fde47'
+BASELINE_SHA256 = '776e2d6f9d0b02b35b7eedefe031418181881596d2025258e37ab5907e16897e'
 SOURCE_PATHS = ('run.py', 'src', 'scripts', 'configs', 'scenarios', 'maps', 'maps_generated')
 
 
@@ -81,6 +81,16 @@ def verify_sources(plan):
     preset = read(Path(plan['root']) / 'preset.json')
     if preset['sha256'] != plan['preset_sha256'] or digest(preset['source']) != plan['preset_sha256']:
         raise ValueError('Changed frozen preset')
+    baseline = Path(plan['root']) / 'baselines-v1.json'
+    if baseline.exists():
+        spec = read(baseline)
+        repo = Path(spec['binding']['scheduler_repo'])
+        if (
+            git(repo, 'rev-parse', 'HEAD') != spec['binding']['scheduler_revision']
+            or source_hash(repo) != spec['code']
+            or git(repo, 'status', '--porcelain', '--untracked-files=all', '--', *SOURCE_PATHS)
+        ):
+            raise ValueError('Frozen baseline checkout changed')
     return dict(
         original_revision=original,
         scheduler_revision=revision,
