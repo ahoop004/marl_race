@@ -1,5 +1,5 @@
 research_212c18f124aea89d32188039
-Schema 1.0.0   Algorithm directed_turns.v2
+Schema 1.0.0   Algorithm directed_turns.v3
 Geometry SHA-256 4129cc667b2cbc585f40987e760d1d14a23a070f2281fc34923a5e89abe27239
 
 Lap 249.99 m
@@ -8,40 +8,48 @@ Mean |κ| 0.151, peak 0.373, RMS 0.196 m⁻¹
 Minimum radius 2.68 m
 Absolute heading change 37.65 rad
 Curvature variation 0.027 m⁻²
-Transitions per 100 m 9.60
+Transitions per 100 m 10.40
 
 Feature      Count   Meters    Share   Mean m    Max m   Mean |κ|   Peak |κ|   Mean sev   Max sev   L/R
 chicane          0     0.00    0.00%        –        –        –        –        –        –   0/0
 hairpin         11   148.50   59.40%   13.500   19.600    0.233    0.321    0.251    0.298   6/5
-other            8    12.80    5.12%    1.600    6.100    0.126    0.373    0.051    0.295   1/0
+hard_left        1     5.10    2.04%    5.100    5.100    0.305    0.373    0.323    0.323   1/0
+hard_right       0     0.00    0.00%        –        –        –        –        –        –   0/0
+left             0     0.00    0.00%        –        –        –        –        –        –   0/0
+other            0     0.00    0.00%        –        –        –        –        –        –   0/0
+right            0     0.00    0.00%        –        –        –        –        –        –   0/0
 s_curve          0     0.00    0.00%        –        –        –        –        –        –   0/0
-straight         4    74.40   29.76%   18.600   58.799    0.000    0.023    0.004    0.005   0/0
+slight_left      0     0.00    0.00%        –        –        –        –        –        –   0/0
+slight_right     0     0.00    0.00%        –        –        –        –        –        –   0/0
+straight        13    82.10   32.84%    6.315   58.799    0.001    0.050    0.012    0.050   0/0
 sweeper          1    14.30    5.72%   14.300   14.300    0.109    0.114    0.110    0.110   1/0
 
 Severity = RMS signed curvature (1/m) over uniform source arc-length samples
 
 Segment       Feature       Start m   End m   Length m   Severity   Directions (* wraps)
 segment_0001  hairpin        248.29    17.30     19.00      0.167   left *
-segment_0002  other           17.30    18.30      1.00      0.011
+segment_0002  straight        17.30    18.30      1.00      0.011
 segment_0003  hairpin         18.30    29.80     11.50      0.277   right
-segment_0004  other           29.80    35.90      6.10      0.295   left
-segment_0005  hairpin         35.90    53.80     17.90      0.178   left
-segment_0006  straight        53.80    57.20      3.40      0.005
-segment_0007  hairpin         57.20    68.70     11.50      0.281   right
-segment_0008  other           68.70    69.60      0.90      0.012
-segment_0009  hairpin         69.60    81.20     11.60      0.279   left
-segment_0010  other           81.20    82.90      1.70      0.007
-segment_0011  hairpin         82.90    94.20     11.30      0.287   right
-segment_0012  other           94.20    95.10      0.90      0.012
-segment_0013  hairpin         95.10   106.20     11.10      0.292   left
-segment_0014  straight       106.20   111.90      5.70      0.004
-segment_0015  hairpin        111.90   122.80     10.90      0.298   right
-segment_0016  other          122.80   123.70      0.90      0.012
-segment_0017  hairpin        123.70   136.00     12.30      0.262   left
-segment_0018  straight       136.00   142.50      6.50      0.004
-segment_0019  hairpin        142.50   154.30     11.80      0.274   right
-segment_0020  other          154.30   155.50      1.20      0.010
-segment_0021  hairpin        155.50   175.10     19.60      0.162   left
-segment_0022  other          175.10   175.20      0.10      0.050
-segment_0023  sweeper        175.20   189.50     14.30      0.110   left
-segment_0024  straight       189.50   248.29     58.80      0.001
+segment_0004  straight        29.80    29.90      0.10      0.013
+segment_0005  hard_left       29.90    35.00      5.10      0.323   left
+segment_0006  straight        35.00    35.90      0.90      0.010
+segment_0007  hairpin         35.90    53.80     17.90      0.178   left
+segment_0008  straight        53.80    57.20      3.40      0.005
+segment_0009  hairpin         57.20    68.70     11.50      0.281   right
+segment_0010  straight        68.70    69.60      0.90      0.012
+segment_0011  hairpin         69.60    81.20     11.60      0.279   left
+segment_0012  straight        81.20    82.90      1.70      0.007
+segment_0013  hairpin         82.90    94.20     11.30      0.287   right
+segment_0014  straight        94.20    95.10      0.90      0.012
+segment_0015  hairpin         95.10   106.20     11.10      0.292   left
+segment_0016  straight       106.20   111.90      5.70      0.004
+segment_0017  hairpin        111.90   122.80     10.90      0.298   right
+segment_0018  straight       122.80   123.70      0.90      0.012
+segment_0019  hairpin        123.70   136.00     12.30      0.262   left
+segment_0020  straight       136.00   142.50      6.50      0.004
+segment_0021  hairpin        142.50   154.30     11.80      0.274   right
+segment_0022  straight       154.30   155.50      1.20      0.010
+segment_0023  hairpin        155.50   175.10     19.60      0.162   left
+segment_0024  straight       175.10   175.20      0.10      0.050
+segment_0025  sweeper        175.20   189.50     14.30      0.110   left
+segment_0026  straight       189.50   248.29     58.80      0.001

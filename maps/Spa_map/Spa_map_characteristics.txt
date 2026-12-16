@@ -1,5 +1,5 @@
 Spa_map
-Schema 1.0.0   Algorithm directed_turns.v2
+Schema 1.0.0   Algorithm directed_turns.v3
 Geometry SHA-256 93dffe312ccd4eefac28d781a62884df64a2fa4d563203e906af866c25b48ec1
 
 Lap 554.41 m
@@ -8,54 +8,77 @@ Mean |κ| 0.062, peak 0.991, RMS 0.121 m⁻¹
 Minimum radius 1.01 m
 Absolute heading change 34.04 rad
 Curvature variation 0.088 m⁻²
-Transitions per 100 m 6.85
+Transitions per 100 m 9.92
 
 Feature      Count   Meters    Share   Mean m    Max m   Mean |κ|   Peak |κ|   Mean sev   Max sev   L/R
 chicane          0     0.00    0.00%        –        –        –        –        –        –   0/0
-hairpin          1     6.70    1.21%    6.699    6.699    0.392    0.991    0.490    0.490   1/0
-other           17   242.86   43.81%   14.286   49.392    0.109    0.933    0.125    0.526   34/28
+hairpin          2    21.40    3.86%   10.698   14.698    0.274    0.991    0.361    0.490   2/0
+hard_left        4    32.69    5.90%    8.174   13.298    0.201    0.933    0.275    0.507   4/0
+hard_right       4    28.20    5.09%    7.049    9.798    0.231    0.715    0.284    0.546   0/4
+left             2    17.90    3.23%    8.949   10.298    0.116    0.276    0.135    0.180   2/0
+other            0     0.00    0.00%        –        –        –        –        –        –   0/0
+right            2    25.50    4.60%   12.748   16.397    0.080    0.174    0.085    0.090   0/2
 s_curve          0     0.00    0.00%        –        –        –        –        –        –   0/0
-straight        18   288.25   51.99%   16.014   54.691    0.012    0.057    0.015    0.020   0/0
+slight_left      8    21.30    3.84%    2.662    4.999    0.056    0.174    0.067    0.119   8/0
+slight_right     5    24.40    4.40%    4.879    6.799    0.075    0.199    0.091    0.142   0/5
+straight        26   366.44   66.10%   14.094   61.190    0.017    0.113    0.022    0.064   0/0
 sweeper          2    16.60    2.99%    8.299    8.299    0.115    0.170    0.119    0.123   1/1
 
 Severity = RMS signed curvature (1/m) over uniform source arc-length samples
 
 Segment       Feature       Start m   End m   Length m   Severity   Directions (* wraps)
-segment_0001  straight       510.82    11.10     54.69      0.013    *
-segment_0002  other           11.10    11.70      0.60      0.033   left
-segment_0003  straight        11.70    14.80      3.10      0.016
-segment_0004  other           14.80    21.10      6.30      0.042   left
-segment_0005  straight        21.10    39.99     18.90      0.018
-segment_0006  other           39.99    89.39     49.39      0.074   right/left/right/left/right/left/right/left/right/left/right/left/right/left/right/left/right/left/right/left/right/left/right/left/right/left
-segment_0007  straight        89.39    93.38      4.00      0.016
-segment_0008  other           93.38   104.18     10.80      0.035   left
-segment_0009  straight       104.18   110.58      6.40      0.016
-segment_0010  hairpin        110.58   117.28      6.70      0.490   left
-segment_0011  straight       117.28   157.57     40.29      0.015
-segment_0012  other          157.57   166.77      9.20      0.526   right/left
-segment_0013  straight       166.77   181.47     14.70      0.016
-segment_0014  other          181.47   187.77      6.30      0.034   left
-segment_0015  straight       187.77   203.77     16.00      0.011
-segment_0016  other          203.77   212.87      9.10      0.090   right
-segment_0017  straight       212.87   223.76     10.90      0.011
-segment_0018  other          223.76   239.36     15.60      0.052   right
-segment_0019  straight       239.36   253.56     14.20      0.016
-segment_0020  other          253.56   278.75     25.20      0.054   left/right/left/right/left/right/left/right/left/right/left
-segment_0021  straight       278.75   283.65      4.90      0.020
-segment_0022  other          283.65   286.35      2.70      0.119   left
-segment_0023  sweeper        286.35   294.65      8.30      0.123   left
-segment_0024  straight       294.65   299.55      4.90      0.017
-segment_0025  other          299.55   310.65     11.10      0.189   left/right/left
-segment_0026  straight       310.65   324.35     13.70      0.014
-segment_0027  other          324.35   347.74     23.40      0.157   right/left
-segment_0028  straight       347.74   370.34     22.60      0.017
-segment_0029  other          370.34   392.94     22.60      0.090   right/left/right/left/right
-segment_0030  sweeper        392.94   401.24      8.30      0.116   right
-segment_0031  straight       401.24   420.23     19.00      0.014
-segment_0032  other          420.23   420.83      0.60      0.034   left
-segment_0033  straight       420.83   434.13     13.30      0.019
-segment_0034  other          434.13   463.32     29.20      0.194   right/left
-segment_0035  straight       463.32   485.52     22.20      0.012
-segment_0036  other          485.52   493.12      7.60      0.180   left
-segment_0037  straight       493.12   497.62      4.50      0.015
-segment_0038  other          497.62   510.82     13.20      0.222   right/left
+segment_0001  straight       510.82    17.60     61.19      0.015    *
+segment_0002  slight_left     17.60    21.10      3.50      0.046   left
+segment_0003  straight        21.10    39.99     18.90      0.018
+segment_0004  slight_right    39.99    45.29      5.30      0.090   right
+segment_0005  straight        45.29    46.69      1.40      0.011
+segment_0006  left            46.69    56.99     10.30      0.090   left
+segment_0007  straight        56.99    57.69      0.70      0.011
+segment_0008  slight_left     57.69    58.89      1.20      0.064   left
+segment_0009  straight        58.89    59.79      0.90      0.012
+segment_0010  slight_right    59.79    63.29      3.50      0.111   right
+segment_0011  straight        63.29    88.29     25.00      0.062
+segment_0012  slight_left     88.29    89.39      1.10      0.068   left
+segment_0013  straight        89.39   110.58     21.20      0.027
+segment_0014  hairpin        110.58   117.28      6.70      0.490   left
+segment_0015  straight       117.28   157.57     40.29      0.015
+segment_0016  hard_right     157.57   162.17      4.60      0.546   right
+segment_0017  hard_left      162.17   166.77      4.60      0.507   left
+segment_0018  straight       166.77   183.87     17.10      0.018
+segment_0019  slight_left    183.87   187.77      3.90      0.037   left
+segment_0020  straight       187.77   203.77     16.00      0.011
+segment_0021  right          203.77   212.87      9.10      0.090   right
+segment_0022  straight       212.87   225.56     12.70      0.015
+segment_0023  slight_right   225.56   232.36      6.80      0.056   right
+segment_0024  straight       232.36   233.76      1.40      0.010
+segment_0025  slight_right   233.76   239.36      5.60      0.058   right
+segment_0026  straight       239.36   253.56     14.20      0.016
+segment_0027  slight_left    253.56   258.56      5.00      0.046   left
+segment_0028  straight       258.56   259.36      0.80      0.053
+segment_0029  slight_left    259.36   260.56      1.20      0.111   left
+segment_0030  straight       260.56   272.86     12.30      0.052
+segment_0031  slight_left    272.86   275.56      2.70      0.045   left
+segment_0032  straight       275.56   283.65      8.10      0.030
+segment_0033  slight_left    283.65   286.35      2.70      0.119   left
+segment_0034  sweeper        286.35   294.65      8.30      0.123   left
+segment_0035  straight       294.65   302.75      8.10      0.020
+segment_0036  hard_left      302.75   310.65      7.90      0.224   left
+segment_0037  straight       310.65   324.35     13.70      0.014
+segment_0038  hard_right     324.35   334.15      9.80      0.169   right
+segment_0039  straight       334.15   334.45      0.30      0.015
+segment_0040  hard_left      334.45   347.74     13.30      0.149   left
+segment_0041  straight       347.74   370.34     22.60      0.017
+segment_0042  right          370.34   386.74     16.40      0.081   right
+segment_0043  straight       386.74   389.74      3.00      0.064
+segment_0044  slight_right   389.74   392.94      3.20      0.142   right
+segment_0045  sweeper        392.94   401.24      8.30      0.116   right
+segment_0046  straight       401.24   434.13     32.89      0.017
+segment_0047  hard_right     434.13   441.73      7.60      0.198   right
+segment_0048  straight       441.73   448.63      6.90      0.020
+segment_0049  hairpin        448.63   463.32     14.70      0.233   left
+segment_0050  straight       463.32   485.52     22.20      0.012
+segment_0051  left           485.52   493.12      7.60      0.180   left
+segment_0052  straight       493.12   497.62      4.50      0.015
+segment_0053  hard_right     497.62   503.82      6.20      0.224   right
+segment_0054  straight       503.82   503.92      0.10      0.001
+segment_0055  hard_left      503.92   510.82      6.90      0.221   left

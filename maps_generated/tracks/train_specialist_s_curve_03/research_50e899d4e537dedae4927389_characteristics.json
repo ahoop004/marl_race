@@ -1,5 +1,5 @@
 {
-  "algorithm_version": "directed_turns.v2",
+  "algorithm_version": "directed_turns.v3",
   "closed": true,
   "features": {
     "chicane": {
@@ -28,17 +28,69 @@
       "percentage": 0.0,
       "right": 0
     },
-    "other": {
-      "count": 8,
-      "left": 5,
-      "length_m": 35.7987268050968,
-      "max_length_m": 8.899683479479378,
-      "max_severity": 0.25015640858100135,
-      "mean_abs_curvature_inv_m": 0.18038159755501523,
-      "mean_length_m": 4.4748408506371,
-      "mean_severity": 0.14787356645168298,
+    "hard_left": {
+      "count": 1,
+      "left": 1,
+      "length_m": 6.899754607686255,
+      "max_length_m": 6.899754607686255,
+      "max_severity": 0.25373182103622915,
+      "mean_abs_curvature_inv_m": 0.2332181511943861,
+      "mean_length_m": 6.899754607686255,
+      "mean_severity": 0.25373182103622915,
+      "peak_abs_curvature_inv_m": 0.35915250296153717,
+      "percentage": 7.66666666666667,
+      "right": 0
+    },
+    "hard_right": {
+      "count": 0,
+      "left": 0,
+      "length_m": 0,
+      "max_length_m": null,
+      "max_severity": null,
+      "mean_abs_curvature_inv_m": null,
+      "mean_length_m": null,
+      "mean_severity": null,
+      "peak_abs_curvature_inv_m": null,
+      "percentage": 0.0,
+      "right": 0
+    },
+    "left": {
+      "count": 6,
+      "left": 6,
+      "length_m": 20.499270935879437,
+      "max_length_m": 3.699868412817267,
+      "max_severity": 0.27902611427902346,
+      "mean_abs_curvature_inv_m": 0.2343886000117966,
+      "mean_length_m": 3.416545155979906,
+      "mean_severity": 0.25262886096261306,
       "peak_abs_curvature_inv_m": 0.35916636428288923,
-      "percentage": 39.77777777777779,
+      "percentage": 22.777777777777768,
+      "right": 0
+    },
+    "other": {
+      "count": 0,
+      "left": 0,
+      "length_m": 0,
+      "max_length_m": null,
+      "max_severity": null,
+      "mean_abs_curvature_inv_m": null,
+      "mean_length_m": null,
+      "mean_severity": null,
+      "peak_abs_curvature_inv_m": null,
+      "percentage": 0.0,
+      "right": 0
+    },
+    "right": {
+      "count": 0,
+      "left": 0,
+      "length_m": 0,
+      "max_length_m": null,
+      "max_severity": null,
+      "mean_abs_curvature_inv_m": null,
+      "mean_length_m": null,
+      "mean_severity": null,
+      "peak_abs_curvature_inv_m": null,
+      "percentage": 0.0,
       "right": 0
     },
     "s_curve": {
@@ -54,7 +106,7 @@
       "percentage": 60.22222222222221,
       "right": 8
     },
-    "straight": {
+    "slight_left": {
       "count": 0,
       "left": 0,
       "length_m": 0,
@@ -65,6 +117,32 @@
       "mean_severity": null,
       "peak_abs_curvature_inv_m": null,
       "percentage": 0.0,
+      "right": 0
+    },
+    "slight_right": {
+      "count": 0,
+      "left": 0,
+      "length_m": 0,
+      "max_length_m": null,
+      "max_severity": null,
+      "mean_abs_curvature_inv_m": null,
+      "mean_length_m": null,
+      "mean_severity": null,
+      "peak_abs_curvature_inv_m": null,
+      "percentage": 0.0,
+      "right": 0
+    },
+    "straight": {
+      "count": 11,
+      "left": 0,
+      "length_m": 8.39970126153111,
+      "max_length_m": 2.2999182025620897,
+      "max_severity": 0.020560740567605644,
+      "mean_abs_curvature_inv_m": 0.005177339165053545,
+      "mean_length_m": 0.7636092055937372,
+      "mean_severity": 0.008758194229673423,
+      "peak_abs_curvature_inv_m": 0.023171721556720103,
+      "percentage": 9.333333333333355,
       "right": 0
     },
     "sweeper": {
@@ -89,7 +167,7 @@
     "minimum_radius_m": 2.7842002602217706,
     "peak_abs_curvature_inv_m": 0.35916956631573144,
     "rms_curvature_inv_m": 0.23691286823086377,
-    "transitions_per_100_m": 17.778410050991862,
+    "transitions_per_100_m": 28.889916332861773,
     "width_m": {
       "max": 1.5009069812297038,
       "mean": 1.499977708391598,
@@ -100,6 +178,7 @@
   },
   "map_id": "research_50e899d4e537dedae4927389",
   "parameters": {
+    "bend_min_angle_rad": 0.06981317007977318,
     "chicane_max_midpoint_rate_inv_m": 0.62,
     "chicane_max_separation_m": 5.8,
     "chicane_min_peak_inv_m": 0.23,
@@ -107,7 +186,9 @@
     "hairpin_max_angle_rad": 3.7524578917878086,
     "hairpin_max_radius_m": 6.5,
     "hairpin_min_angle_rad": 2.530727415391778,
+    "hard_min_angle_rad": 1.3089969389957472,
     "noise_m": 0.5,
+    "normal_min_angle_rad": 0.5235987755982988,
     "pair_max_angle_rad": 1.8325957145940461,
     "pair_max_gap_m": 2.5,
     "pair_max_separation_m": 12.0,
@@ -119,7 +200,6 @@
     "sigma_m": 0.32,
     "spacing_m": 0.1,
     "straight_max_inv_m": 0.025,
-    "straight_min_m": 3.0,
     "sweeper_min_angle_rad": 0.6108652381980153,
     "sweeper_min_length_m": 5.0,
     "sweeper_min_radius_m": 5.8,
@@ -127,25 +207,40 @@
     "valley_window_m": 1.5,
     "width_spacing_m": 0.5
   },
-  "result_sha256": "0f112cd62913f260e18d9eac17c4e7a0f8d7bf3c3da9bf7ceaad063f31f5089d",
+  "result_sha256": "26b849391663dac655886451d6756213b4edb74463de53743e4b43cab9fa7de7",
   "schema_version": "1.0.0",
   "segments": [
     {
-      "absolute_heading_change_rad": 0.8028290522805865,
+      "absolute_heading_change_rad": 0.7933939260965744,
       "crosses_seam": true,
       "directions": [
         "left"
       ],
-      "end_m": 1.799935984613805,
-      "heading_change_rad": 0.8028290522805865,
+      "end_m": 1.6999395410241491,
+      "heading_change_rad": 0.7933939260965744,
       "id": "segment_0001",
-      "length_m": 4.399843517944854,
-      "mean_abs_curvature_inv_m": 0.18314083487262026,
+      "length_m": 3.4998755256379455,
+      "mean_abs_curvature_inv_m": 0.2275380380043418,
       "minimum_radius_m": 3.3788328221245445,
       "peak_abs_curvature_inv_m": 0.29596018881195174,
-      "severity": 0.2163650980109834,
-      "start_m": 87.3968916973592,
-      "type": "other"
+      "severity": 0.24251535201899044,
+      "start_m": 88.19686324607645,
+      "type": "left"
+    },
+    {
+      "absolute_heading_change_rad": 0.0010842788955287006,
+      "crosses_seam": false,
+      "directions": [],
+      "end_m": 1.799935984613805,
+      "heading_change_rad": 0.0010842788955287006,
+      "id": "segment_0002",
+      "length_m": 0.09999644358965587,
+      "mean_abs_curvature_inv_m": 0.010848758054898898,
+      "minimum_radius_m": 92.17644959354928,
+      "peak_abs_curvature_inv_m": 0.010848758054898898,
+      "severity": 0.010848758054898898,
+      "start_m": 1.6999395410241491,
+      "type": "straight"
     },
     {
       "absolute_heading_change_rad": 1.5276812448921977,
@@ -156,7 +251,7 @@
       ],
       "end_m": 8.299704817941434,
       "heading_change_rad": -0.014838560101949989,
-      "id": "segment_0002",
+      "id": "segment_0003",
       "length_m": 6.499768833327629,
       "mean_abs_curvature_inv_m": 0.23604415669902443,
       "minimum_radius_m": 2.78456796474947,
@@ -166,21 +261,36 @@
       "type": "s_curve"
     },
     {
-      "absolute_heading_change_rad": 0.7913173185783048,
+      "absolute_heading_change_rad": 0.791242214825121,
       "crosses_seam": false,
       "directions": [
         "left"
       ],
-      "end_m": 11.899576787169044,
-      "heading_change_rad": 0.7913173185783048,
-      "id": "segment_0003",
-      "length_m": 3.5998719692276104,
-      "mean_abs_curvature_inv_m": 0.22066604879710094,
+      "end_m": 11.799580343579388,
+      "heading_change_rad": 0.791242214825121,
+      "id": "segment_0004",
+      "length_m": 3.499875525637954,
+      "mean_abs_curvature_inv_m": 0.2269493226383862,
       "minimum_radius_m": 3.300531628746863,
       "peak_abs_curvature_inv_m": 0.3029814928268624,
-      "severity": 0.24042736503378048,
+      "severity": 0.24383781952978792,
       "start_m": 8.299704817941434,
-      "type": "other"
+      "type": "left"
+    },
+    {
+      "absolute_heading_change_rad": 7.510375318376156e-05,
+      "crosses_seam": false,
+      "directions": [],
+      "end_m": 11.899576787169044,
+      "heading_change_rad": 7.510375318376156e-05,
+      "id": "segment_0005",
+      "length_m": 0.09999644358965654,
+      "mean_abs_curvature_inv_m": 0.0007514643521174038,
+      "minimum_radius_m": 1330.73511362488,
+      "peak_abs_curvature_inv_m": 0.0007514643521174038,
+      "severity": 0.0007514643521174038,
+      "start_m": 11.799580343579388,
+      "type": "straight"
     },
     {
       "absolute_heading_change_rad": 1.5068249130808344,
@@ -191,7 +301,7 @@
       ],
       "end_m": 18.19935273331736,
       "heading_change_rad": -0.017662162351051138,
-      "id": "segment_0004",
+      "id": "segment_0006",
       "length_m": 6.299775946148317,
       "mean_abs_curvature_inv_m": 0.24023799887933284,
       "minimum_radius_m": 2.784209639083607,
@@ -206,14 +316,14 @@
       "directions": [],
       "end_m": 18.29934917690702,
       "heading_change_rad": -0.0010587672941899206,
-      "id": "segment_0005",
+      "id": "segment_0007",
       "length_m": 0.09999644358965654,
       "mean_abs_curvature_inv_m": 0.010592230771670905,
       "minimum_radius_m": 94.40881921441104,
       "peak_abs_curvature_inv_m": 0.010592230771670905,
       "severity": 0.010592230771670905,
       "start_m": 18.19935273331736,
-      "type": "other"
+      "type": "straight"
     },
     {
       "absolute_heading_change_rad": 1.6178753928566798,
@@ -224,7 +334,7 @@
       ],
       "end_m": 25.499093115362236,
       "heading_change_rad": -0.0008794169422689652,
-      "id": "segment_0006",
+      "id": "segment_0008",
       "length_m": 7.199743938455217,
       "mean_abs_curvature_inv_m": 0.22548036903389435,
       "minimum_radius_m": 3.4596950653546563,
@@ -234,21 +344,36 @@
       "type": "s_curve"
     },
     {
-      "absolute_heading_change_rad": 1.6062959858966426,
+      "absolute_heading_change_rad": 1.6021998229090948,
       "crosses_seam": false,
       "directions": [
         "left"
       ],
-      "end_m": 32.5988406102278,
-      "heading_change_rad": 1.6018634988885585,
-      "id": "segment_0007",
-      "length_m": 7.099747494865568,
-      "mean_abs_curvature_inv_m": 0.22722585924513533,
+      "end_m": 32.39884772304849,
+      "heading_change_rad": 1.6021998229090948,
+      "id": "segment_0009",
+      "length_m": 6.899754607686255,
+      "mean_abs_curvature_inv_m": 0.23321815119438608,
       "minimum_radius_m": 2.784332537721708,
       "peak_abs_curvature_inv_m": 0.35915250296153717,
-      "severity": 0.25015640858100135,
+      "severity": 0.25373182103622915,
       "start_m": 25.499093115362236,
-      "type": "other"
+      "type": "hard_left"
+    },
+    {
+      "absolute_heading_change_rad": 0.004096162987547906,
+      "crosses_seam": false,
+      "directions": [],
+      "end_m": 32.5988406102278,
+      "heading_change_rad": -0.0003363240205362932,
+      "id": "segment_0010",
+      "length_m": 0.19999288717931307,
+      "mean_abs_curvature_inv_m": 0.020491786995984584,
+      "minimum_radius_m": 45.09733176769708,
+      "peak_abs_curvature_inv_m": 0.022174260888673983,
+      "severity": 0.020560740567605644,
+      "start_m": 32.39884772304849,
+      "type": "straight"
     },
     {
       "absolute_heading_change_rad": 1.5278197532792825,
@@ -259,7 +384,7 @@
       ],
       "end_m": 39.09860944355543,
       "heading_change_rad": -0.02055838013624877,
-      "id": "segment_0008",
+      "id": "segment_0011",
       "length_m": 6.499768833327629,
       "mean_abs_curvature_inv_m": 0.23605312682863347,
       "minimum_radius_m": 2.7844933795714155,
@@ -274,14 +399,14 @@
       "directions": [],
       "end_m": 39.79858454868302,
       "heading_change_rad": 0.001001191799648656,
-      "id": "segment_0009",
+      "id": "segment_0012",
       "length_m": 0.6999751051275851,
       "mean_abs_curvature_inv_m": 0.008915981353714537,
       "minimum_radius_m": 48.68538979476851,
       "peak_abs_curvature_inv_m": 0.020540043002951473,
       "severity": 0.011067689506721348,
       "start_m": 39.09860944355543,
-      "type": "other"
+      "type": "straight"
     },
     {
       "absolute_heading_change_rad": 1.576193363946241,
@@ -292,7 +417,7 @@
       ],
       "end_m": 46.898332043548585,
       "heading_change_rad": -0.018594504044835706,
-      "id": "segment_0010",
+      "id": "segment_0013",
       "length_m": 7.099747494865568,
       "mean_abs_curvature_inv_m": 0.22278312565469388,
       "minimum_radius_m": 3.3997703453133465,
@@ -302,21 +427,68 @@
       "type": "s_curve"
     },
     {
-      "absolute_heading_change_rad": 1.614103274517872,
+      "absolute_heading_change_rad": 0.8026492687809281,
       "crosses_seam": false,
       "directions": [
         "left"
       ],
-      "end_m": 55.59802263584864,
-      "heading_change_rad": 1.6123701390111487,
-      "id": "segment_0011",
-      "length_m": 8.699690592300058,
-      "mean_abs_curvature_inv_m": 0.18633646196828552,
+      "end_m": 49.99822179482791,
+      "heading_change_rad": 0.8026492687809281,
+      "id": "segment_0014",
+      "length_m": 3.0998897512793278,
+      "mean_abs_curvature_inv_m": 0.26024454769734073,
       "minimum_radius_m": 2.7849933492506116,
       "peak_abs_curvature_inv_m": 0.3590672847635636,
-      "severity": 0.22638933248844356,
+      "severity": 0.27902611427902346,
       "start_m": 46.898332043548585,
-      "type": "other"
+      "type": "left"
+    },
+    {
+      "absolute_heading_change_rad": 0.007420759955141923,
+      "crosses_seam": false,
+      "directions": [],
+      "end_m": 51.798157779441716,
+      "heading_change_rad": 0.007420759955141923,
+      "id": "segment_0015",
+      "length_m": 1.7999359846138034,
+      "mean_abs_curvature_inv_m": 0.004123044509523565,
+      "minimum_radius_m": 44.87245038474555,
+      "peak_abs_curvature_inv_m": 0.022285388727956594,
+      "severity": 0.007367143852295438,
+      "start_m": 49.99822179482791,
+      "type": "straight"
+    },
+    {
+      "absolute_heading_change_rad": 0.8031666780284407,
+      "crosses_seam": false,
+      "directions": [
+        "left"
+      ],
+      "end_m": 55.49802619225898,
+      "heading_change_rad": 0.8031666780284407,
+      "id": "segment_0016",
+      "length_m": 3.699868412817267,
+      "mean_abs_curvature_inv_m": 0.21785962780542958,
+      "minimum_radius_m": 3.4487530115927787,
+      "peak_abs_curvature_inv_m": 0.2899598772769634,
+      "severity": 0.2350595343597646,
+      "start_m": 51.798157779441716,
+      "type": "left"
+    },
+    {
+      "absolute_heading_change_rad": 0.0008665677533617151,
+      "crosses_seam": false,
+      "directions": [],
+      "end_m": 55.59802263584864,
+      "heading_change_rad": -0.0008665677533617151,
+      "id": "segment_0017",
+      "length_m": 0.09999644358966009,
+      "mean_abs_curvature_inv_m": 0.008670182650956555,
+      "minimum_radius_m": 115.33782392573622,
+      "peak_abs_curvature_inv_m": 0.008670182650956555,
+      "severity": 0.008670182650956555,
+      "start_m": 55.49802619225898,
+      "type": "straight"
     },
     {
       "absolute_heading_change_rad": 1.5326039502455855,
@@ -327,7 +499,7 @@
       ],
       "end_m": 62.197787912765925,
       "heading_change_rad": -0.022534299477220816,
-      "id": "segment_0012",
+      "id": "segment_0018",
       "length_m": 6.599765276917282,
       "mean_abs_curvature_inv_m": 0.23320226289098925,
       "minimum_radius_m": 2.785352561045998,
@@ -342,14 +514,14 @@
       "directions": [],
       "end_m": 64.49770611532801,
       "heading_change_rad": -0.0004055286856462204,
-      "id": "segment_0013",
+      "id": "segment_0019",
       "length_m": 2.2999182025620897,
       "mean_abs_curvature_inv_m": 0.0025033001405892303,
       "minimum_radius_m": 66.22787452109452,
       "peak_abs_curvature_inv_m": 0.015099382355710145,
       "severity": 0.005015956891335273,
       "start_m": 62.197787912765925,
-      "type": "other"
+      "type": "straight"
     },
     {
       "absolute_heading_change_rad": 1.6308284262167363,
@@ -360,7 +532,7 @@
       ],
       "end_m": 71.89744294096253,
       "heading_change_rad": -0.01204601023612057,
-      "id": "segment_0014",
+      "id": "segment_0020",
       "length_m": 7.39973682563452,
       "mean_abs_curvature_inv_m": 0.22114112285978985,
       "minimum_radius_m": 3.4523109303609276,
@@ -370,21 +542,68 @@
       "type": "s_curve"
     },
     {
-      "absolute_heading_change_rad": 1.6029908580009657,
+      "absolute_heading_change_rad": 0.7971227849801767,
       "crosses_seam": false,
       "directions": [
         "left"
       ],
-      "end_m": 80.79712642044191,
-      "heading_change_rad": 1.6029908580009657,
-      "id": "segment_0015",
-      "length_m": 8.899683479479378,
-      "mean_abs_curvature_inv_m": 0.18089381160087467,
+      "end_m": 74.99733269224187,
+      "heading_change_rad": 0.7971227849801767,
+      "id": "segment_0021",
+      "length_m": 3.099889751279335,
+      "mean_abs_curvature_inv_m": 0.25845961644148086,
       "minimum_radius_m": 2.7842250818686707,
       "peak_abs_curvature_inv_m": 0.35916636428288923,
-      "severity": 0.22297445032952748,
+      "severity": 0.27845772650130424,
       "start_m": 71.89744294096253,
-      "type": "other"
+      "type": "left"
+    },
+    {
+      "absolute_heading_change_rad": 0.008368098917641967,
+      "crosses_seam": false,
+      "directions": [],
+      "end_m": 77.09725800762465,
+      "heading_change_rad": 0.008368098917641967,
+      "id": "segment_0022",
+      "length_m": 2.0999253153827766,
+      "mean_abs_curvature_inv_m": 0.003985190613472524,
+      "minimum_radius_m": 43.156051118264315,
+      "peak_abs_curvature_inv_m": 0.023171721556720103,
+      "severity": 0.007512364760820903,
+      "start_m": 74.99733269224187,
+      "type": "straight"
+    },
+    {
+      "absolute_heading_change_rad": 0.7973358531364237,
+      "crosses_seam": false,
+      "directions": [
+        "left"
+      ],
+      "end_m": 80.69712997685225,
+      "heading_change_rad": 0.7973358531364237,
+      "id": "segment_0023",
+      "length_m": 3.599871969227607,
+      "mean_abs_curvature_inv_m": 0.2222769461894018,
+      "minimum_radius_m": 3.475540634971648,
+      "peak_abs_curvature_inv_m": 0.2877250203717321,
+      "severity": 0.2368766190868077,
+      "start_m": 77.09725800762465,
+      "type": "left"
+    },
+    {
+      "absolute_heading_change_rad": 0.00016412096672322734,
+      "crosses_seam": false,
+      "directions": [],
+      "end_m": 80.79712642044191,
+      "heading_change_rad": 0.00016412096672322734,
+      "id": "segment_0024",
+      "length_m": 0.09999644358966009,
+      "mean_abs_curvature_inv_m": 0.0016420570905535457,
+      "minimum_radius_m": 608.9922242976917,
+      "peak_abs_curvature_inv_m": 0.0016420570905535457,
+      "severity": 0.0016420570905535457,
+      "start_m": 80.69712997685225,
+      "type": "straight"
     },
     {
       "absolute_heading_change_rad": 1.5296718666513334,
@@ -395,7 +614,7 @@
       ],
       "end_m": 87.3968916973592,
       "heading_change_rad": -0.020609122110095045,
-      "id": "segment_0016",
+      "id": "segment_0025",
       "length_m": 6.599765276917282,
       "mean_abs_curvature_inv_m": 0.23275193433052682,
       "minimum_radius_m": 2.7842002602217706,
@@ -403,6 +622,21 @@
       "severity": 0.2513116660303446,
       "start_m": 80.79712642044191,
       "type": "s_curve"
+    },
+    {
+      "absolute_heading_change_rad": 0.008350847288483404,
+      "crosses_seam": false,
+      "directions": [],
+      "end_m": 88.19686324607645,
+      "heading_change_rad": 0.008350847288483404,
+      "id": "segment_0026",
+      "length_m": 0.7999715487172523,
+      "mean_abs_curvature_inv_m": 0.01043958077355375,
+      "minimum_radius_m": 44.09757719458753,
+      "peak_abs_curvature_inv_m": 0.022676982809902275,
+      "severity": 0.012311548027431743,
+      "start_m": 87.3968916973592,
+      "type": "straight"
     }
   ],
   "severity_definition": "RMS signed curvature (1/m) over uniform source arc-length samples",

@@ -1,5 +1,5 @@
 research_49d879c30e73ad43e97cf6ec
-Schema 1.0.0   Algorithm directed_turns.v2
+Schema 1.0.0   Algorithm directed_turns.v3
 Geometry SHA-256 45ff0bbf192dc1d6e77322cb82b8bfea0c2fe8b1ebd5a61890dbd96a2b0ea85c
 
 Lap 225.00 m
@@ -13,15 +13,21 @@ Transitions per 100 m 9.78
 Feature      Count   Meters    Share   Mean m    Max m   Mean |κ|   Peak |κ|   Mean sev   Max sev   L/R
 chicane          0     0.00    0.00%        –        –        –        –        –        –   0/0
 hairpin          1    13.50    6.00%   13.500   13.500    0.220    0.236    0.225    0.225   1/0
-other            4    20.70    9.20%    5.175    6.200    0.270    0.398    0.289    0.329   3/1
+hard_left        2    11.10    4.93%    5.550    6.200    0.283    0.398    0.306    0.329   2/0
+hard_right       0     0.00    0.00%        –        –        –        –        –        –   0/0
+left             1     5.00    2.22%    5.000    5.000    0.261    0.328    0.278    0.278   1/0
+other            0     0.00    0.00%        –        –        –        –        –        –   0/0
+right            1     4.60    2.04%    4.600    4.600    0.246    0.319    0.265    0.265   0/1
 s_curve          6    66.40   29.51%   11.067   12.900    0.173    0.243    0.182    0.203   6/6
+slight_left      0     0.00    0.00%        –        –        –        –        –        –   0/0
+slight_right     0     0.00    0.00%        –        –        –        –        –        –   0/0
 straight        11   124.40   55.29%   11.309   35.600    0.001    0.025    0.004    0.006   0/0
 sweeper          0     0.00    0.00%        –        –        –        –        –        –   0/0
 
 Severity = RMS signed curvature (1/m) over uniform source arc-length samples
 
 Segment       Feature       Start m   End m   Length m   Severity   Directions (* wraps)
-segment_0001  other          223.10     3.00      4.90      0.329   left *
+segment_0001  hard_left      223.10     3.00      4.90      0.329   left *
 segment_0002  straight         3.00     9.80      6.80      0.003
 segment_0003  s_curve          9.80    20.90     11.10      0.195   left/right
 segment_0004  straight        20.90    29.50      8.60      0.004
@@ -31,15 +37,15 @@ segment_0007  s_curve         50.80    63.70     12.90      0.170   left/right
 segment_0008  straight        63.70    70.80      7.10      0.003
 segment_0009  hairpin         70.80    84.30     13.50      0.225   left
 segment_0010  straight        84.30   119.90     35.60      0.002
-segment_0011  other          119.90   124.50      4.60      0.265   right
+segment_0011  right          119.90   124.50      4.60      0.265   right
 segment_0012  straight       124.50   132.80      8.30      0.003
 segment_0013  s_curve        132.80   143.80     11.00      0.165   right/left
 segment_0014  straight       143.80   153.60      9.80      0.003
-segment_0015  other          153.60   159.80      6.20      0.283   left
+segment_0015  hard_left      153.60   159.80      6.20      0.283   left
 segment_0016  straight       159.80   164.50      4.70      0.004
 segment_0017  s_curve        164.50   174.00      9.50      0.203   left/right
 segment_0018  straight       174.00   180.00      6.00      0.004
-segment_0019  other          180.00   185.00      5.00      0.278   left
+segment_0019  left           180.00   185.00      5.00      0.278   left
 segment_0020  straight       185.00   188.50      3.50      0.006
 segment_0021  s_curve        188.50   198.50     10.00      0.183   right/left
 segment_0022  straight       198.50   223.10     24.60      0.002

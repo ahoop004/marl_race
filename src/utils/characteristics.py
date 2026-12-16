@@ -12,7 +12,8 @@ import yaml
 from utils.centerline import prepare_centerline_geometry
 from utils.map_loader import MapLoader
 
-FEATURES = ('straight', 'sweeper', 'hairpin', 'chicane', 's_curve', 'other', 'unknown')
+FEATURES = ('straight', 'sweeper', 'hairpin', 'chicane', 's_curve',
+            'slight_left', 'slight_right', 'left', 'right', 'hard_left', 'hard_right', 'other', 'unknown')
 
 
 class Characteristics:

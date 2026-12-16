@@ -1,5 +1,5 @@
 L_map
-Schema 1.0.0   Algorithm directed_turns.v2
+Schema 1.0.0   Algorithm directed_turns.v3
 Geometry SHA-256 0ccf8b0040a82ad8e6eeb4d1319c0ed88c2a49abca4d3fd0e8a81da2fc742732
 
 Lap 17.00 m
@@ -8,17 +8,26 @@ Mean |κ| 0.475, peak 0.999, RMS 0.541 m⁻¹
 Minimum radius 1.00 m
 Absolute heading change 7.90 rad
 Curvature variation 0.304 m⁻²
-Transitions per 100 m 0.00
+Transitions per 100 m 23.53
 
 Feature      Count   Meters    Share   Mean m    Max m   Mean |κ|   Peak |κ|   Mean sev   Max sev   L/R
 chicane          0     0.00    0.00%        –        –        –        –        –        –   0/0
 hairpin          0     0.00    0.00%        –        –        –        –        –        –   0/0
-other            1    17.00  100.00%   17.000   17.000    0.475    0.999    0.541    0.541   2/1
+hard_left        1    14.81   87.13%   14.813   14.813    0.489    0.999    0.553    0.553   1/0
+hard_right       0     0.00    0.00%        –        –        –        –        –        –   0/0
+left             0     0.00    0.00%        –        –        –        –        –        –   0/0
+other            0     0.00    0.00%        –        –        –        –        –        –   0/0
+right            1     1.99   11.70%    1.988    1.988    0.413    0.715    0.470    0.470   0/1
 s_curve          0     0.00    0.00%        –        –        –        –        –        –   0/0
-straight         0     0.00    0.00%        –        –        –        –        –        –   0/0
+slight_left      0     0.00    0.00%        –        –        –        –        –        –   0/0
+slight_right     0     0.00    0.00%        –        –        –        –        –        –   0/0
+straight         2     0.20    1.17%    0.099    0.099    0.013    0.016    0.013    0.016   0/0
 sweeper          0     0.00    0.00%        –        –        –        –        –        –   0/0
 
 Severity = RMS signed curvature (1/m) over uniform source arc-length samples
 
 Segment       Feature       Start m   End m   Length m   Severity   Directions (* wraps)
-segment_0001  other            0.00    17.00     17.00      0.541   left/right/left
+segment_0001  hard_left        7.65     5.47     14.81      0.553   left *
+segment_0002  straight         5.47     5.57      0.10      0.016
+segment_0003  right            5.57     7.56      1.99      0.470   right
+segment_0004  straight         7.56     7.65      0.10      0.010

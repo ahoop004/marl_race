@@ -1,5 +1,5 @@
 research_8da11d3a4c5a97fc9e3bcd94
-Schema 1.0.0   Algorithm directed_turns.v2
+Schema 1.0.0   Algorithm directed_turns.v3
 Geometry SHA-256 343829afe2f7c9d785134838b1a46b19b7678b9af38760b555b943db426627e0
 
 Lap 136.00 m
@@ -8,38 +8,63 @@ Mean |κ| 0.167, peak 0.294, RMS 0.195 m⁻¹
 Minimum radius 3.40 m
 Absolute heading change 22.69 rad
 Curvature variation 0.123 m⁻²
-Transitions per 100 m 16.18
+Transitions per 100 m 30.15
 
 Feature      Count   Meters    Share   Mean m    Max m   Mean |κ|   Peak |κ|   Mean sev   Max sev   L/R
 chicane         11    85.30   62.72%    7.754    7.900    0.194    0.256    0.208    0.212   11/11
 hairpin          0     0.00    0.00%        –        –        –        –        –        –   0/0
-other           11    50.70   37.28%    4.609    5.800    0.122    0.294    0.173    0.195   11/0
+hard_left        0     0.00    0.00%        –        –        –        –        –        –   0/0
+hard_right       0     0.00    0.00%        –        –        –        –        –        –   0/0
+left            11    29.30   21.54%    2.664    2.800    0.208    0.294    0.225    0.227   11/0
+other            0     0.00    0.00%        –        –        –        –        –        –   0/0
+right            0     0.00    0.00%        –        –        –        –        –        –   0/0
 s_curve          0     0.00    0.00%        –        –        –        –        –        –   0/0
-straight         0     0.00    0.00%        –        –        –        –        –        –   0/0
+slight_left      0     0.00    0.00%        –        –        –        –        –        –   0/0
+slight_right     0     0.00    0.00%        –        –        –        –        –        –   0/0
+straight        19    21.40   15.74%    1.126    3.000    0.004    0.025    0.008    0.013   0/0
 sweeper          0     0.00    0.00%        –        –        –        –        –        –   0/0
 
 Severity = RMS signed curvature (1/m) over uniform source arc-length samples
 
 Segment       Feature       Start m   End m   Length m   Severity   Directions (* wraps)
 segment_0001  chicane        134.20     5.90      7.70      0.211   left/right *
-segment_0002  other            5.90    10.30      4.40      0.174   left
-segment_0003  chicane         10.30    18.10      7.80      0.212   left/right
-segment_0004  other           18.10    22.20      4.10      0.180   left
-segment_0005  chicane         22.20    30.00      7.80      0.203   left/right
-segment_0006  other           30.00    33.70      3.70      0.190   left
-segment_0007  chicane         33.70    41.50      7.80      0.206   right/left
-segment_0008  other           41.50    46.00      4.50      0.177   left
-segment_0009  chicane         46.00    53.60      7.60      0.209   left/right
-segment_0010  other           53.60    57.10      3.50      0.195   left
-segment_0011  chicane         57.10    64.90      7.80      0.210   left/right
-segment_0012  other           64.90    69.80      4.90      0.165   left
-segment_0013  chicane         69.80    77.70      7.90      0.207   right/left
-segment_0014  other           77.70    82.40      4.70      0.172   left
-segment_0015  chicane         82.40    90.10      7.70      0.205   left/right
-segment_0016  other           90.10    95.80      5.70      0.153   left
-segment_0017  chicane         95.80   103.50      7.70      0.207   left/right
-segment_0018  other          103.50   108.60      5.10      0.162   left
-segment_0019  chicane        108.60   116.30      7.70      0.209   right/left
-segment_0020  other          116.30   122.10      5.80      0.156   left
-segment_0021  chicane        122.10   129.90      7.80      0.206   left/right
-segment_0022  other          129.90   134.20      4.30      0.176   left
+segment_0002  straight         5.90     6.00      0.10      0.008
+segment_0003  left             6.00     8.60      2.60      0.226   left
+segment_0004  straight         8.60    10.30      1.70      0.009
+segment_0005  chicane         10.30    18.10      7.80      0.212   left/right
+segment_0006  straight        18.10    18.20      0.10      0.005
+segment_0007  left            18.20    20.80      2.60      0.226   left
+segment_0008  straight        20.80    22.20      1.40      0.009
+segment_0009  chicane         22.20    30.00      7.80      0.203   left/right
+segment_0010  straight        30.00    30.10      0.10      0.010
+segment_0011  left            30.10    32.70      2.60      0.226   left
+segment_0012  straight        32.70    33.70      1.00      0.011
+segment_0013  chicane         33.70    41.50      7.80      0.206   right/left
+segment_0014  left            41.50    44.30      2.80      0.224   left
+segment_0015  straight        44.30    46.00      1.70      0.008
+segment_0016  chicane         46.00    53.60      7.60      0.209   left/right
+segment_0017  straight        53.60    53.70      0.10      0.006
+segment_0018  left            53.70    56.30      2.60      0.226   left
+segment_0019  straight        56.30    57.10      0.80      0.013
+segment_0020  chicane         57.10    64.90      7.80      0.210   left/right
+segment_0021  straight        64.90    65.00      0.10      0.002
+segment_0022  left            65.00    67.60      2.60      0.226   left
+segment_0023  straight        67.60    69.80      2.20      0.007
+segment_0024  chicane         69.80    77.70      7.90      0.207   right/left
+segment_0025  left            77.70    80.40      2.70      0.227   left
+segment_0026  straight        80.40    82.40      2.00      0.008
+segment_0027  chicane         82.40    90.10      7.70      0.205   left/right
+segment_0028  straight        90.10    90.20      0.10      0.011
+segment_0029  left            90.20    92.90      2.70      0.222   left
+segment_0030  straight        92.90    95.80      2.90      0.005
+segment_0031  chicane         95.80   103.50      7.70      0.207   left/right
+segment_0032  straight       103.50   103.60      0.10      0.007
+segment_0033  left           103.60   106.20      2.60      0.226   left
+segment_0034  straight       106.20   108.60      2.40      0.006
+segment_0035  chicane        108.60   116.30      7.70      0.209   right/left
+segment_0036  left           116.30   119.10      2.80      0.224   left
+segment_0037  straight       119.10   122.10      3.00      0.006
+segment_0038  chicane        122.10   129.90      7.80      0.206   left/right
+segment_0039  straight       129.90   130.00      0.10      0.010
+segment_0040  left           130.00   132.70      2.70      0.222   left
+segment_0041  straight       132.70   134.20      1.50      0.007

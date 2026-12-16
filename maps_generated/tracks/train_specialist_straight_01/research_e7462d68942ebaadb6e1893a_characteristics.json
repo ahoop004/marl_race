@@ -1,5 +1,5 @@
 {
-  "algorithm_version": "directed_turns.v2",
+  "algorithm_version": "directed_turns.v3",
   "closed": true,
   "features": {
     "chicane": {
@@ -28,20 +28,98 @@
       "percentage": 0.0,
       "right": 0
     },
-    "other": {
-      "count": 5,
-      "left": 5,
-      "length_m": 20.39973001125179,
+    "hard_left": {
+      "count": 2,
+      "left": 2,
+      "length_m": 8.899882210791226,
       "max_length_m": 4.499940443658481,
       "max_severity": 0.3464492562203022,
-      "mean_abs_curvature_inv_m": 0.308577001278167,
-      "mean_length_m": 4.079946002250358,
-      "mean_severity": 0.3383555482349281,
+      "mean_abs_curvature_inv_m": 0.316739699398269,
+      "mean_length_m": 4.449941105395613,
+      "mean_severity": 0.3464345284763092,
+      "peak_abs_curvature_inv_m": 0.42999170305715667,
+      "percentage": 8.47619047619048,
+      "right": 0
+    },
+    "hard_right": {
+      "count": 0,
+      "left": 0,
+      "length_m": 0,
+      "max_length_m": null,
+      "max_severity": null,
+      "mean_abs_curvature_inv_m": null,
+      "mean_length_m": null,
+      "mean_severity": null,
+      "peak_abs_curvature_inv_m": null,
+      "percentage": 0.0,
+      "right": 0
+    },
+    "left": {
+      "count": 3,
+      "left": 3,
+      "length_m": 11.499847800460564,
+      "max_length_m": 4.199944414081251,
+      "max_severity": 0.34219190243725606,
+      "mean_abs_curvature_inv_m": 0.3022597827330446,
+      "mean_length_m": 3.8332826001535216,
+      "mean_severity": 0.3329695614073407,
       "peak_abs_curvature_inv_m": 0.43010313953009505,
-      "percentage": 19.428571428571427,
+      "percentage": 10.952380952380947,
+      "right": 0
+    },
+    "other": {
+      "count": 0,
+      "left": 0,
+      "length_m": 0,
+      "max_length_m": null,
+      "max_severity": null,
+      "mean_abs_curvature_inv_m": null,
+      "mean_length_m": null,
+      "mean_severity": null,
+      "peak_abs_curvature_inv_m": null,
+      "percentage": 0.0,
+      "right": 0
+    },
+    "right": {
+      "count": 0,
+      "left": 0,
+      "length_m": 0,
+      "max_length_m": null,
+      "max_severity": null,
+      "mean_abs_curvature_inv_m": null,
+      "mean_length_m": null,
+      "mean_severity": null,
+      "peak_abs_curvature_inv_m": null,
+      "percentage": 0.0,
       "right": 0
     },
     "s_curve": {
+      "count": 0,
+      "left": 0,
+      "length_m": 0,
+      "max_length_m": null,
+      "max_severity": null,
+      "mean_abs_curvature_inv_m": null,
+      "mean_length_m": null,
+      "mean_severity": null,
+      "peak_abs_curvature_inv_m": null,
+      "percentage": 0.0,
+      "right": 0
+    },
+    "slight_left": {
+      "count": 0,
+      "left": 0,
+      "length_m": 0,
+      "max_length_m": null,
+      "max_severity": null,
+      "mean_abs_curvature_inv_m": null,
+      "mean_length_m": null,
+      "mean_severity": null,
+      "peak_abs_curvature_inv_m": null,
+      "percentage": 0.0,
+      "right": 0
+    },
+    "slight_right": {
       "count": 0,
       "left": 0,
       "length_m": 0,
@@ -100,6 +178,7 @@
   },
   "map_id": "research_e7462d68942ebaadb6e1893a",
   "parameters": {
+    "bend_min_angle_rad": 0.06981317007977318,
     "chicane_max_midpoint_rate_inv_m": 0.62,
     "chicane_max_separation_m": 5.8,
     "chicane_min_peak_inv_m": 0.23,
@@ -107,7 +186,9 @@
     "hairpin_max_angle_rad": 3.7524578917878086,
     "hairpin_max_radius_m": 6.5,
     "hairpin_min_angle_rad": 2.530727415391778,
+    "hard_min_angle_rad": 1.3089969389957472,
     "noise_m": 0.5,
+    "normal_min_angle_rad": 0.5235987755982988,
     "pair_max_angle_rad": 1.8325957145940461,
     "pair_max_gap_m": 2.5,
     "pair_max_separation_m": 12.0,
@@ -119,7 +200,6 @@
     "sigma_m": 0.32,
     "spacing_m": 0.1,
     "straight_max_inv_m": 0.025,
-    "straight_min_m": 3.0,
     "sweeper_min_angle_rad": 0.6108652381980153,
     "sweeper_min_length_m": 5.0,
     "sweeper_min_radius_m": 5.8,
@@ -127,7 +207,7 @@
     "valley_window_m": 1.5,
     "width_spacing_m": 0.5
   },
-  "result_sha256": "6ea455455325e1c32d79be427f0c23a5ec967154e5c8f18c201113cc889222b6",
+  "result_sha256": "6067acd9c262aa959a1c4cf537fb05267e34c3b5311b5e9c64ee9530f3aac4a0",
   "schema_version": "1.0.0",
   "segments": [
     {
@@ -160,7 +240,7 @@
       "peak_abs_curvature_inv_m": 0.42999170305715667,
       "severity": 0.3464492562203022,
       "start_m": 16.099786920644796,
-      "type": "other"
+      "type": "hard_left"
     },
     {
       "absolute_heading_change_rad": 0.00797478661747246,
@@ -192,7 +272,7 @@
       "peak_abs_curvature_inv_m": 0.42959069869730104,
       "severity": 0.3227652712909701,
       "start_m": 33.999550018752984,
-      "type": "other"
+      "type": "left"
     },
     {
       "absolute_heading_change_rad": 0.007724822861580044,
@@ -224,7 +304,7 @@
       "peak_abs_curvature_inv_m": 0.43010313953009505,
       "severity": 0.34219190243725606,
       "start_m": 54.79927473610775,
-      "type": "other"
+      "type": "left"
     },
     {
       "absolute_heading_change_rad": 0.005797327933983888,
@@ -256,7 +336,7 @@
       "peak_abs_curvature_inv_m": 0.42975135845132806,
       "severity": 0.34641980073231615,
       "start_m": 77.29897695440016,
-      "type": "other"
+      "type": "hard_left"
     },
     {
       "absolute_heading_change_rad": 0.008683271849796219,
@@ -288,7 +368,7 @@
       "peak_abs_curvature_inv_m": 0.4300176826050233,
       "severity": 0.33395151049379596,
       "start_m": 97.39871093607472,
-      "type": "other"
+      "type": "left"
     }
   ],
   "severity_definition": "RMS signed curvature (1/m) over uniform source arc-length samples",

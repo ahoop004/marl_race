@@ -10,7 +10,12 @@ import pandas as pd
 from hierarchical.reporting import COLORS
 from utils.characteristics import FEATURES
 
-PALETTE = dict(zip(FEATURES, ['#79bccc','#287b5a','#ad352f','#e1ac36','#7655a3','#919ba5','#dedede']))
+PALETTE = {
+    'straight': '#79bccc', 'sweeper': '#287b5a', 'hairpin': '#ad352f',
+    'chicane': '#e1ac36', 's_curve': '#7655a3',
+    'slight_left': '#86a5ef', 'slight_right': '#eda3bc', 'left': '#3371c4', 'right': '#d44d92',
+    'hard_left': '#243878', 'hard_right': '#8e184a', 'other': '#919ba5', 'unknown': '#dedede',
+}
 plt.rcParams.update({'font.size':9,'axes.spines.top':False,'axes.spines.right':False,
                      'svg.fonttype':'none','axes.titlelocation':'left','axes.titleweight':'bold'})
 
@@ -37,7 +42,9 @@ def spatial(output, identity, data, track, names, layers):
     left.add_collection(LineCollection(edges,colors=colors,linewidths=3))
     left.autoscale()
     left.set_title('Measured geometry')
-    left.legend(handles=[Patch(color=PALETTE[f],label=f) for f in FEATURES],ncol=3,fontsize=7,loc='upper center',
+    present_features = {row['type'] for row in track.segments}.union(labels)
+    left.legend(handles=[Patch(color=PALETTE[f],label=f.replace('_', ' ')) for f in FEATURES if f in present_features],
+                ncol=3,fontsize=7,loc='upper center',
                 bbox_to_anchor=(.5,-.2),frameon=False)
     right.plot(*pts.T,color='#d3d8df',lw=2)
     routed = 'choice' in data

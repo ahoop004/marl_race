@@ -1,5 +1,5 @@
 Spielberg_map
-Schema 1.0.0   Algorithm directed_turns.v2
+Schema 1.0.0   Algorithm directed_turns.v3
 Geometry SHA-256 c8639d8023667bfc35db79d020b6769793c0ad3595852c401161ac231f24a835
 
 Lap 343.62 m
@@ -8,42 +8,60 @@ Mean |κ| 0.060, peak 1.015, RMS 0.124 m⁻¹
 Minimum radius 0.99 m
 Absolute heading change 20.33 rad
 Curvature variation 0.087 m⁻²
-Transitions per 100 m 7.57
+Transitions per 100 m 11.06
 
 Feature      Count   Meters    Share   Mean m    Max m   Mean |κ|   Peak |κ|   Mean sev   Max sev   L/R
 chicane          0     0.00    0.00%        –        –        –        –        –        –   0/0
 hairpin          0     0.00    0.00%        –        –        –        –        –        –   0/0
-other           13   182.96   53.24%   14.074   39.390    0.102    1.015    0.133    0.369   31/26
+hard_left        5    44.49   12.95%    8.898   19.895    0.212    1.015    0.353    0.661   5/0
+hard_right       2    29.49    8.58%   14.746   15.696    0.144    0.259    0.152    0.154   0/2
+left             1     8.90    2.59%    8.898    8.898    0.067    0.122    0.072    0.072   1/0
+other            0     0.00    0.00%        –        –        –        –        –        –   0/0
+right            0     0.00    0.00%        –        –        –        –        –        –   0/0
 s_curve          0     0.00    0.00%        –        –        –        –        –        –   0/0
-straight        13   160.66   46.76%   12.359   50.088    0.011    0.085    0.019    0.056   0/0
+slight_left      8    18.80    5.47%    2.349    3.499    0.064    0.212    0.068    0.094   8/0
+slight_right     3     8.20    2.39%    2.733    3.199    0.054    0.085    0.055    0.059   0/3
+straight        19   233.74   68.02%   12.302   50.088    0.020    0.111    0.022    0.058   0/0
 sweeper          0     0.00    0.00%        –        –        –        –        –        –   0/0
 
 Severity = RMS signed curvature (1/m) over uniform source arc-length samples
 
 Segment       Feature       Start m   End m   Length m   Severity   Directions (* wraps)
 segment_0001  straight       317.22    23.69     50.09      0.010    *
-segment_0002  other           23.69    35.89     12.20      0.204   left
-segment_0003  straight        35.89    45.89     10.00      0.011
-segment_0004  other           45.89    85.28     39.39      0.092   left/right/left/right/left/right/left/right/left/right/left/right/left/right/left/right/left/right/left/right/left
-segment_0005  straight        85.28    89.28      4.00      0.050
-segment_0006  other           89.28   116.47     27.19      0.122   left/right
-segment_0007  straight       116.47   126.27      9.80      0.015
-segment_0008  other          126.27   141.97     15.70      0.150   right
-segment_0009  straight       141.97   148.06      6.10      0.015
-segment_0010  other          148.06   180.46     32.39      0.176   left/right/left/right
-segment_0011  straight       180.46   184.26      3.80      0.056
-segment_0012  other          184.26   191.35      7.10      0.068   left/right/left/right/left/right/left/right
-segment_0013  straight       191.35   219.85     28.49      0.014
-segment_0014  other          219.85   226.85      7.00      0.047   left
-segment_0015  straight       226.85   229.94      3.10      0.007
-segment_0016  other          229.94   242.94     13.00      0.369   right/left/right/left/right/left
-segment_0017  straight       242.94   250.14      7.20      0.022
-segment_0018  other          250.14   268.84     18.70      0.043   left/right/left/right/left/right/left/right
-segment_0019  straight       268.84   281.23     12.40      0.014
-segment_0020  other          281.23   281.83      0.60      0.036   left
-segment_0021  straight       281.83   285.03      3.20      0.006
-segment_0022  other          285.03   285.63      0.60      0.044   left
-segment_0023  straight       285.63   289.93      4.30      0.018
-segment_0024  other          289.93   292.43      2.50      0.034   left
-segment_0025  straight       292.43   310.63     18.20      0.012
-segment_0026  other          310.63   317.22      6.60      0.343   right/left
+segment_0002  slight_left     23.69    25.89      2.20      0.085   left
+segment_0003  straight        25.89    28.29      2.40      0.022
+segment_0004  hard_left       28.29    35.89      7.60      0.255   left
+segment_0005  straight        35.89    45.89     10.00      0.011
+segment_0006  hard_left       45.89    55.49      9.60      0.156   left
+segment_0007  straight        55.49    89.28     33.79      0.058
+segment_0008  left            89.28    98.18      8.90      0.072   left
+segment_0009  straight        98.18    98.78      0.60      0.013
+segment_0010  slight_left     98.78   101.98      3.20      0.094   left
+segment_0011  straight       101.98   102.68      0.70      0.012
+segment_0012  hard_right     102.68   116.47     13.80      0.154   right
+segment_0013  straight       116.47   126.27      9.80      0.015
+segment_0014  hard_right     126.27   141.97     15.70      0.150   right
+segment_0015  straight       141.97   148.06      6.10      0.015
+segment_0016  slight_left    148.06   150.16      2.10      0.045   left
+segment_0017  straight       150.16   153.56      3.40      0.029
+segment_0018  slight_left    153.56   157.06      3.50      0.093   left
+segment_0019  straight       157.06   158.56      1.50      0.021
+segment_0020  hard_left      158.56   178.46     19.90      0.220   left
+segment_0021  straight       178.46   219.85     41.39      0.038
+segment_0022  slight_left    219.85   221.55      1.70      0.058   left
+segment_0023  straight       221.55   224.35      2.80      0.016
+segment_0024  slight_left    224.35   225.55      1.20      0.076   left
+segment_0025  straight       225.55   233.94      8.40      0.037
+segment_0026  slight_left    233.94   236.34      2.40      0.057   left
+segment_0027  straight       236.34   238.94      2.60      0.025
+segment_0028  hard_left      238.94   242.94      4.00      0.661   left
+segment_0029  straight       242.94   260.84     17.90      0.034
+segment_0030  slight_right   260.84   263.24      2.40      0.049   right
+segment_0031  straight       263.24   265.64      2.40      0.023
+segment_0032  slight_right   265.64   268.84      3.20      0.058   right
+segment_0033  straight       268.84   289.93     21.09      0.017
+segment_0034  slight_left    289.93   292.43      2.50      0.034   left
+segment_0035  straight       292.43   310.63     18.20      0.012
+segment_0036  slight_right   310.63   313.22      2.60      0.059   right
+segment_0037  straight       313.22   313.82      0.60      0.013
+segment_0038  hard_left      313.82   317.22      3.40      0.475   left
