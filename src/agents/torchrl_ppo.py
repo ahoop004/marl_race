@@ -73,6 +73,9 @@ class TorchRLPPOAgent(PPOPolicy):
 
     def __init__(self, obs_dim, action_low, action_high, params):
         super().__init__(obs_dim, action_low, action_high, params, training=True)
+        self.minibatches = params.get("minibatches") if self.hierarchical else None
+        if self.minibatches is not None and (type(self.minibatches) is not int or self.minibatches < 1):
+            raise ValueError("minibatches must be a positive integer")
         self.frames_per_batch = int(params.get("frames_per_batch", 256))
         if min(self.n_steps, self.n_epochs, self.batch_size, self.frames_per_batch) < 1:
             raise ValueError("PPO rollout size, epochs, and batch size must be positive")

@@ -130,6 +130,13 @@ def loss_forward(agent, batch, *, group=None, detail=None):
     return loss, row
 
 
+def balanced_sizes(samples, count):
+    """One pass over a permutation, with no empty or discarded tail."""
+    count = min(samples, count)
+    width, extra = divmod(samples, count)
+    return [width + (i < extra) for i in range(count)]
+
+
 def optimize_ppo(agent, data, *, group=None):
     def key(name):
         return (group, name) if group else name
@@ -194,11 +201,16 @@ def optimize_ppo(agent, data, *, group=None):
                       (advantage - advantage.mean()) / (advantage.std(correction=0) + 1e-8))
         if local_samples:
             data[key("advantage")] = normalized
+    partitions = getattr(agent, "minibatches", None)
+    if partitions and execution:
+        raise ValueError("Variable rollouts require single-node PPO")
+    sizes = balanced_sizes(local_samples, partitions) if partitions else None
+    norms = []
     with region("replay_construction") if region else nullcontext():
         replay = (TensorDictReplayBuffer(
             storage=LazyTensorStorage(local_samples, device=agent.device),
             sampler=SamplerWithoutReplacement(drop_last=False),
-            batch_size=None if execution else agent.batch_size,
+            batch_size=None if execution or partitions else agent.batch_size,
         ) if local_samples else None)
     with region("replay_population") if region else nullcontext():
         if replay is not None:
@@ -212,12 +224,13 @@ def optimize_ppo(agent, data, *, group=None):
     minibatches = replay_samples = actor_forwards = 0
     with region("optimizer_loop") if region else nullcontext():
         for _ in range(agent.n_epochs):
-            quotas = (execution.minibatches(local_samples, agent.batch_size) if execution else
+            quotas = ([(n, n) for n in sizes] if partitions else
+                      execution.minibatches(local_samples, agent.batch_size) if execution else
                       ((None, None) for _ in range(math.ceil(local_samples / agent.batch_size))))
             for quota, global_size in quotas:
                 detail = region if minibatches in samples else None
                 def sample():
-                    return replay.sample(batch_size=quota) if execution else replay.sample()
+                    return replay.sample(batch_size=quota) if quota else replay.sample()
                 if execution and not quota:
                     batch = None
                 elif detail:
@@ -258,7 +271,9 @@ def optimize_ppo(agent, data, *, group=None):
                     if execution:
                         execution.finish_backward()
                 with detail("sampled_gradient_clipping") if detail else nullcontext():
-                    torch.nn.utils.clip_grad_norm_(agent._optim_parameters, agent.max_grad_norm)
+                    norm = torch.nn.utils.clip_grad_norm_(agent._optim_parameters, agent.max_grad_norm)
+                    if getattr(agent, "unified_metrics", False):
+                        norms.append(norm.detach())
                 with detail("sampled_optimizer_step") if detail else nullcontext():
                     agent.optimizer.step()
                 rows.append(row)
@@ -290,12 +305,22 @@ def optimize_ppo(agent, data, *, group=None):
             "train/action_saturation": saturation_mean,
             "train/action_std": float(torch.cat(log_stds).clamp(agent.actor.LOG_STD_MIN, agent.actor.LOG_STD_MAX).exp().mean()) if log_stds else 0.0,
         })
+    if sizes:
+        if replay_samples != local_samples * agent.n_epochs:
+            raise RuntimeError("Incomplete variable PPO epoch")
+        metrics.update({"train/minibatch_min": min(sizes), "train/minibatch_max": max(sizes),
+                        "train/minibatches_per_epoch": len(sizes), "train/minibatch_samples": replay_samples})
+    if norms:
+        metrics["train/gradient_norm"] = float(torch.stack(norms).mean())
     agent.step_update_scheduler(len(rows))
     metrics.update(composition_stats)
     if getattr(agent, "hierarchical", None):
         objective = getattr(agent, "entropy_objective", None) or {}
         metrics[_ENTROPY_METRIC + "routing_entropy_coef"] = objective.get("routing_entropy_coef", agent.ent_coef)
         if getattr(distribution, "durations", ()):
+            metrics[_ENTROPY_METRIC + "normalized_duration_entropy"] = (
+                metrics[_ENTROPY_METRIC + "duration_policy_entropy"] / math.log(len(distribution.durations))
+                if len(distribution.durations) > 1 else 0.)
             metrics[_ENTROPY_METRIC + "duration_entropy_coef"] = objective.get("duration_entropy_coef", agent.ent_coef)
         metrics.pop("train/action_std", None)
         metrics.pop("train/action_saturation", None)

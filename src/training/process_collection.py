@@ -373,7 +373,9 @@ class RaceEnvFactory:
             if unified:
                 params = scenario["training_defaults"]
                 reports.batch_index = 0
-                reports.batches_per_update = params["n_steps"] // params["frames_per_batch"]
+                # Variable updates may end at any synchronous wave.
+                reports.batches_per_update = (1 if env.hierarchical else
+                                              params["n_steps"] // params["frames_per_batch"])
                 reports.resume_rng = self.recovery["rng"] if self.recovery else None
                 env.configure(scenario, reports, seed, self.recovery["slots"][environment_id] if self.recovery else None)
             reports.worker_id = self.worker
@@ -398,7 +400,8 @@ class RecoverableRaceEnv(NativeRaceTorchRLEnv):
         self.recovery = recovery
         self.reporter = reports
         self.exposure = Counter()
-        self.actions = torch.empty((scenario["environment"]["max_steps"], 1, 2))
+        self.actions = torch.empty((scenario["environment"]["max_steps"], 1, self.action_width),
+                                   dtype=torch.int64 if self.categorical else torch.float32)
         if recovery:
             reports.reports.next_episode = recovery["episode"]
             self.environment_episode = reports.reports.environment_episode = recovery["local"] - 1
@@ -426,10 +429,10 @@ class RecoverableRaceEnv(NativeRaceTorchRLEnv):
     def _step(self, tensordict):
         bundle = self.schedule.active_bundle
         self.exposure[bundle, "episodes"] += int(not self.action_count)
-        self.exposure[bundle, "steps"] += 1
         self.actions[self.action_count].copy_(tensordict["agents", "action"])
         self.action_count += 1
         output = super()._step(tensordict)
+        self.exposure[bundle, "steps"] += self.last_step.ll_decisions
         if self.snapshot.episode_done:
             self.exposure[bundle, "laps"] += int(self.reporter.reports.last_info["car_0"].get("lap_count", 0))
         return output

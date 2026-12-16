@@ -53,20 +53,30 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     phase = scenario.get("phase2")
     if phase and not unified:
         raise ValueError("Phase 2 requires the unified protocol")
+    pipeline = scenario.get("pipeline")
     if unified:
         p = scenario["training_defaults"]
         slots = exp_cfg["parallel_envs"] * exp_cfg["envs_per_worker"]
         if (slots < 2 or exp_cfg["collection_backend"] != "process" or distributed
                 or p["frames_per_batch"] % slots or p["n_steps"] % p["frames_per_batch"]
-                or total_steps % p["n_steps"] or p["n_steps"] % p["batch_size"]):
+                or (not hierarchy.get("rollout_ll_steps")
+                    and (total_steps % p["n_steps"] or p["n_steps"] % p["batch_size"]))):
             raise ValueError("Unified PPO needs aligned grouped process collection and whole updates")
         if phase:
             from application.phase2 import pinned_source
             source = Path(scenario["adaptation"]["checkpoint"])
-            if (source.name != "source.pt" or source.parent.name != phase["id"]
-                    or getattr(args, "pretrained_actor", None) or not phase["source_sha256"]):
-                raise ValueError("Use launch_experiment.py with a pinned Phase 2 root")
-            backbone = pinned_source(source.parent.parent)
+            if pipeline:
+                if source.name != "p0.pt" or source.parent.name != "pin" or str(source) != args.checkpoint:
+                    raise ValueError("V2 transfer requires the immutable P0 snapshot")
+                backbone = read_checkpoint(source)
+                base = backbone["metadata"]["configuration"]["pipeline"]
+                if base["experiment"] != "P0" or base["preset_sha256"] != pipeline["preset_sha256"]:
+                    raise ValueError("Invalid V2 backbone provenance")
+            else:
+                if (source.name != "source.pt" or source.parent.name != phase["id"]
+                        or getattr(args, "pretrained_actor", None) or not phase["source_sha256"]):
+                    raise ValueError("Use launch_experiment.py with a pinned Phase 2 root")
+                backbone = pinned_source(source.parent.parent)
             if backbone["_identity"]["sha256"] != phase["source_sha256"]:
                 raise ValueError("Phase 2 P0 identity changed")
         elif args.checkpoint or getattr(args, "pretrained_actor", None) or scenario["adaptation"]["mode"] != "scratch":
@@ -363,6 +373,9 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         "no_cuda_sync": not exp_cfg.get("measure_cuda_sync", False),
         "num_sub_threads": exp_cfg.get("torch_threads", 1),
     }
+    if hierarchy.get("rollout_ll_steps"):
+        provenance["collector"].update(learning_sample_unit="executed_ll_decisions",
+                                       minibatches=p["minibatches"])
     # TorchRL reads this at import time; set WEIGHT_SYNC_TIMEOUT in the launch
     # environment, never as a Hydra override after imports have already run.
     from torchrl._utils import WEIGHT_SYNC_TIMEOUT
@@ -420,7 +433,7 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
                 resources.callback(background.close)
                 evaluator = None
                 validation_episodes = resolve_evaluation_protocol(scenario, "selection")["episodes"]
-                if not phase:
+                if not phase and not pipeline:
                     # Preserve the historical budget field in pre-Phase 2 snapshots.
                     episodes = validation_episodes
                 console.print_info(f"Selection evaluation: {validation_episodes} fixed-seed races in a background process "

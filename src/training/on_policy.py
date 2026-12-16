@@ -1287,6 +1287,12 @@ class OnPolicyTrainer:
                     "perf/collection_seconds": max(0.0, update_started - collection_started - (
                         sum(self.service_seconds.values()) - collection_service_seconds)),
                 })
+                if (getattr(self.agent, "hierarchical", None) or {}).get("rollout_ll_steps"):
+                    if (updated["train/rollout_steps"] != decisions - update_environment_steps
+                            or updated["train/rollout_agent_samples"] != samples - update_agent_steps):
+                        raise RuntimeError("HL batch counters disagree with the collected rollout")
+                    updated["hierarchical/rollout_ll_steps"] = updated["train/rollout_steps"]
+                    updated["hierarchical/rollout_hl_samples"] = updated["train/rollout_agent_samples"]
                 if process:
                     frames = (int(self.distributed.sum(self._last_collection_batch_frames))
                               if self.distributed else self._last_collection_batch_frames)
@@ -1545,8 +1551,12 @@ class OnPolicyTrainer:
                     if getattr(self.agent, "hierarchical", None):
                         self._last_batch_ll_decisions = self._rate_counters()[0] - batch_ll_start
                         self._batch_ll_since_update.append(self._last_batch_ll_decisions)
-                    ready = ((self._global_pending_steps if self.distributed else self._pending_learning_steps)
-                             >= self.agent.n_steps or self.collection_budget_reached())
+                    target = (getattr(self.agent, "hierarchical", None) or {}).get("rollout_ll_steps")
+                    if target:
+                        ready = sum(self._batch_ll_since_update) >= target
+                    else:
+                        ready = (self._global_pending_steps if self.distributed else self._pending_learning_steps) >= self.agent.n_steps
+                    ready = ready or self.collection_budget_reached()
                     if ready and (pending or self.distributed):
                         prepare_started = time.perf_counter()
                         with self.measure_boundary("trajectory_reconstruction"):

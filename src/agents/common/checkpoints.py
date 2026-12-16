@@ -510,6 +510,8 @@ def optimization_contract(policy):
     entropy = getattr(policy, "entropy_objective", None)
     return {**{key: getattr(policy, key) for key in names},
             "min_rollout_steps": getattr(policy, "min_rollout_steps", 1),
+            **({"minibatches": policy.minibatches, "rollout_ll_steps": policy.hierarchical["rollout_ll_steps"]}
+               if getattr(policy, "minibatches", None) else {}),
             **({"entropy_objective": entropy} if entropy else {}),
             **({key: getattr(policy, key) for key in ("reward_mode", "team_return_mode", "team_reward_reduction")}
                if hasattr(policy, "reward_mode") else {})}
