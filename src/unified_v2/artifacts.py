@@ -31,10 +31,15 @@ def inspect_run(out, config):
     history = [json.loads(line) for line in (out / 'evaluation_history.jsonl').read_text().splitlines()]
     summary = read(out / 'run_summary.json')
     actual = summary['environment_steps']
+    stop = None
+    if config.get('continual'):
+        from unified_v2.baselines import outcome
+
+        stop = outcome(config['continual'], read(out / 'continual_results.json'), actual, budget)
     h = config.get('hierarchical', {})
     bound = config['pipeline']['slots'] * max(h.get('duration_choices', [h.get('interval', 1)]))
     if (
-        not budget <= actual < budget + (bound if h else 1)
+        (stop != 'all_mastered' and not budget <= actual < budget + (bound if h else 1))
         or history[0]['environment_steps'] != 0
         or history[-1]['environment_steps'] != actual
         or not all(a['environment_steps'] < b['environment_steps'] for a, b in zip(history, history[1:]))
@@ -53,7 +58,9 @@ def inspect_run(out, config):
             or event['run_id'] != config['_launch']['run_id']
             or event['evaluation_protocol']['seeds'] != list(range(v['seed'], v['seed'] + v['episodes']))
             or set(event['per_map']) != set(config['maps']['selection'])
-            or any(row['episodes'] * len(event['per_map']) != v['episodes'] for row in event['per_map'].values())
+            or any(
+                row['episodes'] * len(event['per_map']) != v['episodes'] for row in event['per_map'].values()
+            )
         ):
             raise ValueError('Invalid selection history or map coverage')
         if improved:
@@ -67,7 +74,9 @@ def inspect_run(out, config):
         'evaluation_history.jsonl',
         'run_summary.json',
     ]
-    required.extend(f'step_{n}.pt' for n in config['checkpoint']['milestones'])
+    if stop:
+        required.append('continual_results.json')
+    required.extend(f'step_{n}.pt' for n in config['checkpoint']['milestones'] if n <= actual)
     hashes = {f: sha(out / f) for f in required}
     for f in {'best.pt', 'final.pt'}:
         ckpt = read_checkpoint(out / f)
@@ -92,10 +101,12 @@ def inspect_run(out, config):
                     'maps',
                     'agents',
                     'hierarchical',
+                    'continual',
                 )
             )
             or provenance['seed'] != config['experiment']['seed']
-            or provenance['map_split'] != dict(train=config['maps']['train'], eval=config['maps']['selection'])
+            or provenance['map_split']
+            != dict(train=config['maps']['train'], eval=config['maps']['selection'])
             or m['progress']['environment_steps'] != selection['environment_steps']
             or selection != (history[-1] if f == 'final.pt' else winner)
             or set(selection['per_map']) != set(config['maps']['selection'])
@@ -111,7 +122,8 @@ def inspect_run(out, config):
             ):
                 raise ValueError('Wrong P0 or adaptation')
             if a['lora'] and any(
-                a['lora'][k] != config['adaptation']['lora'][k] for k in ('rank', 'alpha', 'mode', 'train_log_std')
+                a['lora'][k] != config['adaptation']['lora'][k]
+                for k in ('rank', 'alpha', 'mode', 'train_log_std')
             ):
                 raise ValueError('LoRA contract changed')
         if f == name:
@@ -141,7 +153,8 @@ def inspect_run(out, config):
         output=str(out),
         completed_steps=actual,
         target=budget,
-        overshoot=actual - budget,
+        overshoot=max(0, actual - budget),
+        stop_reason=stop,
         checkpoint=name,
         sha256=hashes[name],
         files=hashes,

@@ -66,7 +66,12 @@ def matrix(spec):
                 ['bank'] if frozen else [name],
                 policy=name,
             )
-    add('analysis', 'analysis', 'analysis', [i for i, j in jobs.items() if j['kind'] in ('selector', 'evaluate')])
+    add(
+        'analysis',
+        'analysis',
+        'analysis',
+        [i for i, j in jobs.items() if j['kind'] in ('selector', 'evaluate')],
+    )
     return jobs
 
 
@@ -78,12 +83,12 @@ def export(root, directory, name):
     write(root / 'preset.json', dict(source=source, sha256=digest(source)), freeze=True)
 
 
-def check_maps(c):
+def check_maps(c, checkout=REPO):
     maps = c['maps']
     env = c['environment']
     root = Path(env['map_dir'])
     if (
-        root.resolve() != (REPO / 'maps_generated').resolve()
+        root.resolve() != (checkout / 'maps_generated').resolve()
         or sha(root / 'manifest.json') != maps['manifest_sha256']
     ):
         raise ValueError('Changed generated map manifest')
@@ -108,6 +113,18 @@ def scenario(plan, job):
         options = v[key]
         return options.get(name, options.get(family, options['default']))
 
+    from unified_v2.baselines import STRICT
+
+    if name in STRICT:
+        c['continual'] = deepcopy(plan['curriculum'])
+        c['continual']['rehearsal'] = 0.2 if name in ('P10', 'P12') else 0.0
+        env['epoch_shuffle'] = False
+        c['wandb']['logging']['metrics'] += [
+            'cl/mastered',
+            'cl/gate_completion',
+            'cl/streak',
+            'cl/budget_exhausted',
+        ]
     if name == 'P0':
         maps.update(train=['circle_map'], selection=['circle_map'], root=str(REPO / 'maps'))
         env.update(map_dir=maps['root'], epoch_shuffle=False)
@@ -160,11 +177,15 @@ def scenario(plan, job):
             progress_unit='environment_steps',
             update_version='torchrl-ppo-v1',
         )
-        c['algorithm'].update(params=p, optimizer=h['optimizer'], optimizer_kwargs=h.get('optimizer_kwargs', {}))
+        c['algorithm'].update(
+            params=p, optimizer=h['optimizer'], optimizer_kwargs=h.get('optimizer_kwargs', {})
+        )
         c['training_defaults'] = dict(p, device='cpu', collection_device='cpu')
         hierarchy['rollout_ll_steps'] = p['n_steps']
     run += f'-s{seed}'
-    maps['available'] = env['map_bundles'] = maps['train'] + maps['selection'] if name != 'P0' else maps['train']
+    maps['available'] = env['map_bundles'] = (
+        maps['train'] + maps['selection'] if name != 'P0' else maps['train']
+    )
     env.update(map_bundles_train=maps['train'], map_bundles_eval=maps['selection'])
     c['paths'].update(pretrained_checkpoint=c['adaptation']['checkpoint'], output_root=str(root))
     c['diagnostics'].update(evaluation_traces=v['traces'], format=v['format'])
@@ -228,6 +249,22 @@ def scenario(plan, job):
 
 
 def validate(c):
+    from unified_v2.baselines import STRICT
+
+    name = c['pipeline']['experiment']
+    cl = c.get('continual')
+    if bool(cl) != (name in STRICT) or (
+        cl
+        and (
+            not cl['gate']['strict']
+            or cl['gate']['cap'] is not None
+            or cl['rehearsal'] != (0.2 if name in ('P10', 'P12') else 0.0)
+            or len(cl['tasks']) != 40
+            or {t['bundle'] for t in cl['tasks']} != set(c['maps']['train'])
+            or c['environment']['epoch_shuffle']
+        )
+    ):
+        raise ValueError('Invalid strict baseline')
     validate_experiment_scenario(c)
     p, e, v, env = (c[k] for k in ('training_defaults', 'experiment', 'evaluation', 'environment'))
     if not c.get('hierarchical') and (
@@ -242,7 +279,6 @@ def validate(c):
         or v['episodes'] % len(c['maps']['selection'])
         or c['maps'].get('final_test')
         or v['final_test']
-        or c.get('continual')
         or c['pipeline']['checkpoint'] not in ('best', 'final')
         or p['gamma'] != 0.999
         or env['timestep'] * env['action_repeat'] != 0.05

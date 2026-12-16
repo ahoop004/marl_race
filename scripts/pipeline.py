@@ -20,6 +20,7 @@ HOST = (
     'dependencies',
     'resources',
     'update-scheduler',
+    'add-baselines',
     'eligible',
     'estimate',
     'dry-run',
@@ -76,6 +77,13 @@ def main():
     action = args.action
     if args.controller_only and action != 'reconcile':
         parser.error('--controller-only requires reconcile')
+    if action == 'add-baselines':
+        from unified_v2.baselines import install
+
+        if not args.root or not (args.dry_run or args.apply) or args.rollback:
+            parser.error('Use add-baselines --root ROOT (--dry-run | --apply)')
+        print(json.dumps(install(args.root.resolve(), args.apply), indent=2))
+        return
     if action == 'update-scheduler':
         from unified_v2.policy import update
 
@@ -153,6 +161,9 @@ def main():
 
             from unified_v2.analysis import report
 
+            from unified_v2.baselines import expand
+
+            expand(plan, state)
             print(report(state, root / 'reports' / datetime.now().strftime('%Y%m%d-%H%M%S'))['output'])
             return
         from launch_experiment import source_code_sha256
@@ -201,6 +212,9 @@ def main():
             show(report)
         return
     plan, state = load(root)
+    from unified_v2.baselines import expand
+
+    plan = expand(plan, state)
     jobs = state['jobs']
     if args.partition and set(args.partition) - plan['spec']['scheduler']['partitions'].keys():
         parser.error('Unknown partition')

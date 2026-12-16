@@ -20,6 +20,11 @@ OPERATIONAL_FILES = {
     'src/unified_v2/policy.py',
     'src/unified_v2/slurm.py',
 }
+# Admit only the reviewed extension. Never allow arbitrary worker or plan edits.
+BASELINE_FILES = {
+    'src/unified_v2/' + n + '.py' for n in ('analysis', 'artifacts', 'plan', 'baselines', 'worker')
+}
+BASELINE_SHA256 = 'bc2bc020950427fc2a41438ba9a96e9f8b0233bbf391be2fb5557d6a7d1fde47'
 SOURCE_PATHS = ('run.py', 'src', 'scripts', 'configs', 'scenarios', 'maps', 'maps_generated')
 
 
@@ -65,6 +70,12 @@ def verify_sources(plan):
     revision = git(REPO, 'rev-parse', 'HEAD')
     changed = git(REPO, 'diff', '--no-renames', '--name-only', original, revision, '--', *SOURCE_PATHS)
     unexpected = set(changed.splitlines()) - OPERATIONAL_FILES
+    if (
+        unexpected == BASELINE_FILES
+        and digest({path: hashlib.sha256((REPO / path).read_bytes()).hexdigest() for path in BASELINE_FILES})
+        == BASELINE_SHA256
+    ):
+        unexpected.clear()
     if unexpected:
         raise ValueError(f'Non-scheduler source drift: {sorted(unexpected)}')
     preset = read(Path(plan['root']) / 'preset.json')
@@ -141,7 +152,7 @@ def history(plan, path):
 def update(root, candidate, *, apply=False, rollback=False, reason=None):
     """One atomic replacement publishes the complete audit and its active policy together."""
     with locked(root):
-        plan, _ = load(root)
+        plan, state = load(root)
         binding = verify_sources(plan)
         path = root / FILE
         entries = history(plan, path)
@@ -177,6 +188,8 @@ def update(root, candidate, *, apply=False, rollback=False, reason=None):
             bool(entry['changes']) or not entries or any(entries[-1][k] != v for k, v in binding.items())
         )
         if apply and changed:
+            if entries and entries[-1]['scheduler_repo'] != binding['scheduler_repo'] and not state['paused']:
+                raise ValueError('Pause submissions before switching scheduler worktrees')
             write(path, dict(version=1, plan_sha256=digest(plan), history=[*entries, entry]))
         return dict(entry, changed=changed, applied=apply and changed, plan_sha256=digest(plan))
 

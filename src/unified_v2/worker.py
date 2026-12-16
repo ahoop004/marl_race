@@ -53,7 +53,14 @@ def train(out, c, resume):
         if prior['_launch'] != c['_launch'] or prior.get('hierarchical') != c.get('hierarchical'):
             raise ValueError('Recovery would change scientific settings or bank')
         # Work on copies. A failed recovery cannot damage the original journal.
-        for pattern in ('*.pt', '*.jsonl', '*.csv', '.evaluation_pending', 'routing'):
+        for pattern in (
+            '*.pt',
+            '*.jsonl',
+            '*.csv',
+            '.evaluation_pending',
+            'routing',
+            'continual_results.json',
+        ):
             for path in old.glob(pattern):
                 if path.name in ('telemetry.jsonl', 'latest.pt'):
                     continue
@@ -119,7 +126,12 @@ def benchmark(plan, jobs, job, profile):
 def execute(root, name, token):
     from launch_experiment import source_code_sha256
 
+    from unified_v2.baselines import expand
+    from unified_v2.policy import execution_repo
+
     plan, state = load(root)
+    plan = expand(plan, state)
+    extension = name in plan.get('baseline_ids', ())
     jobs = state['jobs']
     job = jobs[name]
     a = job['attempts'][-1]
@@ -140,10 +152,10 @@ def execute(root, name, token):
             p['partition'] != os.environ['SLURM_JOB_PARTITION']
             or p['cpus'] != int(os.environ['SLURM_CPUS_PER_TASK'])
             or len(os.sched_getaffinity(0)) < p['cpus']
-            or source_code_sha256() != plan['code']
+            or source_code_sha256() != plan['baseline_code' if extension else 'code']
         ):
             raise ValueError('Allocation or frozen training code changed')
-        check_maps(plan['base'])
+        check_maps(plan['base'], execution_repo(plan) if extension else REPO)
         torch.set_num_threads(1)
         hardware = dict(
             node=socket.gethostname(),
@@ -167,7 +179,10 @@ def execute(root, name, token):
         hardware['started'] = started
         write(out / 'hardware.json', hardware, freeze=True)
         for parent in job['depends']:
-            if jobs[parent]['state'] != 'completed' or jobs[parent]['result']['files'] != job['sources'][parent]:
+            if (
+                jobs[parent]['state'] != 'completed'
+                or jobs[parent]['result']['files'] != job['sources'][parent]
+            ):
                 raise ValueError('Unverified dependency')
             verify(jobs[parent]['result'])
         kind = job['kind']
