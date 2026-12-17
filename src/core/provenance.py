@@ -179,6 +179,11 @@ def behavior_contracts(scenario: Mapping[str, Any]) -> dict:
     from physics.laser_models import MAP_LIDAR_VERSION
     section = scenario.get("environment", {}).get("section")
     contracts = {}
+    if hierarchy.get("behavioral_manifest"):
+        from utils.artifacts import json_digest
+        contracts["behavioral_bank"] = hierarchy["bank"]["digest"]
+        contracts["selector_sha256"] = json_digest({k: v for k, v in hierarchy.items()
+                                                   if k not in ("bank", "behavioral_manifest")})
     if section:
         from env.sections import inventory
         contracts["section"] = dict(section, manifest_sha256=inventory(section["manifest"]).digest)

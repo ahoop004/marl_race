@@ -10,116 +10,183 @@ On the 24 frozen P1 selection maps, the cached curvature arrays matched the orig
 
 The checkpoint field `metadata.contracts.observations.car_0.contract.track_preview` stores `points=20`, `spacing=0.5` and `geometry_spacing=0.3` in metres for both spacings. Start a fresh P0 and P1 for this protocol. Keep earlier 6 m runs and pins in separate roots.
 
-For future G1 and H1 configurations, include `- /preview: behavioral` after the hierarchical defaults, or compose the existing hierarchical scenario with `+preview=behavioral`. This sets the geometric selector to the same 10 m horizon with zero speed anticipation and disables the extra high-level preview. Supply a bank trained with this observation contract. The historical default bank uses the old contract.
+## Wahab runbook
 
-## Configuration and submission preview
+Use Bash from the clean repository root. Keep the same absolute checkout and commit on shared storage. The optional Parquet export needs PyArrow. JSONL and static analysis work without it. Use the existing training W&B environment. Direct Slurm logs into the ignored output directory to keep Git provenance clean.
+
+### Preflight and seed selection
 
 ```bash
+git status --short
+git rev-parse HEAD
 sinfo -p reserved-q1wang -o '%P %G %c %m %l'
 sacctmgr -n show assoc where user="$USER" format=account,partition,qos
+export MARL_RUNTIME=crun VENV="$HOME/envs/marl-race" WEIGHT_SYNC_TIMEOUT=900
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+unset RESUME SOURCE_CHECKPOINT SEED WORKERS ENVS_PER_WORKER RESERVED_CPUS EVALUATION_WORKERS PREFLIGHT_ONLY
+base="$PWD/outputs/ppo-behavioral-v1"
+mkdir -p "$base/logs"
+df -h "$base"
+quota -s
+seed=42
+root="$base/seed-$seed"
+pin="$root/P0.pt"
 rt=(bash scripts/hpc/runtime.sh python)
-root="$PWD/outputs/ppo-behavioral-v1"
-gpu=(--partition=reserved-q1wang --account=q1wang --qos=q1wang --nodes=1 --ntasks=1 --cpus-per-task=30 --gpus-per-task=l40s:1)
+stage=(scripts/behavioral.py --base "$base" --seed "$seed")
+site=(--partition=reserved-q1wang --account=q1wang --qos=q1wang --nodes=1 --ntasks=1)
+gpu=("${site[@]}" --cpus-per-task=30 --gpus-per-task=l40s:1 --mem=112G --output="$base/logs/%x-%j.out" --error="$base/logs/%x-%j.err")
+cpu=(srun "${site[@]}" --cpus-per-task=2 --mem=12G --time=02:00:00)
 batch=scripts/hpc/experiment.sbatch
 p0=configs/scenarios/ppo_behavioral_p0.yaml
 p1=configs/scenarios/ppo_behavioral_p1.yaml
 section=configs/scenarios/ppo_behavioral_section.yaml
+h1=configs/scenarios/ppo_behavioral_h1.yaml
 skills=(A B S T R)
-unset RESUME SOURCE_CHECKPOINT SEED WORKERS ENVS_PER_WORKER RESERVED_CPUS EVALUATION_WORKERS PREFLIGHT_ONLY
-for id in P0 P1; do
-  file=configs/scenarios/ppo_behavioral_${id,,}.yaml
+"${rt[@]}" -c 'import sys,torch,torchrl,scipy,matplotlib; print(sys.version,torch.__version__,torchrl.__version__)'
+for file in "$p0" "$p1" "$section"; do
   "${rt[@]}" run.py --scenario "$file" --resolve-config
-  "${rt[@]}" scripts/launch_experiment.py --scenario "$file" --root "$root/$id-s42" --plan --plan-cpus 30
-  SCENARIO="$file" RUN_ROOT="$root/$id-s42" sbatch --test-only "${gpu[@]}" "$batch"
 done
+for id in P0 P1; do
+  "${rt[@]}" scripts/launch_experiment.py --scenario "configs/scenarios/ppo_behavioral_${id,,}.yaml" --seed "$seed" --root "$root/$id" --plan --plan-cpus 30
+done
+```
+
+Run these two operations once for the whole experiment. Diagnose uses 24 training maps. Optional limited calibration uses `diagnose --split selection`. Freeze performs real rolling resets without running policies. The protocol records trial seeds, assignments, physical state and actuator digests, the inventory hash, G1 settings and the checkout revision. Never replace a frozen file in place.
+
+```bash
+"${cpu[@]}" "${rt[@]}" "${stage[@]}" diagnose > "$base/diagnostic.json"
+"${cpu[@]}" "${rt[@]}" "${stage[@]}" freeze
+```
+
+Repeat the setup block with seed 43 or 44 for replications. Reuse the common protocol. Keep each training run independent.
+
+### Backbone and randomized PPO
+
+```bash
+SEED="$seed" SCENARIO="$p0" RUN_ROOT="$root/P0" sbatch "${gpu[@]}" -J "P0-s$seed" "$batch"
+SEED="$seed" SCENARIO="$p1" RUN_ROOT="$root/P1" sbatch "${gpu[@]}" -J "P1-s$seed" "$batch"
+```
+
+After P0 completes, pin its selected checkpoint and run the five validation controls. P1 may continue independently. The pin is a hard link and a JSON receipt.
+
+```bash
+"${rt[@]}" -m application.behavioral "$root/P0/train" "$pin"
 for skill in "${skills[@]}"; do
-  "${rt[@]}" run.py --scenario "$section" --resolve-config --set environment.section.skill="$skill"
+  "${cpu[@]}" "${rt[@]}" run.py --scenario "$section" --eval --eval-protocol selection --checkpoint "$pin" \
+    --set paths.pretrained_checkpoint="$pin" --set experiment.seed="$seed" --set environment.section.skill="$skill" \
+    --set evaluation.episodes=100 --set execution.params.device=cpu --output-dir "$root/calibration/$skill"
 done
 ```
 
-P1 uses the ordered subset in `configs/evaluation/behavioral_selection.yaml`. The selection spans difficulty and width extremes, both windings, opposing turns and linked maneuvers. Map index i uses seed 10042 + i. Selection uses nominal friction. Reserve the 89 × 3 final cases until after selection. The historical `ppo_section_lora.yaml` remains the legacy smoke fixture. Use the behavioral wrapper for every specialist.
-
-## Independent submissions
+### Specialists and bank
 
 ```bash
-SCENARIO="$p0" RUN_ROOT="$root/P0-s42" sbatch "${gpu[@]}" --job-name=P0-s42 "$batch"
-SCENARIO="$p1" RUN_ROOT="$root/P1-s42" sbatch "${gpu[@]}" --job-name=P1-s42 "$batch"
+for i in "${!skills[@]}"; do
+  id=L$((i+1))
+  args=(--set environment.section.skill="${skills[i]}")
+  "${rt[@]}" scripts/launch_experiment.py --scenario "$section" --root "$root/$id" --seed "$seed" --source "$pin" --plan --plan-cpus 30 "${args[@]}" &&
+  SEED="$seed" SCENARIO="$section" SOURCE_CHECKPOINT="$pin" RUN_ROOT="$root/$id" sbatch "${gpu[@]}" -J "$id-s$seed" "$batch" "${args[@]}"
+done
 ```
 
-## Status and recovery
-
-Set `id` to any of P0, P1 or L1 through L5. Status is available after the manifest is written. Use the last command only after the previous allocation ends with unfinished work.
+Optional example for a completed L1 requiring another ten updates. Choose extensions on validation data before freezing the bank. This forks optimizer and worker state into a new directory and selects among additional validations only. Include `--extended L1` on both assemble and validate if used. The cost summary counts the full cumulative step budget.
 
 ```bash
-id=P1
+pt="$root/L1/train/latest.pt"
+SEED="$seed" SCENARIO="$section" SOURCE_CHECKPOINT="$pin" RUN_ROOT="$root/L1-extended" sbatch "${gpu[@]}" -J "L1-more-s$seed" "$batch" \
+  --set environment.section.skill=A --set experiment.extend_from="$pt" --set experiment.extend_sha256="$(sha256sum "$pt" | cut -d' ' -f1)" --set experiment.total_steps=1843200
+```
+
+After the five specialists finish, assemble once. The behavioral-bank.v1 manifest stores ordered checkpoint references, SHA-256 values, configuration fingerprints, selected and consumed steps, revision, training seed, inventory and backbone identity. Keep all referenced files in place.
+
+```bash
+"${cpu[@]}" "${rt[@]}" "${stage[@]}" assemble
+"${rt[@]}" "${stage[@]}" inspect
+"${cpu[@]}" "${rt[@]}" "${stage[@]}" validate
+"${rt[@]}" run.py --scenario "$h1" --set experiment.seed="$seed" --resolve-config
+"${rt[@]}" scripts/launch_experiment.py --scenario "$h1" --seed "$seed" --root "$root/H1" --plan --plan-cpus 30
+SEED="$seed" SCENARIO="$h1" RUN_ROOT="$root/H1" sbatch "${gpu[@]}" -J "H1-s$seed" "$batch"
+```
+
+### Status and recovery
+
+Choose the interrupted ID. Submit the last line only after the previous allocation ends. Recovery uses the original launch manifest.
+
+```bash
+id=H1
 squeue -u "$USER"
-"${rt[@]}" scripts/launch_experiment.py --root "$root/$id-s42" --status
-RUN_ROOT="$root/$id-s42" RESUME=1 sbatch "${gpu[@]}" --job-name="$id-s42" "$batch"
+"${rt[@]}" "${stage[@]}" status
+"${rt[@]}" scripts/launch_experiment.py --root "$root/$id" --status
+RESUME=1 RUN_ROOT="$root/$id" sbatch "${gpu[@]}" -J "$id-s$seed" "$batch"
 ```
 
-## Pin and calibrate
+### Final evaluation and analysis
 
-After P0 finishes, pin once. The hard link and JSON record are shared across all five runs. P1 may still be running. Run evaluation on a compute allocation.
+After training and validation choices are closed, submit four independent CPU jobs. A covers sections, B covers continuations, C covers flat laps and D covers hierarchical laps. To resume, rerun just the affected group with identical flags. Each journal has a single writer, checksums and a frozen identity. A torn last line is discarded on recovery. Use `--traces` on C and D for three nominated starts or omit it on both. Extra G0 realizations use `--group D --routing-rep 1` and stay outside the primary analysis.
 
 ```bash
-PYTHONPATH=src "${rt[@]}" -m application.behavioral "$root/P0-s42/train" "$root/P0.pt"
-for skill in "${skills[@]}"; do
-  "${rt[@]}" run.py --scenario "$section" --eval --eval-protocol selection --checkpoint "$root/P0.pt" \
-    --set environment.section.skill="$skill" --set evaluation.episodes=100 --set execution.params.device=cpu \
-    --output-dir "$root/calibration/P0-s42/$skill"
+for group in A B C D; do
+  sbatch "${site[@]}" --cpus-per-task=2 --mem=12G --time=1-00:00:00 -J "eval-$group-s$seed" \
+    --output="$base/logs/%x-%j.out" --error="$base/logs/%x-%j.err" \
+    --wrap="bash scripts/hpc/runtime.sh python scripts/behavioral.py evaluate --seed $seed --group $group --traces"
 done
 ```
 
-## Throughput check
-
-Inside a one-GPU, 30-CPU allocation, run P0 and P1 independently as needed. The section benchmark uses acceleration and requires the pin. Each layout runs two updates with evaluation disabled. Append `--dry-run` to preview commands. For detailed timing use `--profile` with a fresh output root. Compare steady decisions/s, worker startup and peak RSS, collection and optimizer times, and profiled reset time including map loads and cache misses. GPU samples are device-wide where available.
+After all four finish, check completeness, create static results and archive summaries. Optional `--wandb` on aggregate logs one summary. Keep original checkpoints and the seed roots for recovery.
 
 ```bash
-export WEIGHT_SYNC_TIMEOUT=900
-for work in p0 p1 section; do
-  "${rt[@]}" scripts/benchmark_collection.py --config configs/behavioral_collection.json \
-    --algorithm "$work" --matrix layouts --output-root "$root/bench-$SLURM_JOB_ID"
-done
+"${rt[@]}" "${stage[@]}" status
+"${cpu[@]}" "${rt[@]}" "${stage[@]}" aggregate
+(cd "$base" && tar -czf "results-s$seed.tgz" protocol.json diagnostic.json "seed-$seed"/{P0.json,bank,evaluation,analysis} "seed-$seed"/*/train/{run_summary.json,evaluation_history.jsonl,update_metrics.csv})
 ```
 
-## Specialist previews, submissions and comparison
+For portable shell glob expansion, package from inside the experiment directory. After all replications, combine only completed seeds.
 
 ```bash
-for i in "${!skills[@]}"; do
-  run="$root/L$((i+1))-s42"
-  skill="${skills[i]}"
-  "${rt[@]}" scripts/launch_experiment.py --scenario "$section" --root "$run" --plan --plan-cpus 30 --set environment.section.skill="$skill"
-  SCENARIO="$section" RUN_ROOT="$run" sbatch --test-only "${gpu[@]}" "$batch" --set environment.section.skill="$skill"
-done
+"${cpu[@]}" "${rt[@]}" "${stage[@]}" aggregate --seeds 42 43 44
+(cd "$base" && tar -czf results-all.tgz protocol.json diagnostic.json analysis-42-43-44 seed-*/{P0.json,bank,evaluation,analysis} seed-*/*/train/{run_summary.json,evaluation_history.jsonl,update_metrics.csv})
 ```
 
-After reviewing the plans, submit independently.
+## Interpretation and checks
 
-```bash
-for i in "${!skills[@]}"; do
-  id=L$((i+1))-s42
-  SCENARIO="$section" RUN_ROOT="$root/$id" sbatch "${gpu[@]}" --job-name="$id" "$batch" --set environment.section.skill="${skills[i]}"
-done
-```
+Run `bash scripts/smoke_behavioral.sh` from the repository in a local Python 3.12 environment. It creates a new temporary directory, hides CUDA and disables training dashboards. The miniature budgets (16, 32 and 80) and single-map selection fixture are only for integration. The test reopens H1 from a worker checkpoint, revalidates the frozen bank and reruns D to check idempotence. The full protocol runs only resets during freeze.
 
-After training, compare each selected specialist against its matched P0 report. Check that the corresponding protocol and source digests match.
+### Routing and learning
 
-```bash
-for i in "${!skills[@]}"; do
-  id=L$((i+1))-s42
-  "${rt[@]}" run.py --scenario "$section" --eval --eval-protocol selection --checkpoint "$root/$id/train/best.pt" \
-    --set environment.section.skill="${skills[i]}" --set evaluation.episodes=100 --set execution.params.device=cpu \
-    --output-dir "$root/calibration/$id"
-done
-```
+The ordered action IDs 0–5 are P0, acceleration, braking, sustained, tight and reversal. G0 draws with replacement from an episode-specific NumPy stream seeded from the first 64 bits of SHA-256 over the training seed, trial ID and replicate index (default 0). It shares no generator with the simulator.
 
-## Optional longer P1
+G1 reads only the 158-vector. Forward and lateral velocity scales are 20 m/s, heading π rad, displacement 5 m, yaw rate 10 rad/s and steering 0.5 rad. Preview curvature and width are in physical units. The following rules run in order every 0.25 s.
 
-The original midpoint remains at `P1-s42/train/step_18432000.pt`. To extend a completed P1 by an example 20 updates, fork from the verified latest state into a fresh root. The fork continues optimizer, counters and worker streams. Its best checkpoint covers the additional updates only. Compare with the original best using the same selection protocol.
+1. Across all 20 samples, cap curve speed at 9.28 m/s using 8 m/s² lateral acceleration. Brake at 5 m/s² assumed deceleration when a restrictive speed is over 0.5 m/s below current speed and the remaining margin is at most one decision's travel plus 0.3 m. Retain braking down to a 0.2 m/s difference while the constraint is urgent.
+2. Within 6 m, detect opposing bends with at least two contiguous samples of magnitude 0.06 m⁻¹ or more, at least 0.12 rad each and at most 3 m separation.
+3. Within 6 m, choose tight for two same-sign samples at 0.20 m⁻¹ or a broad turn accumulating 0.9 rad across at least three coherent samples above the sustained threshold.
+4. Within 6 m, choose sustained for at least three same-sign samples at 0.04 m⁻¹ accumulating 0.12 rad.
+5. Require at least 0.5 m/s predicted gain at 4 m/s². Check braking feasibility after the next interval using predicted speed and trapezoidal travel. Require absolute heading ≤0.20 rad, slip ≤0.12 rad, offset ≤25% of the narrowest width within 3 m, steering ≤0.15 rad and yaw rate ≤1 rad/s.
+6. Fall back to P0. These assumptions are heuristic. Neither braking feasibility nor recovery is guaranteed.
 
-```bash
-source_pt="$root/P1-s42/train/latest.pt"
-digest=$(sha256sum "$source_pt" | cut -d' ' -f1)
-SCENARIO="$p1" RUN_ROOT="$root/P1-extended-s42" sbatch "${gpu[@]}" "$batch" \
-  --set experiment.extend_from="$source_pt" --set experiment.extend_sha256="$digest" --set experiment.total_steps=38092800
-```
+H1 uses the same 158 inputs, then six previous active-skill indicators, tanh of dwell seconds and two previous controls. All nine extensions start at zero. The 128 × 128 LeakyReLU heads have 38,790 actor and 38,145 critic parameters. Only those 76,935 parameters enter Adam. The task owns 660,592 frozen bank parameters. Every macro earns the discounted low-level reward sum. DurationGAE bootstraps with 0.999^k unless terminated and propagates the trace by (0.999 × 0.95)^k unless done. Truncation bootstraps but stops the trace.
+
+One training job uses 24 CPU collectors × 8 slots, six reserved CPUs and one L40S learner. H1 collects blocks of 384 macros (two per slot) until at least 61,440 executed controls per update or the global budget. With K=5 throughout, 32 blocks yield 12,288 samples and 12 minibatches of 1,024 per epoch. Early endings change sample counts. The trainer balances 12 partitions, including a smaller last update. Evaluation is due on crossing each 614,400 controls and at completion. The endpoint is the first whole collection boundary reaching 12,288,000 controls, with at most 1,919 extra controls. A control is one 0.05 s environment tick with 20 integration substeps. Use actual steps from the summaries, including extensions. The nominal hierarchy consumes 18,432,000 + 5 × 1,228,800 + 12,288,000 = 36,864,000 controls. The cost table uses trainer elapsed time reported by each run, which may omit earlier allocations after recovery.
+
+### Evaluation conventions
+
+- A matches 10 low, 10 medium and 10 high sections per family. Directional families split each stratum evenly. Assignment maximizes distinct maps within each family. The local panel covers 30, 30, 29, 30 and 30 distinct maps respectively. The section defines the success threshold. Completion measures reaching the core exit. Success additionally requires passing the target handoff test.
+- B uses the first eligible later onset in unwrapped distance. The connector is at most 10 m. The second core must extend past the first exit by at least 3.32 m (2.32 m at maximum speed plus 1 m) and at least half its own length. Reserve 6 m for maximum approach and exit inside one lap. Ties use section ID. Prefer fresh maps, directions, severity bins and 2 m connector bins. There are 188 AB, 58 BS, 91 BT, 150 BR, 16 SA, 40 SB, 74 TA, 113 RA and 38 RB candidates. Select up to 20 per pair. The nominal boundary is the first core exit. Switch at the first operational multiple of five controls at or beyond it. Positions are metres from first entry. Both actors and P0 use the same rolling reset and boundaries. Stage one allows the standard timeout through the core plus one decision interval. Stage two starts its reference-based deadline at the switch. Failed intermediate checks do not stop the car. Joint success requires reaching the switch and passing the second exit criteria. Conditional success and the four contingency cells include only operational handoffs.
+- C and D use 327 matched starts. Include all 89 balanced test maps, 12 generated Single test maps (including the closed line2_01) and Budapest, Hockenheim, Melbourne, Montreal, Shanghai, Silverstone, Spa and Spielberg. Exclude the original open line2 and all blends. P1 uses step_18432000.pt and final.pt. Group receipts separately identify validation winners. For representative plots use the middle-third start on balanced map indices 0, 30 and 60.
+- Routing counts use the pre-action position and actual executed controls. Each distinct overlapping family receives one exposure. The global row counts each control once. Unannotated tracks are separate from unlabeled portions of annotated maps. Switches exclude initial selection and repeated choices.
+- Compare H1 with P1-37M and G1 on balanced maps. Completion differences are percentage points. Average matched starts per map and seed. Report sample SD across seed means separately from 95% percentile intervals from 10,000 whole-map bootstrap draws (RNG seed 42), retaining all seeds. Relative time is 100 × (time A / time B − 1) only on paired successes. Empty cells mean no qualifying observations or insufficient seeds. No hypothesis tests are applied.
+
+### Freeze receipt
+
+These SHA-256 values identify the locally generated protocol and ordered trial lists. The runtime records the Git revision separately. Compare the freeze output before spending the training budget. Physical reset hashes are exact, so changes in numerical runtime can require investigation.
+
+| Object | SHA-256 |
+|---|---|
+| Inventory | `aee4f8837a0bc7e5aab6799f7d04d16e1b96bb2cb6c6e5d80823efa0c1736987` |
+| G1 | `ba26506a2c5ff790233fb9e28b83297084c67a22d5f2d339c5a065b1394d3a3d` |
+| A, 150 starts and 900 episodes | `fd03bc9a3027e7cb795d3d50819567668d1e07f90f35ba5fc164d91063f73b81` |
+| B, 176 starts and 352 episodes | `f9b04398a14a5a303fb91dcadb01b47c35ea94e01375031b1d984da69b6e0b0a` |
+| C and D, 327 starts and 1,962 episodes | `12b7dd406152ed75d70fa94cf6ffbf7a382edede4d87f4eeb8d3964197ffa92f` |
+| Complete protocol | `3aa8a6e33134b0a5111f27c4184a4c704a130d95d77dece99b35355252fe1455` |
+
+Plan for eight GPU training jobs and four CPU evaluation jobs per seed, plus the short interactive CPU steps above. A first storage allowance of 2 GiB per seed excludes Slurm output, tracking caches and optional extensions. Check with `du -sh "$root"` after the first run. Wahab quotas and runtimes need site verification.

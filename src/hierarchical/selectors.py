@@ -347,6 +347,12 @@ def make_selector(config, skills, seed=0, *, composition=None, layers=()):
         if not 0 <= selector.skill < len(skills):
             raise ValueError('Invalid fixed skill')
         return selector
+    if kind == 'behavioral':
+        from hierarchical.behavioral_selector import BehavioralSelector
+        from hierarchical.behavioral import NAMES
+        if tuple(entry['name'] for entry in skills) != NAMES:
+            raise ValueError('G1 requires the ordered behavioral bank')
+        return BehavioralSelector(**config.get('thresholds', {}))
     if kind == 'random':
         return RandomSelector(len(skills), seed)
     if kind == 'sequence':

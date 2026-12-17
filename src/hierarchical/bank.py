@@ -72,7 +72,11 @@ class _FrozenBank(nn.Module):
                 split = metadata["provenance"].get("map_split", {})
                 config = metadata["configuration"]
                 maps = config["maps"]
-                if maps.get("family") and maps.get("manifest_sha256"):
+                if manifest.get("schema") == "behavioral-bank.v1":
+                    from hierarchical.behavioral import check_specialist
+                    check_specialist(manifest, entry, checkpoint, base_state)
+                    matches = True
+                elif maps.get("family") and maps.get("manifest_sha256"):
                     matches = maps["family"] == family
                 else:
                     # Independent launches record the selected map preset in their work items.

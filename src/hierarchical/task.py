@@ -7,11 +7,12 @@ import time
 import numpy as np
 
 from metrics import routing
+from hierarchical.behavioral_selector import BehavioralSelector
 from utils.characteristics import for_environment
 from env.spaces import SpaceSpec
 from tasks.contracts import TaskStep
 from hierarchical import COEFFICIENT_COSTS, high_level_reward_contract
-from hierarchical.selectors import (SkillExecutor, CompositionExecutor, PreviewGeometrySelector,
+from hierarchical.selectors import (RandomSelector, SkillExecutor, CompositionExecutor, PreviewGeometrySelector,
                                     make_selector, geometry_annotation)
 from hierarchical.composition import (CompositionExecution, coefficient_transform, hierarchical_action_spec,
                                       execution_coefficients, valid_duration_index, validate_execution_coefficients)
@@ -241,7 +242,8 @@ class HierarchicalTask:
         self.selector = self._make_selector(self.selector_seed)
         self.annotations = None
         if (record_trajectory or (self.collect_metrics and self.geometry and self.duration_layout)
-                or (self.categorical and self.selector is not None and not self.preview_geometry_selector)):
+                or (self.categorical and self.selector is not None and not self.preview_geometry_selector
+                    and not isinstance(self.selector, (BehavioralSelector, RandomSelector)))):
             path = self.task.env.yaml_path.with_name(self.task.env.yaml_path.stem + '_metadata.json')
             if path.exists():
                 self.annotations = json.loads(path.read_text())
@@ -319,7 +321,11 @@ class HierarchicalTask:
             skill = int(np.argmax(magnitude.mean(axis=0) if self.composition_layout else magnitude))
             penalties, change = self._record_composition(coefficients, skill, record_trajectory)
         if self.categorical and self.selector is not None:
-            if self.preview_geometry_selector:
+            if isinstance(self.selector, BehavioralSelector):
+                skill = self.selector.select(observation=self._snapshot.observations[self.aid])
+            elif isinstance(self.selector, RandomSelector):
+                skill = self.selector.select()
+            elif self.preview_geometry_selector:
                 env = self.task.env
                 state = env.get_agent_state(self.aid)
                 started = time.perf_counter()

@@ -161,7 +161,7 @@ def _run_evaluation(
     if calibration:
         from application.behavioral import verify_p0
 
-        source = verify_p0(scenario["adaptation"]["checkpoint"], scenario)
+        source = verify_p0(scenario["adaptation"]["checkpoint"], scenario, training=False)
         if checkpoint_hash != source:
             adaptation = metadata["adaptation"]
             section = metadata["provenance"]["behavior_contracts"].get("section", {})

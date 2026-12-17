@@ -70,7 +70,7 @@ def pin_p0(run, destination):
     return record["sha256"]
 
 
-def verify_p0(path, scenario):
+def verify_p0(path, scenario, *, training=True):
     path = Path(path)
     record = json.loads(path.with_suffix(".json").read_text())
     payload = read_checkpoint(path, expected_sha256=record["sha256"])
@@ -78,6 +78,8 @@ def verify_p0(path, scenario):
     if any(record[k] != v for k, v in details.items()):
         raise ValueError("P0 manifest differs from the selected model")
     source = payload["metadata"]["configuration"]
+    if training and source["experiment"]["seed"] != scenario["experiment"]["seed"]:
+        raise ValueError("P0 and specialist seeds must match")
     for field in ("network", "observation", "action"):
         if source[field] != scenario[field]:
             raise ValueError(f"Incompatible P0 {field}")
@@ -104,24 +106,24 @@ def extend_p1(scenario, output_dir):
     exp = scenario["experiment"]
     path = Path(exp["extend_from"]).resolve()
     if not exp["extend_sha256"] or path.parent == Path(output_dir).resolve():
-        raise ValueError("P1 extension requires the original SHA-256 and a separate output directory")
+        raise ValueError("Experiment extension requires the original SHA-256 and a separate output directory")
     payload = read_checkpoint(path, expected_sha256=exp["extend_sha256"])
     validate_resume_experiment(payload["metadata"], scenario)
     state = payload["training"]
     if (
         not state
         or not exp["restore_workers"]
-        or not exp["group_map_metrics"]
+        or not (exp.get("group_map_metrics") or exp.get("require_p0_pin"))
         or scenario["training_defaults"]["lr_schedule"] != "constant"
         or state["progress"]["environment_steps"] != state["budget"]["total_steps"]
         or exp["total_steps"] <= state["budget"]["total_steps"]
     ):
-        raise ValueError("Extend only a completed constant-rate P1 run with a larger budget")
+        raise ValueError("Extend only a completed constant-rate behavioral run with a larger budget")
     # Keep the original selection history intact. The new run selects among
     # additional updates and owns its own dashboard, best model and journal.
     selection = state["hooks"]["EvaluationCheckpointHook"]
     if selection.get("pending_evaluations"):
-        raise ValueError("Wait for P1 evaluation to drain before extending")
+        raise ValueError("Wait for evaluation to drain before extending")
     selection.update(best_score=None, evaluation_count=0, evaluation_seconds=0.0)
     state["budget"]["total_steps"] = exp["total_steps"]
     state["schedule_progress"] = state["progress"]["environment_steps"] / exp["total_steps"]

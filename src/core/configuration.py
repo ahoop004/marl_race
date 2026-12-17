@@ -73,6 +73,10 @@ def materialize_configuration(config):
         tasks = config["continual"].get("tasks", config["continual"].get("families", []))
         config["experiment"]["total_steps"] = (len(tasks)
                                                 * config["continual"]["steps_per_task"])
+    hierarchy = config.get("hierarchical", {})
+    if manifest := hierarchy.get("behavioral_manifest"):
+        from hierarchical.behavioral import load_bank
+        hierarchy["bank"] = load_bank(source_path(manifest), config["experiment"]["seed"])
     name = algorithm["name"]
     config["experiment"][f"{name}_backend"] = algorithm["backend"]
     explicit_params = config.get("training_defaults", {})

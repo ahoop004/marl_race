@@ -146,6 +146,15 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     collection = CollectionConfig.resolve(exp_cfg, distributed)
     initial_checkpoint, resume_path, resume_payload, backbone = _resolve_sources(
         scenario, args, trainable_ids, collection, total_steps, training_episodes)
+    bank = scenario.get("hierarchical", {}).get("bank", {})
+    if bank.get("schema") == "behavioral-bank.v1":
+        if bank["seed"] != exp_cfg["seed"] or bank["smoke"] != (total_steps < 12288000):
+            raise ValueError("Behavioral bank seed or smoke budget mismatch")
+        if not bank["smoke"]:
+            from core.configuration import PROJECT_ROOT
+            from core.provenance import source_revision
+            if bank["commit"] != source_revision(PROJECT_ROOT, require_clean=True)["commit"]:
+                raise ValueError("H1 requires the bank training revision")
     if exp_cfg.get("require_p0_pin"):
         from application.behavioral import verify_p0
         p0_sha = verify_p0(scenario["adaptation"]["checkpoint"], scenario)
@@ -168,7 +177,10 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     extension = exp_cfg.get("extend_from") and not resume_payload
     if extension:
         from application.behavioral import extend_p1
-        if initial_checkpoint or not exp_cfg.get("group_map_metrics"):
+        if exp_cfg.get("require_p0_pin"):
+            # Resume the specialist optimizer, retaining the pin for admission checks.
+            initial_checkpoint = None
+        elif initial_checkpoint or not exp_cfg.get("group_map_metrics") or scenario.get("hierarchical", {}).get("enabled"):
             raise ValueError("P1 extension cannot be combined with transfer")
         resume_payload = extend_p1(scenario, output_dir)
     set_run_id_env(run_id)
@@ -208,7 +220,7 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
 
     if params.get("lora") is not None:
         source = initial_checkpoint if algorithm == "ppo" else pretrained_actor_path
-        if source is None and not resume_path:
+        if source is None and not resume_payload:
             raise ValueError("LoRA training requires a source checkpoint or --resume")
 
     # --- Startup banner ---
