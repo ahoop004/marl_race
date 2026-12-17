@@ -10,18 +10,7 @@
 set -Eeuo pipefail
 cd "${REPO_DIR:-${SLURM_SUBMIT_DIR:-$PWD}}"
 
-# Load the ODU Python 3.12 container (the login shell may be tcsh).
-if command -v module >/dev/null 2>&1; then
-  module load container_env/0.1 python3/2025.1-py312
-fi
-if ! command -v crun.python3 >/dev/null 2>&1; then
-  echo "ODU Python container launcher not found; load container_env and python3/2025.1-py312 before sbatch" >&2
-  exit 1
-fi
-
-export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-export PYGLET_HEADLESS=true
-VENV="$HOME/envs/marl-race"
+runtime=(bash "$PWD/scripts/hpc/runtime.sh" python)
 OUT="$PWD/outputs/ddp_validation_${SLURM_JOB_ID}"
 mkdir -p "$OUT"
 
@@ -34,8 +23,8 @@ echo "Results: $OUT"
 run_ddp() {
   local name="$1"; shift
   echo "===== $name ====="
-  srun --ntasks=1 --cpus-per-task=16 --gres=gpu:2 --cpu-bind=cores \
-    crun.python3 -p "$VENV" python3 -m torch.distributed.run \
+  srun --ntasks=1 --cpus-per-task="${SLURM_CPUS_PER_TASK:-16}" --gres=gpu:2 --cpu-bind=cores \
+    "${runtime[@]}" -m torch.distributed.run \
     --standalone --nnodes=1 --nproc-per-node=2 "$@" \
     2>&1 | tee "$OUT/${name}.log"
 }
@@ -43,8 +32,8 @@ run_ddp() {
 run_test() {
   local name="$1"; shift
   echo "===== $name ====="
-  srun --ntasks=1 --cpus-per-task=16 --gres=gpu:2 --cpu-bind=cores \
-    crun.python3 -p "$VENV" python3 -m pytest "$@" \
+  MARL_BIND_TESTS=1 srun --ntasks=1 --cpus-per-task="${SLURM_CPUS_PER_TASK:-16}" --gres=gpu:2 --cpu-bind=cores \
+    "${runtime[@]}" -m pytest "$@" \
     2>&1 | tee "$OUT/${name}.log"
 }
 
@@ -101,7 +90,7 @@ run_ddp resume_finish run.py --scenario configs/scenarios/ppo_lap_completion_pre
 test -s "$OUT/resume/final.pt"
 
 # Verify final budgets and multiple synchronized updates, without a long benchmark.
-crun.python3 -p "$VENV" python3 - "$OUT" <<'PY'
+"${runtime[@]}" - "$OUT" <<'PY'
 import json
 import sys
 from pathlib import Path

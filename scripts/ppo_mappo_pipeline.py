@@ -5,7 +5,6 @@ import csv
 from copy import deepcopy
 from datetime import datetime
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -24,6 +23,8 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 from utils.artifacts import evaluation_rows, atomic_json, file_sha256 as sha256, json_digest as digest
+from marl_race.analysis.performance import finite, read_summary
+from marl_race.execution.jobs import verify_trial_results
 from marl_race.execution.ray_tune_sources import read_sources, source_record, verify_source
 from marl_race.execution.ray_tune_sweeps import identifier, read_spec, ranking, trial_settings
 from marl_race.execution.ray_tune_trials import (current_revision, exclusive,
@@ -104,22 +105,17 @@ def verify_complete(value, stage):
     spec = read_spec(info["spec"], REPO)
     validate_restoration(settings, spec, info["experiment_id"], root)
     results = json.loads((root / "results.json").read_text())
+    identities = verify_trial_results(settings, results)
     checked = ranking(results)
     expected = len(settings["trial_plan"])
     if not expected or len(results) != expected or len(checked["ranked_trials"]) != expected or checked["diagnostics"]:
         raise ValueError(f"{stage}: missing/failed/incomplete or unrankable trials: {checked['diagnostics']}")
-    directories, trial_keys = set(), set()
     for row in checked["ranked_trials"]:
         out = Path(row["training_output_dir"])
-        if out.parent != root / "trial_runs" or out in directories:
-            raise ValueError("Trial output directories differ or collide")
-        directories.add(out)
-        identity = json.loads((out / "ray_trial.json").read_text())
+        identity = identities[out.resolve()]
         entry = identity["settings"]["sweep_trial"]
-        if (entry not in settings["trial_plan"] or identity["settings"] != trial_settings(settings, entry)
-                or entry["trial_key"] in trial_keys):
-            raise ValueError("Completed trial does not belong to the frozen experiment matrix")
-        trial_keys.add(entry["trial_key"])
+        if identity["settings"] != trial_settings(settings, entry):
+            raise ValueError("Completed trial settings differ from the frozen experiment matrix")
         summary, final = verify_native_completion(out, identity)
         if row.get("environment_steps", 0) < spec["total_steps"]:
             raise ValueError(f"{stage}: Tune did not report the completed budget: {out}")
@@ -344,14 +340,6 @@ def verify_evaluations(value, stage):
     return paths
 
 
-def numeric(value):
-    try:
-        number = float(value)
-        return number if math.isfinite(number) else None
-    except (ValueError, TypeError):
-        return None
-
-
 def variation(values):
     values = [v for v in values if v is not None]
     return {"n": len(values), "mean": statistics.mean(values) if values else None,
@@ -373,9 +361,9 @@ def computational_metrics(out, metadata):
     closed = bool(attempts) and all(a["closed"] for a in attempts)
     with (out / "update_metrics.csv").open() as stream:
         updates = list(csv.DictReader(stream))
-    perf = {key: variation([numeric(row.get(key)) for row in updates]) for key in (
+    perf = {key: variation([finite(row.get(key)) for row in updates]) for key in (
         "perf/update_seconds", "perf/environment_steps_per_second", "perf/learner_samples_per_second")}
-    summary = json.loads((out / "run_summary.json").read_text())
+    summary = read_summary(out)
     return {"parameters": metadata["provenance"].get("parameter_counts"),
         "training_process_wall_seconds": wall, "wall_time_is_lower_bound": not closed,
         "overall_completed_decisions_per_second": summary["environment_steps"] / wall if wall else None,

@@ -273,7 +273,7 @@ def test_hydra_merge_list_null_deletion_and_addition_semantics(tmp_path):
 
 def test_explicit_consumer_field_overrides_take_precedence_over_group_defaults():
     config = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_transfer.yaml", overrides=[
-        "++experiment.checkpoint=../outputs/custom/best.pt", "++training_defaults.learning_rate=0.002",
+        "++experiment.checkpoint=../../outputs/custom/best.pt", "++training_defaults.learning_rate=0.002",
     ])
     assert config["experiment"]["checkpoint"] == str(PROJECT_ROOT / "outputs/custom/best.pt")
     assert config["training_defaults"]["learning_rate"] == 0.002

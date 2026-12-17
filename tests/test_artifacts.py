@@ -57,3 +57,25 @@ def test_failed_publication_keeps_previous_file_and_cleans_up(tmp_path, monkeypa
         atomic_json(path, {"new": True})
     assert path.read_bytes() == b"previous"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_trial_reports_require_complete_unique_frozen_outputs(tmp_path):
+    from marl_race.execution.jobs import verify_trial_results
+
+    plan = [dict(trial_key=name, seed=i, config_digest=name) for i, name in enumerate(("a", "b"))]
+    settings = dict(root=str(tmp_path), experiment_id="grid", trial_plan=plan)
+    settings["manifest_digest"] = json_digest(settings)
+    results = []
+    for entry in plan:
+        output = tmp_path / "trial_runs" / entry["trial_key"]
+        output.mkdir(parents=True)
+        identity = dict(experiment_id="grid", sweep_trial=entry)
+        (output / "ray_trial.json").write_text(json.dumps(dict(settings=identity)))
+        results.append(dict(entry, status="completed", training_output_dir=str(output)))
+    verify_trial_results(settings, results[::-1])
+    first, second = results
+    for rows in ([first], [first, first], [first, dict(second, seed=0)],
+                 [first, dict(second, trial_key="unknown")],
+                 [first, dict(second, training_output_dir=first["training_output_dir"])]):
+        with pytest.raises(ValueError):
+            verify_trial_results(settings, rows)

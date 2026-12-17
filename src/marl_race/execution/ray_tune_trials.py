@@ -30,7 +30,7 @@ from .ray_recovery import copy_checkpoint, restore_native
 from utils.artifacts import atomic_json, file_sha256, json_digest as digest
 from marl_race.execution.ray_tune_sweeps import (read_spec, generate_plan, trial_settings, preflight, ranking,
                              identifier, sampled_value, uses_model_groups)
-from marl_race.execution.jobs import configuration_digest
+from marl_race.execution.jobs import configuration_digest, verify_manifest_digest, verify_trial_results
 from marl_race.execution.ray_tune_sources import verify_source, inspect_model
 SCENARIOS = {
     "ppo": "configs/scenarios/ppo_lap_completion_pretrain.yaml",
@@ -591,7 +591,9 @@ def cluster_nodes(ray):
     deadline = time.monotonic() + 180
     while True:
         nodes = [{"host": n.get("NodeManagerHostname"), "cpu": n.get("Resources", {}).get("CPU", 0),
-                  "gpu": n.get("Resources", {}).get("GPU", 0)} for n in ray.nodes() if n["Alive"]]
+                  "gpu": n.get("Resources", {}).get("GPU", 0),
+                  "memory_mib": int(n.get("Resources", {}).get("memory", 0) // 1048576)}
+                 for n in ray.nodes() if n["Alive"]]
         if not expected_nodes or len(nodes) == expected_nodes:
             if any(any(node[key] != amount for key, amount in exact_capacity.items()) for node in nodes):
                 raise RuntimeError(f"Ray nodes differ from the allocation ({exact_capacity} per node): {nodes}")
@@ -657,8 +659,8 @@ def validate_restoration(settings, spec, experiment_id, root):
         raise ValueError("Restore identity/path differs from the saved experiment")
     if spec is not None and settings.get("sweep") != spec:
         raise ValueError("Sweep specification differs from the saved experiment; sampled configurations cannot change")
-    if "manifest_digest" in settings and settings["manifest_digest"] != digest({k: v for k, v in settings.items() if k != "manifest_digest"}):
-        raise ValueError("Saved experiment configuration/plan was modified")
+    if "manifest_digest" in settings:
+        verify_manifest_digest(settings)
     if settings.get("source_manifest_sha256"):
         path = Path(settings["sweep"]["source_manifest"])
         if not path.is_file() or file_sha256(path) != settings["source_manifest_sha256"]:
@@ -755,7 +757,13 @@ def main():
         if any(value is not None for value in allocation):
             if (None in allocation or args.cluster_nodes < 1 or args.cpus_per_node < 1 or args.gpus_per_node < 0):
                 raise ValueError("Supply --cluster-nodes and --cpus-per-node >= 1 and --gpus-per-node >= 0 together")
-            validate_capacity(spec["resources_per_trial"], [{"cpu": args.cpus_per_node, "gpu": args.gpus_per_node}])
+            request = dict(spec["resources_per_trial"])
+            node = {"cpu": args.cpus_per_node, "gpu": args.gpus_per_node}
+            if os.getenv("MARL_RAY_MEMORY_MIB"):
+                node["memory_mib"] = int(os.environ["MARL_RAY_MEMORY_MIB"])
+            else:
+                request.pop("memory_mib", None)  # Ray validates live memory at startup.
+            validate_capacity(request, [node])
         with tempfile.TemporaryDirectory(prefix="ray-tune-preflight-") as directory:
             checked = prepare_settings(args, spec, Path(directory), tune, "preflight-only")
             if args.preflight_report:
@@ -797,7 +805,7 @@ def main():
         else:
             local, _ = visible_resources()
             allocation.update(nodes=[{"host": socket.gethostname(), **local}], ray_node_count=0)
-            validate_capacity(resources, [local])
+            validate_capacity({k: v for k, v in resources.items() if k != "memory_mib"}, [local])
             os.environ.setdefault("RAY_DISABLE_USAGE_STATS", "1")
             ray.init(runtime_env=runtime, address="local", num_cpus=local["cpu"], num_gpus=local["gpu"],
                      include_dashboard=False, logging_level="ERROR")
@@ -817,7 +825,10 @@ def main():
             allocation.update(sweep_concurrency_limit=concurrency,
                               allocation_trial_capacity=min(expected_trials, concurrency, trial_slots(resources, nodes)))
             atomic_json(allocation_path, allocation)
-            trainable = tune.with_resources(trial, resources=resources)
+            tune_resources = dict(resources)
+            if "memory_mib" in tune_resources:
+                tune_resources["memory"] = tune_resources.pop("memory_mib") * 1048576
+            trainable = tune.with_resources(trial, resources=tune_resources)
             if restore_tuner:
                 tuner = tune.Tuner.restore(str(experiment_path), trainable=trainable,
                                            resume_unfinished=True, resume_errored=True, restart_errored=False)
@@ -862,6 +873,8 @@ def main():
                                total_steps=settings["total_steps"], last_attempt_training_seconds=metrics.get("perf/elapsed_seconds"))
                 results.append(row)
             atomic_json(root / "results.json", results)
+            if "trial_plan" in settings:
+                verify_trial_results(settings, results)
             if ("trial_plan" in settings and not settings["sweep"].get("continual", False)
                     and settings["evaluation"]):
                 atomic_json(root / "ranked_summary.json", {"experiment_id": settings["experiment_id"],

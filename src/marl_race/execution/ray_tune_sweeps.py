@@ -9,7 +9,7 @@ import re
 
 import yaml
 
-from marl_race.execution.resources import required_cpus
+from marl_race.execution.resources import deployment_profile, placement_limit, required_cpus
 from marl_race.execution.jobs import configuration_digest, trial_key
 from marl_race.execution.ray_tune_sources import (NETWORKS, ADAPTATIONS, read_sources, verify_source, inspect_model)
 from utils.artifacts import file_sha256, json_digest as digest
@@ -53,7 +53,7 @@ def read_spec(path, repo):
     UniqueLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
     spec = yaml.load(Path(path).read_text(), Loader=UniqueLoader)
     keys(spec, {"name", "experiment_id", "algorithm", "scenario", "total_steps", "seeds", "sweep_seed",
-                "fixed_overrides", "search", "max_concurrent_trials", "resources_per_trial", "evaluation",
+                "fixed_overrides", "search", "max_concurrent_trials", "resources_per_trial", "evaluation", "deployment",
                 "wandb", "allow_duplicates", "source_manifest", "pretraining_seeds", "continual", "benchmark"},
          {"name", "experiment_id", "algorithm", "scenario", "total_steps", "seeds", "sweep_seed", "search"})
     identifier(spec["experiment_id"])
@@ -82,11 +82,19 @@ def read_spec(path, repo):
     spec.setdefault("fixed_overrides", [])
     if not isinstance(spec["fixed_overrides"], list) or any(not isinstance(v, str) for v in spec["fixed_overrides"]):
         raise ValueError("fixed_overrides must be a list of Hydra override strings")
+    if "deployment" in spec:
+        if "resources_per_trial" in spec or "max_concurrent_trials" in spec:
+            raise ValueError("Choose either deployment or explicit resources_per_trial and max_concurrent_trials")
+        profile = deployment_profile(spec.pop("deployment"), repo)
+        spec["resources_per_trial"] = profile["per_job"]
+        spec["max_concurrent_trials"] = placement_limit(profile, profile["per_node"])
     spec.setdefault("max_concurrent_trials", 2)
     positive(spec["max_concurrent_trials"], "max_concurrent_trials")
     spec.setdefault("resources_per_trial", {"cpu": 6, "gpu": 1})
     resources = spec["resources_per_trial"]
-    keys(resources, {"cpu", "gpu"}, {"cpu", "gpu"}, "resources_per_trial")
+    keys(resources, {"cpu", "gpu", "memory_mib"}, {"cpu", "gpu"}, "resources_per_trial")
+    if "memory_mib" in resources:
+        positive(resources["memory_mib"], "resources_per_trial.memory_mib")
     positive(resources["cpu"], "resources_per_trial.cpu")
     if type(resources["gpu"]) is not int or resources["gpu"] not in {0, 1}:
         raise ValueError("resources_per_trial.gpu must be 0 or 1; multi-GPU/DDP trials are unsupported")

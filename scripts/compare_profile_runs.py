@@ -2,14 +2,18 @@
 import argparse
 import csv
 import json
-from copy import deepcopy
+import sys
 from pathlib import Path
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from marl_race.analysis.performance import boundary_seconds, read_summary, update_times
 
 
 def read_run(directory, device):
     directory = Path(directory)
     snapshot = json.loads((directory / "config_snapshot.json").read_text())
-    summary = json.loads((directory / "run_summary.json").read_text())
+    summary = read_summary(directory)
     execution = snapshot["provenance"]["execution"]
     if execution["update_device"].split(":")[0] != device:
         raise ValueError(f"{directory}: expected update_device={device}, got {execution['update_device']}")
@@ -18,7 +22,7 @@ def read_run(directory, device):
             raise ValueError(f"{directory}: {key} must be disabled")
     if any(key.startswith("perf/stages/") for key in summary):
         raise ValueError(f"{directory}: summary contains detailed stage profiling")
-    config = deepcopy(snapshot["config"])
+    config = snapshot["config"]
     target = config["experiment"]["total_steps"]
     if summary["environment_steps"] != target:
         raise ValueError(f"{directory}: incomplete run; expected {target} decisions")
@@ -28,8 +32,6 @@ def read_run(directory, device):
     config["training_defaults"].pop("device")
     for block in (config["execution"]["params"], config["training_defaults"]):
         block.pop("collection_device", None)
-    with (directory / "update_metrics.csv").open(newline="") as handle:
-        updates = list(csv.DictReader(handle))
     row = {
         "device": device,
         "collection_device": execution["policy_device"],
@@ -49,15 +51,13 @@ def read_run(directory, device):
         "optimizer_steps_per_second": summary["perf/optimizer_steps_per_second"],
         "steady_decisions_per_second": summary.get("perf/steady_environment_steps_per_second"),
         "steady_learner_samples_per_second": summary.get("perf/steady_learner_samples_per_second"),
-        "collection_seconds": sum(float(r["perf/collection_seconds"]) for r in updates),
-        "update_seconds": sum(float(r["perf/update_seconds"]) for r in updates),
+        **update_times(directory),
         "logging_seconds": summary.get("perf/logging_seconds", 0),
         "evaluation_seconds": summary.get("perf/evaluation_seconds", 0),
         "checkpoint_seconds": summary.get("perf/checkpoint_seconds", 0),
     }
-    for name in ("rollout_device_transfer", "gae", "optimization", "weight_sync"):
-        row[name + "_seconds"] = sum(value for key, value in summary.items()
-                                      if key.startswith("perf/boundaries/") and key.endswith(f"/{name}_seconds"))
+    stages = ("rollout_device_transfer", "gae", "optimization", "weight_sync")
+    row.update({f"{name}_seconds": value for name, value in boundary_seconds(summary, stages).items()})
     metadata = {"runtime": snapshot["provenance"]["runtime"], "execution": execution}
     return config, row, metadata
 

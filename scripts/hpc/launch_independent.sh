@@ -8,11 +8,6 @@ trap 'exit 130' INT
 REPO_DIR=${REPO_DIR:-${SLURM_SUBMIT_DIR:-$PWD}}
 cd "$REPO_DIR"
 runtime=(bash "$PWD/scripts/hpc/runtime.sh")
-export MARL_RUNTIME="${MARL_RUNTIME:-auto}"
-if [[ "$MARL_RUNTIME" == auto && -z "${MARL_SIF:-}${CRUN:-}" ]] &&
-   command -v module >/dev/null 2>&1 && module is-avail container_env/0.1; then
-  module load container_env/0.1 python3/2025.1-py312
-fi
 export WEIGHT_SYNC_TIMEOUT=${WEIGHT_SYNC_TIMEOUT:-900}
 CPU_INDEPENDENT=${CPU_INDEPENDENT:-0}
 if [[ "$CPU_INDEPENDENT" == 1 ]]; then
@@ -23,6 +18,22 @@ else
   [[ "${SLURM_JOB_NUM_NODES:-1}" == 1 ]] || { echo 'Requires a single node' >&2; exit 2; }
 fi
 RESUME=${RESUME:-0}
+if (( ${SLURM_RESTART_COUNT:-0} > 0 )); then
+  RUN_ROOT=${RUN_ROOT:-"$REPO_DIR/outputs/$(basename "${SCENARIO:-}" .yaml)_${SLURM_JOB_ID}"}
+  if [[ -f "$RUN_ROOT/launch_manifest.yaml" && "$RESUME" == 0 ]]; then
+    RESUME=1
+    # Slurm replays the original arguments. Training settings are frozen now.
+    replay=()
+    while (( $# )); do
+      case "$1" in
+        --set|--source|--seed|--workers|--envs-per-worker|--reserved-cpus) shift 2 ;;
+        --set=*|--source=*|--seed=*|--workers=*|--envs-per-worker=*|--reserved-cpus=*) shift ;;
+        *) replay+=("$1"); shift ;;
+      esac
+    done
+    set -- "${replay[@]}"
+  fi
+fi
 EXTRA=()
 if [[ "$RESUME" == 1 ]]; then
   : "${RUN_ROOT:?Set RUN_ROOT to the original experiment directory}"

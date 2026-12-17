@@ -8,7 +8,7 @@ set -Eeuo pipefail
 umask 077
 batch_started="$(date +%s)"
 
-REPO="${RAY_TUNE_REPO:-$PWD}"
+REPO="${RAY_TUNE_REPO:-${REPO_DIR:-${SLURM_SUBMIT_DIR:-$PWD}}}"
 RESTORE="${RESTORE:-0}"
 ENABLE_DASHBOARD="${ENABLE_DASHBOARD:-0}"
 PROFILE_GPU_MONITOR="${PROFILE_GPU_MONITOR:-1}"
@@ -22,13 +22,15 @@ runtime=(bash "$REPO/scripts/hpc/runtime.sh")
 python_exec=python
 ray_exec=ray
 export MARL_SCRATCH="${MARL_SCRATCH:-/tmp/mr-$(id -u)-${SLURM_JOB_ID:?Run with sbatch}-${SLURM_RESTART_COUNT:-0}}"
-export MARL_RUNTIME="${MARL_RUNTIME:-auto}"
+MARL_RUNTIME="$("${runtime[@]}" --resolve)"
+export MARL_RUNTIME
 revision_cmd='from core.provenance import source_revision; from pathlib import Path; print(source_revision(Path.cwd(), require_clean=True)["commit"])'
 revision="$(git rev-parse HEAD)"
 [[ -z "$(git status --porcelain --untracked-files=all -- src configs scripts run.py Dockerfile .dockerignore pyproject.toml requirements.txt)" ]] || {
   echo "Use a clean source checkout" >&2; exit 2;
 }
-if [[ -n "${MARL_SIF:-}" && "$MARL_RUNTIME" =~ ^(auto|apptainer)$ ]]; then
+if [[ "$MARL_RUNTIME" == apptainer ]]; then
+  : "${MARL_SIF:?Set MARL_SIF to the verified SIF path}"
   actual_sif="$(sha256sum "$MARL_SIF")"; actual_sif="${actual_sif%% *}"
   [[ -z "${MARL_CONTAINER_DIGEST:-}" || "${MARL_CONTAINER_DIGEST#sha256:}" == "$actual_sif" ]] || {
     echo "SIF digest differs from MARL_CONTAINER_DIGEST" >&2; exit 2;
@@ -260,9 +262,11 @@ for i in "${!NODES[@]}"; do
     exit 2
   fi
   APP_MEMORY[i]="$app_memory"; OBJECT_MEMORY[i]="$object_memory"
+  if (( i == 0 || app_memory < min_memory )); then min_memory="$app_memory"; fi
   CPUS_PER_NODE="$cpus"
   GPUS_PER_NODE="$gpus"
 done
+export MARL_RAY_MEMORY_MIB="$((min_memory / 1048576))"
 rm -f -- "$ATTEMPT_ROOT/node_resources.tmp"
 if [[ "$NODE_COUNT" != "${RAY_TUNE_FIXED_NODES:-$NODE_COUNT}" ||
       "$CPUS_PER_NODE" != "${RAY_TUNE_FIXED_CPUS_PER_NODE:-$CPUS_PER_NODE}" ||

@@ -297,11 +297,11 @@ CUDA_VISIBLE_DEVICES=0,1 python scripts/ray_tune_trials.py \
 
 Submit one Slurm task per node and set the CPUs available to each Ray node
 with `--cpus-per-task`. Use a per-node GPU request such as `--gres=gpu:2`, or
-omit the GPU request for a CPU-only sweep. These Wahab examples use the same
+omit the GPU request for a CPU-only sweep. These examples use the same
 sweep as the local GPU example. Choose the partition, account and matching QoS
 at submission. The examples use `SLURM_ACCOUNT`, `SINGLE_PARTITION` and
 `SINGLE_QOS` from your shell. Set `VENV` for a shared Python environment and `CRUN` when using a
-container wrapper. The launcher detects the existing Wahab wrapper when present.
+container wrapper. See [runtime selection](#runtime-selection) for site setup.
 
 ```bash
 # One node, two GPUs on the reserved partition
@@ -316,6 +316,11 @@ sbatch --partition=gpu --account=${SLURM_ACCOUNT} --qos=normal --time=01:00:00 \
 ```
 
 Tune schedules each trial on one node, up to the sweep’s `max_concurrent_trials`.
+A sweep can use `deployment: local` or another [deployment profile](configs/deployment/)
+in place of both `max_concurrent_trials` and `resources_per_trial`. For explicit
+resources, use e.g. `resources_per_trial: {cpu: 2, gpu: 0, memory_mib: 4096}`.
+The available resources on each Ray node can further limit concurrency.
+
 For the GPU example, one GPU runs trials sequentially and two GPUs can run two
 trials at once when each has six CPUs available. Use `--trial-timeout 0` for
 long runs that need to disable the per-attempt timeout. Slurm nodes must have
@@ -356,8 +361,8 @@ its upstream artifacts before running.
 For a Slurm dependency chain, set the resource options independently for each
 stage. Use `--dry-run` in place of `--submit` to preview. Add `--stage ppo` or
 `--stage mappo` to submit just that stage after its dependencies are verified.
-On Wahab, run the same Python command through the project container, for example
-`crun.python3 -p "$HOME/envs/marl-race" python3 scripts/ppo_mappo_pipeline.py --dry-run`.
+For a containerized preview use
+`bash scripts/hpc/runtime.sh python scripts/ppo_mappo_pipeline.py --dry-run`.
 
 ```bash
 python scripts/ppo_mappo_pipeline.py --submit --root "$PIPELINE" \
@@ -406,14 +411,21 @@ third waits for both to finish and starts from its own scenario settings.
 
 ```bash
 ROOT="$PWD/outputs/local-smoke"
-args=(--scenario configs/scenarios/parallel_example.yaml --root "$ROOT" --tasks 2)
+args=(--scenario configs/scenarios/parallel_example.yaml --root "$ROOT" --deployment local)
 
 python3 scripts/launch_experiment.py "${args[@]}" --plan
 python3 scripts/launch_experiment.py "${args[@]}"
-python3 scripts/launch_experiment.py --root "$ROOT" --resume --tasks 1
+python3 scripts/launch_experiment.py --root "$ROOT" --status
+python3 scripts/launch_experiment.py --root "$ROOT" --resume --deployment local --tasks 1
 ```
 
-Use a fresh root for a new experiment. Preview shows trial keys, dependencies
+Use a fresh root for a new experiment. The [local profile](configs/deployment/local.yaml)
+allows two concurrent jobs, each with two CPUs and 4096 MiB of memory.
+The launcher uses available RAM to decide how many jobs fit. It does not
+enforce a per-process memory limit. On resume, you can change profiles or
+task counts if each task can still run the frozen configuration.
+
+Preview shows trial keys, dependencies
 or fixed work queues, output directories, CPU capacity and worker counts
 without writing files. Compare each job's `required_cpus` with `cpus_per_task`.
 Each collector process needs `experiment.torch_threads` CPUs. The reservation
@@ -430,8 +442,14 @@ summary. Weight transfer still requires an explicit source. A failed job
 blocks its descendants while other branches continue. Resume rechecks
 completed jobs and keeps the frozen collector settings.
 
-Inspect `launch_manifest.yaml` and each job's `train.log`, `run_summary.json`,
-`final.pt` and `completed.json`. Dependency runs record job outcomes in
+Use `--max-failures 1` to retry a failed or incomplete training job once.
+The default is zero retries. Recovery uses `latest.pt` when available and
+otherwise restarts from the frozen initialization. Each job keeps
+`attempts/<id>/attempt.json`, `train.log` and a snapshot of the latest
+checkpoint when available. The job directory holds `run_summary.json`,
+`final.pt` and `completed.json`. Use `--status` to inspect job states and log
+paths. The launcher checks local locks and queries the recorded Slurm job
+when `squeue` is available. Dependency runs record job outcomes in
 `.dispatch/<attempt>/` and print the path to `_summary.json` on success.
 This report combines training metrics. The smoke scenario disables evaluation.
 The launcher checks trial keys against the frozen settings and dependencies
@@ -449,6 +467,24 @@ submissions. Resume reads the existing manifest from `RUN_ROOT`. Supply
 site-specific options with `sbatch` and set `WANDB_ENTITY` for your workspace.
 Use `scripts/hpc/experiment.sbatch` for GPU jobs and
 `scripts/hpc/experiment_cpu.sbatch` for multi-node CPU jobs.
+
+Preview a profile to get the matching `sbatch` flags. The `slurm_cpu`
+profile runs one task per node on up to two nodes. The `slurm_gpu` profile
+fits four tasks on one node, each with one GPU, 16 CPUs and 32768 MiB.
+
+```bash
+export SCENARIO=configs/scenarios/parallel_example.yaml
+export RUN_ROOT="$PWD/outputs/slurm-example"
+python3 scripts/launch_experiment.py --scenario "$SCENARIO" --root "$RUN_ROOT" \
+  --deployment slurm_cpu --plan
+sbatch --nodes=2 --ntasks=2 --cpus-per-task=32 --mem=32768M \
+  scripts/hpc/experiment_cpu.sbatch --deployment slurm_cpu --max-failures 1
+python3 scripts/launch_experiment.py --root "$RUN_ROOT" --status
+```
+
+Status becomes available after the allocation creates `launch_manifest.yaml`.
+Slurm requeues reuse that manifest. For a manual resubmission, set `RESUME=1`
+and keep the original `RUN_ROOT`. Unset `RUN_ROOT` before starting a new run.
 
 `configs/scenarios/ppo_lora_families.yaml` retains **30,000 episodes** per family,
 with no-progress termination disabled. Continual learning defaults
@@ -744,6 +780,24 @@ arms. Multi-node strong scaling measures a fixed ensemble of six seeded
 trials. Weak scaling adds one trial per node with nested seeds. The six-node
 measurement serves both series.
 
+### Runtime selection
+
+The matrix planner and Slurm jobs use `scripts/hpc/runtime.sh`. Run
+`bash scripts/hpc/runtime.sh --resolve` to see which runtime the current
+environment selects. In automatic mode, `MARL_SIF` selects Apptainer,
+then `CRUN` or a discoverable `crun.python3` selects the Python container
+wrapper. Otherwise jobs use native Python.
+
+Export `MARL_RUNTIME=native`, `crun` or `apptainer` to pin a runtime.
+Set `VENV` to a shared environment for native or CRUN jobs. Both default
+to the active environment or the checkout's `.venv` if present. Native
+jobs can also run with system Python. Set `CRUN` to your wrapper path
+if it is outside `PATH`.
+
+Load site modules before submission or export a space-separated list in
+`MARL_MODULES` if the `module` command is available in batch shells.
+The two-GPU DDP validation job also needs pytest in the selected runtime.
+
 ### Build and verify the image
 
 Build from the reviewed commit that will launch the jobs. The image pins
@@ -795,8 +849,8 @@ docker run --rm --gpus all --read-only --user "$(id -u):$(id -g)" --shm-size=2g 
   "${mounts[@]}" "$IMAGE" python -c 'import torch; print(torch.cuda.get_device_name(0))'
 
 MARL_RUNTIME=native VENV="$PWD/.venv" bash scripts/hpc/runtime.sh python run.py --help
-MARL_RUNTIME=crun CRUN=/cm/shared/containers/python3/2025.1-py312/crun.python3 \
-  VENV="$HOME/envs/marl-race" bash scripts/hpc/runtime.sh python run.py --help
+MARL_RUNTIME=crun CRUN="$(command -v crun.python3)" \
+  VENV="$PWD/.venv" bash scripts/hpc/runtime.sh python run.py --help
 MARL_RUNTIME=apptainer bash scripts/hpc/runtime.sh python run.py --help
 ```
 
@@ -880,6 +934,11 @@ sacct -X -j "$ids" --format=JobID,State,Elapsed,AllocCPUS,AllocTRES,ExitCode
 tail -F ray-tune-JOBID.log
 python3 scripts/hpc/summarize_ppo_matrix.py "$MANIFEST" --figures
 ```
+
+The summary checks completed trials against the frozen `experiment.json`
+and each output's `ray_trial.json`. Missing, duplicate or unexpected trials
+exclude an allocation from throughput comparisons. Keep the original run
+directory and manifest together for reporting.
 
 For Ray recovery, rerun the failed row's `sbatch` command in `jobs.tsv` from
 the same reviewed checkout and SIF with the same `--root` and spec. Set

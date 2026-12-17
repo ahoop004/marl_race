@@ -33,18 +33,20 @@ as soon as its last caller moves over. Preserve historical data and checkpoints.
   W&B entities, partitions, accounts and QoS from shared presets and jobs.
 - [x] Move collection layouts and HPC suite definitions into configs. Drop
   historical checkout comparisons, profile aliases and the shell wrapper.
-- [ ] Consolidate benchmark report readers and retire study-specific output
-  columns without losing workload or checkpoint verification.
-- [ ] Separate site-specific runtime initialization from the Slurm scripts.
-  Keep the existing container and local Python workflows working.
-- [ ] Share report verification across runners. Reject missing, duplicate and
-  unexpected results and keep final tests separate from checkpoint selection.
+- [x] Share workload counter and timing readers across benchmark reports.
+  Remove the chart that selected profiles by historical experiment names.
+- [x] Centralize runtime selection and optional site modules in the shared
+  runtime launcher. Preserve native, CRUN and Apptainer execution.
+- [x] Verify matrix and transfer results against frozen trial identities,
+  rejecting missing, duplicate, unexpected or misattributed trial outputs.
+- [x] Apply the same coverage checks to standalone Ray reports and keep
+  held-out evaluation separate from checkpoint selection.
 
 ## 2. Deploy jobs in parallel
 
 - [x] Preview independent work queues, CPU capacity and output paths. Support
   concurrent local CPU tasks and multiple queued items per Slurm CPU node.
-- [ ] Define local and Slurm profiles with CPU, GPU and memory requirements
+- [x] Define local and Slurm profiles with CPU, GPU and memory requirements
   per job, allocation limits and a concurrency cap. Account for collector and
   evaluation workers. Report how many jobs fit and why a job cannot fit.
 - [x] Separate CPU task counts from collector layout. Keep scenario evaluation
@@ -53,9 +55,9 @@ as soon as its last caller moves over. Preserve historical data and checkpoints.
   per-worker threads, evaluation services and CPU reservations.
 - [x] Claim ready jobs across local or Slurm tasks. Verify parent artifacts,
   block failed branches and publish one training summary per successful run.
-- [ ] Reconcile active scheduler jobs and unify retry behavior with Ray.
+- [x] Reconcile active scheduler jobs and unify retry behavior with Ray.
   Isolate logs and checkpoints by attempt.
-- [ ] Allow compatible changes to placement and concurrency on resume. Preserve
+- [x] Allow compatible changes to placement and concurrency on resume. Preserve
   trial identity and reject changes that invalidate rollout sizes, batch
   semantics, worker state or random streams.
 
@@ -70,5 +72,5 @@ as soon as its last caller moves over. Preserve historical data and checkpoints.
 - [ ] Verify resource limits, submission, monitoring and recovery with a
   small multi-node Slurm run.
 - [x] Document one config-driven example for preview, launch and resume.
-- [ ] Search for retired commands, imports and keys. Extend existing tests where
+- [x] Search for retired commands, imports and keys. Extend existing tests where
   possible and run the fast suite before merging.

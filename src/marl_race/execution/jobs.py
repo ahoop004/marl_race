@@ -3,6 +3,7 @@ from copy import deepcopy
 import fcntl
 from graphlib import TopologicalSorter
 import json
+from pathlib import Path
 
 from utils.artifacts import atomic_json, json_digest, verify_artifacts
 
@@ -35,6 +36,46 @@ def scenario_keys(items, source_sha256):
                                config["_configuration"]["choices"].get("network"),
                                configuration_digest(settings), source, config["experiment"]["seed"])
     return keys
+
+
+def verify_manifest_digest(settings):
+    if settings.get("manifest_digest") != json_digest({k: v for k, v in settings.items() if k != "manifest_digest"}):
+        raise ValueError("Saved experiment configuration/plan was modified")
+
+
+def verify_trial_results(settings, results):
+    """Match every completed Ray result to one frozen trial and its native output."""
+    verify_manifest_digest(settings)
+    if not isinstance(results, list) or any(not isinstance(result, dict) for result in results):
+        raise ValueError("results.json must contain an array of trial records")
+    plan = settings["trial_plan"]
+    expected = {entry["trial_key"]: entry for entry in plan}
+    if not expected or len(expected) != len(plan):
+        raise ValueError("Empty trial plan or duplicate trial keys")
+    identities = {}
+    parent = (Path(settings["root"]) / "trial_runs").resolve()
+    for result in results:
+        key = result.get("trial_key")
+        if key not in expected:
+            raise ValueError(f"Duplicate or unexpected trial: {key}")
+        entry = expected.pop(key)
+        if result.get("status") != "completed" or result.get("error"):
+            raise ValueError(f"Trial {key} did not complete: {result.get('error') or result.get('status')}")
+        if any(result.get(field) != entry[field] for field in ("seed", "config_digest")):
+            raise ValueError(f"Trial {key} differs from its frozen seed or configuration")
+        if not result.get("training_output_dir"):
+            raise ValueError(f"Missing output directory for trial {key}")
+        directory = Path(result["training_output_dir"]).resolve()
+        if directory.parent != parent or directory in identities:
+            raise ValueError(f"Unexpected or duplicate trial directory: {directory}")
+        identity = json.loads((directory / "ray_trial.json").read_text())
+        saved = identity["settings"]
+        if saved["experiment_id"] != settings["experiment_id"] or saved["sweep_trial"] != entry:
+            raise ValueError(f"Trial {key} does not match its saved identity")
+        identities[directory] = identity
+    if expected:
+        raise ValueError(f"Missing trials: {sorted(expected)}")
+    return identities
 
 
 def dependency_order(graph):

@@ -597,15 +597,20 @@ def test_summary_reports_failed_elapsed_and_preserves_successful_scaling(tmp_pat
     attempt.mkdir(parents=True)
     (attempt / "execution.json").write_text(json.dumps({"status": "completed", "ensemble_makespan_seconds": 80}))
     (attempt / "hardware_0.json").write_text(json.dumps({"cpu": {"model": "cpu"}, "gpus": [{"model": "gpu"}]}))
-    trial = root / "trial"
-    trial.mkdir()
+    trial = root / "trial_runs" / "ppo_one"
+    trial.mkdir(parents=True)
+    entry = dict(trial_key="one", config_digest="digest", seed=42)
+    settings = dict(root=str(root), experiment_id="success", trial_plan=[entry])
+    settings["manifest_digest"] = adapter.digest(settings)
+    (root / "experiment.json").write_text(json.dumps(settings))
+    (trial / "ray_trial.json").write_text(json.dumps({"settings": dict(experiment_id="success", sweep_trial=entry)}))
     (trial / "run_summary.json").write_text(json.dumps({"environment_steps": 262144, "physics_steps": 262144,
                                                        "agent_steps": 262144, "optimizer_steps": 2560,
                                                        "perf/learner_device": "cuda", "perf/collection_device": "cpu",
                                                        "perf/environment_steps_per_second": 100.,
                                                        "perf/steady_environment_steps_per_second": 120.}))
     (root / "results.json").write_text(json.dumps([{"status": "completed", "error": None,
-                                                   "seed": 42, "environment_steps": 262144, "training_output_dir": str(trial)}]))
+                                                   **entry, "environment_steps": 262144, "training_output_dir": str(trial)}]))
     summary.run(manifest)
     with (tmp_path / "summary.csv").open() as stream:
         rows = list(csv.DictReader(stream))

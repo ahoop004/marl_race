@@ -12,6 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from utils.cpu_affinity import cpu_placement
+from marl_race.analysis.performance import boundary_seconds, read_summary
 from marl_race.execution.resources import required_cpus
 
 DEFAULT_CONFIG = PROJECT_ROOT / "configs/collection_matrix.json"
@@ -129,7 +130,7 @@ def training_command(args, frames, destination, mask=None, *, backend="process",
 
 def report_run(destination, target, mask, allowed, *, backend="process", collection_device="cpu",
                learner_device=None, compilation=None, compile_mode=None):
-    summary = json.loads((destination / "run_summary.json").read_text())
+    summary = read_summary(destination)
     snapshot = json.loads((destination / "config_snapshot.json").read_text())
     config = snapshot["config"]
     execution = snapshot["provenance"]["execution"]
@@ -166,10 +167,8 @@ def report_run(destination, target, mask, allowed, *, backend="process", collect
                    if key.startswith("perf/workers/") and key.endswith("/pid")}
     if len(worker_pids) != expected_processes:
         raise RuntimeError(f"{destination}: worker process count did not match the configured layout")
-    boundaries = {stage: sum(value for key, value in summary.items()
-                            if key.startswith("perf/boundaries/") and key.endswith(f"/{stage}_seconds"))
-                  for stage in ("collection", "aggregation", "update", "weight_sync",
-                                "rollout_device_transfer", "gae", "optimization")}
+    boundaries = boundary_seconds(summary, ("collection", "aggregation", "update", "weight_sync",
+                                             "rollout_device_transfer", "gae", "optimization", "worker_wait"))
     report = dict(run=str(destination), decisions=actual, budget_overshoot=actual - target,
                           collection_batches=summary.get("perf/collection_batches"), actual_batch_frames=batch,
                           decisions_per_second=summary["perf/environment_steps_per_second"],
@@ -190,8 +189,7 @@ def report_run(destination, target, mask, allowed, *, backend="process", collect
                           warmup_update_seconds=summary.get("perf/boundaries/warmup/update_seconds"),
                           steady_collection_seconds=summary.get("perf/boundaries/steady/collection_seconds"),
                           steady_update_seconds=summary.get("perf/boundaries/steady/update_seconds"),
-                          worker_wait_seconds=sum(value for key, value in summary.items()
-                              if key.startswith("perf/boundaries/") and key.endswith("/worker_wait_seconds")),
+                          worker_wait_seconds=boundaries.pop("worker_wait"),
                           last_batch_worker_imbalance_ratio=summary.get("perf/workers/batch_imbalance_ratio"),
                           worker_wait_overlaps_collection=True, **boundaries,
                           profiling={key: value for key, value in summary.items()

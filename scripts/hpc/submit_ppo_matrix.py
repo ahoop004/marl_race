@@ -68,12 +68,8 @@ def arguments():
 def selected_runtime(name):
     if name != "auto":
         return name
-    if os.getenv("MARL_SIF"):
-        return "apptainer"
-    if (os.getenv("CRUN") or shutil.which("crun.python3") or
-            Path("/cm/shared/containers/python3/2025.1-py312/crun.python3").is_file()):
-        return "crun"
-    return "native"
+    return subprocess.check_output([*RUNTIME, "--resolve"], text=True,
+                                   env={**os.environ, "MARL_RUNTIME": name}).strip()
 
 
 def profiles(args, config):

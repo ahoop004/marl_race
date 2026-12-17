@@ -337,6 +337,14 @@ def test_slurm_runtime_inherits_allocation_and_propagates_failure(tmp_path):
     result = subprocess.run(["bash", str(script)], env=dict(env, LAUNCH_EXIT="7"), capture_output=True, text=True)
     assert result.returncode == 7 and "RESUME=1" in result.stderr
 
+    (tmp_path / "run" / "launch_manifest.yaml").touch()
+    result = subprocess.run(["bash", str(script), "--set", "experiment.seed=2", "--max-failures", "1"],
+                            env=dict(env, SLURM_RESTART_COUNT="1"), capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    command = json.loads((tmp_path / "args.json").read_text())
+    assert "--resume" in command and "--scenario" not in command and "--set" not in command
+    assert command[-2:] == ["--max-failures", "1"]
+
     scontrol = bindir / "scontrol"
     scontrol.symlink_to("/bin/true")
     cpu_script = launch.REPO / "scripts/hpc/experiment_cpu.sbatch"
@@ -352,3 +360,62 @@ def test_slurm_runtime_inherits_allocation_and_propagates_failure(tmp_path):
     assert "--independent-cpu" in command and "--verify-allocation" in command
     assert "--ntasks=5" in command and "--ntasks-per-node=1" in command and "--cpus-per-task=32" in command
     assert not any(arg.startswith(("--gpu-bind", "--gpus", "--gres")) for arg in command)
+
+
+def test_deployment_capacity_and_slurm_preview(tmp_path, capsys):
+    from marl_race.execution.resources import deployment_profile, placement_limit
+
+    profile = deployment_profile("slurm_gpu", launch.REPO)
+    assert placement_limit(profile, dict(cpu=64, gpu=3, memory_mib=65536)) == 2
+    with pytest.raises(ValueError, match="memory_mib"):
+        placement_limit(profile, dict(cpu=64, gpu=3, memory_mib=1024))
+    args = ["--root", str(tmp_path), "--scenario", "configs/scenarios/parallel_example.yaml",
+            "--plan", "--deployment", "slurm_cpu"]
+    launch.main(args)
+    plan = yaml.safe_load(capsys.readouterr().out)
+    assert plan["task_limit"] == 2 and "--mem=32768M" in plan["sbatch"]
+    with pytest.raises(ValueError, match="deployment fits 2"):
+        launch.main([*args, "--tasks", "3"])
+    assert not list(tmp_path.iterdir())
+
+
+def test_retry_attempts_and_recovery_placement(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(launch, "task_identity", lambda: (0, 1, list(range(8))))
+    monkeypatch.setattr(launch, "source_revision", lambda repo: {"commit": "test", "dirty": False})
+    monkeypatch.setattr("marl_race.execution.resources.available_memory_mib", lambda: 8192)
+    monkeypatch.delenv("SLURM_PROCID", raising=False)
+    calls = []
+
+    def train(command, **kwargs):
+        out = Path(command[command.index("--output-dir") + 1])
+        calls.append(out.name)
+        kwargs["stdout"].write(f"attempt {len(calls)}")
+        checkpoint = out / "latest.pt"
+        if len(calls) == 1:
+            checkpoint.write_bytes(b"boundary")
+            return SimpleNamespace(returncode=1)
+        if len(calls) == 2:
+            assert command[-2:] == ["--resume", str(checkpoint)]
+            checkpoint.unlink()
+        checkpoint.write_bytes(b"updated")
+        (out / "final.pt").write_bytes(b"final")
+        (out / "run_summary.json").write_text('{"environment_steps": 8}')
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(launch.subprocess, "run", train)
+    args = ["--root", str(tmp_path), "--deployment", "local"]
+    launch.main([*args, "--tasks", "1", "--scenario", "configs/scenarios/parallel_example.yaml",
+                 "--max-failures", "1"])
+    assert len(calls) == 4
+    attempts = tmp_path / calls[0] / "attempts"
+    assert {file.read_bytes() for file in attempts.glob("*/latest.pt")} == {b"boundary", b"updated"}
+    assert len(list(attempts.glob("*/train.log"))) == 2
+    assert all(row["state"] == "completed" for row in launch.launch_status(tmp_path)["items"].values())
+    launch.main([*args, "--resume", "--tasks", "2"])
+    assert len(calls) == 4
+    (tmp_path / ".allocation.json").write_text('{"job_id": "1234"}')
+    monkeypatch.setattr(launch, "scheduler_state", lambda job: "PENDING")
+    with pytest.raises(ValueError, match="1234 is PENDING"):
+        launch.main([*args, "--resume"])

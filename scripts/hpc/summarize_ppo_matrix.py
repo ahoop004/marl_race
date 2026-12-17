@@ -9,9 +9,12 @@ import math
 from pathlib import Path
 import statistics as stats
 import subprocess
+import sys
 
 REPO = Path(__file__).resolve().parents[2]
-WORK = ("environment_steps", "physics_steps", "agent_steps", "optimizer_steps")
+sys.path.insert(0, str(REPO / "src"))
+from marl_race.analysis.performance import WORK, finite, read_summary, update_times
+from marl_race.execution.jobs import verify_trial_results
 
 
 def csv_rows(path, delimiter=","):
@@ -30,14 +33,6 @@ def save_csv(path, rows):
 
 def read_json(path):
     return json.loads(path.read_text())
-
-
-def finite(value):
-    try:
-        value = float(value)
-        return value if math.isfinite(value) else None
-    except (ValueError, TypeError):
-        return None
 
 
 def average(data):
@@ -100,13 +95,9 @@ def summarize_usage(attempt, execution):
     return values
 
 
-def native_trial(result, record, root):
+def native_trial(result, record):
     path = Path(result["training_output_dir"])
-    if not path.is_dir():
-        path = root / "trial_runs" / path.name
-    summary = read_json(path / "run_summary.json")
-    if any(finite(summary.get(key)) is None or summary[key] < 0 for key in WORK):
-        raise ValueError(f"Invalid native workload counters in {path}")
+    summary = read_summary(path)
     if record.get("modes"):
         if summary["environment_steps"] != int(record["steps_per_trial"]) or result["environment_steps"] != summary["environment_steps"]:
             raise ValueError(f"Actual decisions differ from budget in {path}")
@@ -124,11 +115,8 @@ def native_trial(result, record, root):
                  profile=record["profile"], repetition=record.get("repetition") or "1")
     model = result.get("model") or {}
     trial.update({key: value for key, value in (model.get("parameter_counts") or {}).items()})
-    for name in ("collection_seconds", "update_seconds"):
-        values = [value for line in csv_rows(path / "update_metrics.csv")
-                  if (value := finite(line.get(f"perf/{name}"))) is not None] if (path / "update_metrics.csv").is_file() else []
-        if values:
-            trial[f"perf/updates_total/{name}"] = sum(values)
+    if (path / "update_metrics.csv").is_file():
+        trial.update({f"perf/updates_total/{name}": value for name, value in update_times(path).items()})
     return trial
 
 
@@ -175,14 +163,14 @@ def allocation(record):
     trials = []
     try:
         results = read_json(root / "results.json")
-        if not isinstance(results, list) or any(not isinstance(result, dict) for result in results):
-            raise ValueError("results.json must contain an array of trial records")
-        for result in results:
-            if result.get("status") != "completed" or result.get("error"):
-                reasons.append(str(result.get("error") or result.get("status") or "trial incomplete"))
-                continue
-            row["completed_trials"] += 1
-            trials.append(native_trial(result, record, root))
+        settings = read_json(root / "experiment.json")
+        if settings["experiment_id"] != record["experiment_id"] or Path(settings["root"]).resolve() != root.resolve():
+            raise ValueError("Frozen experiment differs from the allocation manifest")
+        if isinstance(results, list):
+            row["completed_trials"] = sum(isinstance(r, dict) and r.get("status") == "completed"
+                                          and not r.get("error") for r in results)
+        verify_trial_results(settings, results)
+        trials = [native_trial(result, record) for result in results]
         if row["completed_trials"] != int(record["trials"]) or len(results) != int(record["trials"]):
             reasons.append("completed trial count differs from the manifest")
         if record.get("seeds") and sorted(t["seed"] for t in trials) != sorted(map(int, record["seeds"].split(","))):
@@ -363,17 +351,12 @@ def figures(out, stats_rows, trials, transfers):
         ("trial_throughput", "Per-trial training throughput", "Decisions/s", "steady_environment_steps_per_second", None, None),
         ("gpu_utilization", "Allocated GPU utilization", "Percent", "gpu_util_percent", None, None),
         ("cpu_utilization", "CPU utilization within Slurm affinity", "Percent", "affinity_cpu_percent", None, None),
-        ("workloads", "PPO, pretrained MAPPO and LoRA workloads", "Decisions/s", "steady_environment_steps_per_second", None, None),
         ("container_overhead", "Container ensemble execution overhead", "Percent vs native", "container_overhead_percent", "container", None),
         ("container_startup", "Runtime entry and provenance check", "Seconds", "runtime_entry_seconds", "container", None),
         ("cpu_efficiency", "CPU allocation efficiency", "Decisions/CPU-hour", "decisions_per_allocated_cpu_hour", None, None),
         ("gpu_efficiency", "GPU allocation efficiency", "Decisions/GPU-hour", "decisions_per_allocated_gpu_hour", None, None),
     ):
-        data = stats_rows if name != "workloads" else [r for r in stats_rows if r["profile"] in
-            {"serial_cpu", "serial_cuda", "mappo_pretrained", "ppo_lora", "ppo_finetune"}]
-        original, stats_rows = stats_rows, data
         plot(name, title, units, metric, mode=mode, x=x, ideal=name == "strong_speedup")
-        stats_rows = original
 
     groups = defaultdict(list)
     valid_profiles = {r["profile"] for r in stats_rows}
@@ -413,7 +396,10 @@ def run(manifest, *, output=None, make_figures=False):
     out = output or manifest.parent
     out.mkdir(parents=True, exist_ok=True)
     rows, trials, transfers = [], [], []
-    for record in csv_rows(manifest, "\t"):
+    records = csv_rows(manifest, "\t")
+    if len({r["experiment_id"] for r in records}) != len(records):
+        raise ValueError("Duplicate experiment ID in allocation manifest")
+    for record in records:
         try:
             row, native, samples = allocation(record)
         except (OSError, ValueError, KeyError, TypeError) as exc:

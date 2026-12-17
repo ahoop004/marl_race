@@ -6,9 +6,6 @@
 #SBATCH --output=frozen-%A_%a.out
 set -euo pipefail
 cd "${REPO_DIR:-${SLURM_SUBMIT_DIR:-$PWD}}"
-if command -v module >/dev/null 2>&1 && module is-avail container_env/0.1; then
-  module load container_env/0.1 python3/2025.1-py312
-fi
 export CUDA_VISIBLE_DEVICES=""
 export MARL_THREADS=1 PYTHONPATH="$PWD/src:${PYTHONPATH:-}"
 # Use a zero-based, contiguous array. One inference process per CPU.

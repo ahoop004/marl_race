@@ -4,14 +4,27 @@ set -Eeuo pipefail
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo"
 runtime="${MARL_RUNTIME:-auto}"
+# Site setup is supplied by the submitting environment. Keep stdout clean
+# for callers that capture machine-readable output.
+if [[ -n "${MARL_MODULES:-}" ]]; then
+  command -v module >/dev/null 2>&1 || { echo 'MARL_MODULES requires the module command' >&2; exit 2; }
+  read -ra modules <<< "$MARL_MODULES"
+  module load "${modules[@]}" >&2
+fi
 crun="${CRUN:-$(command -v crun.python3 || true)}"
-wahab=/cm/shared/containers/python3/2025.1-py312/crun.python3
-if [[ -z "$crun" && -x "$wahab" ]]; then crun="$wahab"; fi
 if [[ "$runtime" == auto ]]; then
   if [[ -n "${MARL_SIF:-}" ]]; then runtime=apptainer
   elif [[ -n "$crun" ]]; then runtime=crun
   else runtime=native
   fi
+fi
+case "$runtime" in
+  native|crun|apptainer) ;;
+  *) echo "Unknown MARL_RUNTIME: $runtime (choose native, crun, or apptainer)" >&2; exit 2;;
+esac
+if [[ "${1:-}" == --resolve ]]; then
+  printf '%s\n' "$runtime"
+  exit 0
 fi
 export MARL_RUNTIME="$runtime"
 export OMP_NUM_THREADS="${MARL_THREADS:-1}" MKL_NUM_THREADS="${MARL_THREADS:-1}"
@@ -40,11 +53,8 @@ case "$runtime" in
     exec "$cmd" "$@"
     ;;
   crun)
-    if command -v module >/dev/null 2>&1 && [[ -z "$crun" ]]; then
-      module load container_env/0.1 python3/2025.1-py312
-      crun="$(command -v crun.python3 || command -v crun || true)"
-    fi
-    venv="${VENV:-${ENV_PATH:-$HOME/envs/marl-race}}"
+    venv="${VENV:-${VIRTUAL_ENV:-$repo/.venv}}"
+    if [[ -n "$crun" ]]; then crun="$(command -v "$crun" || true)"; fi
     [[ -x "$crun" && -d "$venv" ]] || { echo "Cannot use CRUN ${crun:-unavailable} with $venv" >&2; exit 2; }
     [[ "$cmd" != python ]] || cmd=python3
     exec "$crun" -p "$venv" "$cmd" "$@"
@@ -55,6 +65,9 @@ case "$runtime" in
     [[ -r "$MARL_SIF" ]] || { echo "Cannot read $MARL_SIF" >&2; exit 2; }
     args=(exec --pwd /opt/marl --no-mount cwd,home --bind "$scratch:$scratch")
     if [[ -n "${CUDA_VISIBLE_DEVICES:-}${SLURM_STEP_GPUS:-}" || "${MARL_APPTAINER_NV:-0}" == 1 ]]; then args+=(--nv); fi
+    if [[ "${MARL_BIND_TESTS:-0}" == 1 ]]; then
+      args+=(--bind "$repo/tests:/opt/marl/tests:ro")
+    fi
     for dir in maps maps_generated pretrained_models; do
       case "$dir" in
         maps) host="${MARL_MAPS:-$repo/$dir}";;
@@ -85,5 +98,4 @@ case "$runtime" in
     export APPTAINERENV_HOME="$scratch/home"
     exec "$apptainer" "${args[@]}" "$MARL_SIF" "$cmd" "$@"
     ;;
-  *) echo "Unknown MARL_RUNTIME: $runtime (choose native, crun, or apptainer)" >&2; exit 2;;
 esac

@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 
 import yaml
@@ -21,10 +22,10 @@ import yaml
 REPO = Path(__file__).resolve().parents[3]
 
 from marl_race.execution.jobs import dependency_order, report, run_ready, scenario_keys, work_graph
-from utils.artifacts import atomic_json, file_sha256 as sha256, source_hash
+from utils.artifacts import atomic_json, file_sha256 as sha256, source_hash, verify_artifacts
 from training.configuration import CollectionConfig
 from training.evaluation_config import evaluation_workers
-from marl_race.execution.resources import training_cpus
+from marl_race.execution.resources import deployment_limits, training_cpus
 from core.configuration import compose_configuration
 from core.provenance import source_revision
 from core.scenario import load_and_expand_scenario
@@ -202,6 +203,7 @@ def check_trial_keys(configs, source):
 
 
 def check_local_devices(args, configs):
+    check_placement(args, configs)
     if not getattr(args, "tasks", None):
         return
     for name, config in configs.items():
@@ -262,9 +264,21 @@ def prepare_manifest(args, cpu_count):
         if data["source"] and sha256(Path(data["source"]["path"])) != data["source"]["sha256"]:
             raise ValueError("Frozen source checkpoint content changed; restore the original snapshot")
         for name, config in data["items"].items():
+            if args.resume or getattr(args, "deployment", None):
+                resolve_collectors(deepcopy(config), cpu_count, frozen=True)
             source = config["adaptation"].get("checkpoint")
             if source and (data["source"] is None or source != data["source"]["path"]):
                 raise ValueError(f"{name}: frozen source path differs from the root snapshot")
+        allocation = root / ".allocation.json"
+        previous = json.loads(allocation.read_text()) if allocation.exists() else {}
+        prior_job = previous.get("job_id", data.get("allocation"))
+        job = os.getenv("SLURM_JOB_ID")
+        if args.resume and prior_job and prior_job != job:
+            state = scheduler_state(prior_job)
+            if state not in (None, "inactive"):
+                raise ValueError(f"Slurm job {prior_job} is {state}. Wait for it to finish before resuming")
+        atomic_json(allocation, dict(job_id=job, cpus_per_task=cpu_count,
+                                     deployment=getattr(args, "deployment", None)))
         return data
 
 
@@ -351,6 +365,10 @@ def completion_receipt(out, config, inputs):
     return receipt
 
 
+class TrainingFailure(RuntimeError):
+    """The trainer exited before publishing a complete result."""
+
+
 def run_item(args, name, config, identity, *, device_check=None, inputs=None):
     rank, size, affinity = identity
     out = args.root / name
@@ -390,7 +408,7 @@ def run_item(args, name, config, identity, *, device_check=None, inputs=None):
             # its artifacts before run.py opens fresh CSV/config output files.
             previous = out / f"uncheckpointed_{uuid.uuid4().hex}"
             artifacts = [p for p in out.iterdir()
-                         if p.name not in {".training.lock", "launch_config.yaml", "train.log"}
+                         if p.name not in {".training.lock", "launch_config.yaml", "train.log", "attempts"}
                          and not p.name.startswith(("command_", "uncheckpointed_"))]
             if artifacts:
                 previous.mkdir()
@@ -406,25 +424,41 @@ def run_item(args, name, config, identity, *, device_check=None, inputs=None):
             environment["CUDA_VISIBLE_DEVICES"] = ""
         for key in ("RANK", "LOCAL_RANK", "WORLD_SIZE", "LOCAL_WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT"):
             environment.pop(key, None)
-        attempt = f"{os.environ.get('SLURM_JOB_ID', 'local')}_{uuid.uuid4().hex[:8]}"
+        attempt = out / "attempts" / f"{os.environ.get('SLURM_JOB_ID', 'local')}_{uuid.uuid4().hex}"
+        attempt.mkdir(parents=True)
         record = dict(work_item=name, task=rank, tasks=size, cpu_affinity=affinity,
                       gpu=environment.get("CUDA_VISIBLE_DEVICES"), node=os.environ.get("SLURMD_NODENAME"),
-                      configuration=str(frozen), command=command,
-                      source_code_sha256=source_code_sha256(),
+                      slurm_job_id=os.environ.get("SLURM_JOB_ID"), started_unix=time.time(), status="running",
+                      configuration=str(frozen), command=command, source_code_sha256=source_code_sha256(),
                       allow_code_change=getattr(args, "allow_code_change", False))
-        (out / f"command_{attempt}.json").write_text(json.dumps(record, indent=2) + "\n")
-        print(f"Task {rank}/{size}: training {name}; output={out}", flush=True)
-        with (out / "train.log").open("a") as log:
-            log.write(f"\nAttempt {attempt}: {'resume' if args.resume else 'start'}; item={name}\n")
-            log.flush()
-            # The trainer must retain the lease if its supervising launcher exits.
-            result = subprocess.run(command, cwd=REPO, env=environment, stdout=log,
-                                    stderr=subprocess.STDOUT, pass_fds=(lock.fileno(),))
-        if result.returncode:
-            raise RuntimeError(f"{name}: exit {result.returncode}; see {out / 'train.log'}; use --resume")
-        if not completed(out, config):
-            raise RuntimeError(f"{name}: training budget or checkpoint selection incomplete; use --resume")
-        return completion_receipt(out, config, inputs)
+        atomic_json(attempt / "attempt.json", record)
+        log_path = attempt / "train.log"
+        print(f"Task {rank}/{size}: training {name}; log={log_path}", flush=True)
+        try:
+            with log_path.open("w") as log:
+                # The trainer retains the lease if its supervising launcher exits.
+                result = subprocess.run(command, cwd=REPO, env=environment, stdout=log,
+                                        stderr=subprocess.STDOUT, pass_fds=(lock.fileno(),))
+            record["returncode"] = result.returncode
+            if result.returncode:
+                raise TrainingFailure(f"{name}: exit {result.returncode}; see {log_path}; use --resume")
+            if not completed(out, config):
+                raise TrainingFailure(f"{name}: budget or checkpoint selection incomplete; use --resume")
+            receipt = completion_receipt(out, config, inputs)
+            record["status"] = "completed"
+        except BaseException as exc:
+            record.update(status="failed", error=str(exc))
+            raise
+        finally:
+            record["finished_unix"] = time.time()
+            atomic_json(attempt / "attempt.json", record)
+            # Checkpoint writers atomically replace latest.pt, so the link pins this generation.
+            if latest.is_file():
+                try:
+                    os.link(latest, attempt / "latest.pt")
+                except OSError:
+                    shutil.copy2(latest, attempt / "latest.pt")
+        return receipt
 
 
 def assignments(items, tasks):
@@ -453,6 +487,83 @@ def verify_inputs(name, config, source_id):
             raise ValueError(f"{name}: expected a pretrained PPO base checkpoint")
 
 
+def scheduler_state(job):
+    """Look up the exact allocation, including a pending automatic requeue."""
+    if not job or not shutil.which("squeue"):
+        return None
+    listing = subprocess.check_output(
+        ["squeue", "--me", "--noheader", "--format=%i %T"], text=True, timeout=15)
+    for row in listing.splitlines():
+        fields = row.split()
+        if len(fields) == 2 and fields[0] == str(job):
+            return fields[1]
+    return "inactive"
+
+
+def lease_active(path):
+    if not path.exists():
+        return False
+    with path.open("r") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def launch_status(root):
+    data = yaml.safe_load((root / "launch_manifest.yaml").read_text())
+    items = data["items"]
+    check_trial_keys(items, data["source"])
+    graph = work_graph(items)
+    allocation = root / ".allocation.json"
+    info = json.loads(allocation.read_text()) if allocation.exists() else {}
+    job = info.get("job_id", data.get("allocation"))
+    status = {"allocation": job, "scheduler": scheduler_state(job),
+              "active": lease_active(root / ".allocation.lock"), "items": {}}
+    rows = status["items"]
+    for name in dependency_order(graph):
+        out = root / name
+        attempts = sorted((out / "attempts").glob("*/attempt.json"), key=lambda p: p.stat().st_mtime_ns)
+        last = json.loads(attempts[-1].read_text()) if attempts else {}
+        row = rows[name] = {"state": "queued", "attempts": len(attempts)}
+        if attempts:
+            row["log"] = str(attempts[-1].with_name("train.log"))
+        if lease_active(out / ".training.lock"):
+            row["state"] = "running"
+        elif any(rows[p]["state"] in {"failed", "blocked", "interrupted"} for p in graph[name]):
+            row["state"] = "blocked"
+        elif (out / "completed.json").exists():
+            receipt = json.loads((out / "completed.json").read_text())
+            try:
+                if receipt["run_id"] != items[name]["_launch"]["run_id"]:
+                    raise ValueError("Run ID differs from manifest")
+                if not (out / "final.pt").is_file() or not (out / "run_summary.json").is_file():
+                    raise ValueError("Missing training output")
+                if "files" in receipt:
+                    verify_artifacts(receipt)
+                row["state"] = "completed"
+            except (ValueError, OSError, KeyError) as exc:
+                row.update(state="failed", error=str(exc))
+        elif last:
+            row["state"] = "failed" if last["status"] == "failed" else "interrupted"
+            if last.get("error"):
+                row["error"] = last["error"]
+    return status
+
+
+def check_placement(args, configs):
+    if getattr(args, "deployment", None):
+        for name, config in configs.items():
+            params = config["training_defaults"]
+            devices = [params.get("device"), params.get("collection_device")]
+            if config["experiment"].get("async_evaluation"):
+                devices.append(config["experiment"].get("async_evaluation_device"))
+            gpu = any(str(d).startswith("cuda") for d in devices)
+            if gpu != bool(args.job_gpu):
+                raise ValueError(f"{name}: deployment GPU request differs from scenario devices {devices}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", help="Required for new runs; recovery reads the root manifest")
@@ -466,6 +577,9 @@ def main(argv=None):
     parser.add_argument("--workers", type=int)
     parser.add_argument("--envs-per-worker", type=int)
     parser.add_argument("--reserved-cpus", type=int)
+    parser.add_argument("--status", action="store_true", help="Show scheduler, attempts and verified results")
+    parser.add_argument("--max-failures", type=int, default=0, help="Automatic retries per failed trainer")
+    parser.add_argument("--deployment", help="Placement profile in configs/deployment")
     parser.add_argument("--plan-cpus", type=int, help="CPUs per task for --plan")
     parser.add_argument("--tasks", type=int, help="Local CPU tasks, or simulated task count with --plan")
     parser.add_argument("--plan", action="store_true", help="Resolve and print assignment; no writes or training")
@@ -476,6 +590,11 @@ def main(argv=None):
     parser.add_argument("--verify-allocation", action="store_true", help="Verify the assigned work item before training")
     args = parser.parse_args(argv)
     args.root = args.root.expanduser().resolve()
+    if args.status:
+        print(yaml.safe_dump(launch_status(args.root), sort_keys=False))
+        return
+    if args.max_failures < 0:
+        parser.error("--max-failures must be nonnegative")
     if not args.scenario and not args.resume:
         parser.error("New experiments require --scenario")
     if args.allow_code_change and not args.resume:
@@ -488,13 +607,16 @@ def main(argv=None):
         parser.error("--plan-cpus requires --plan and a positive integer")
     if args.tasks is not None and args.tasks < 1:
         parser.error("--tasks requires a positive integer")
+    resources = {}
+    tasks = args.tasks or size
+    capacity = args.plan_cpus or (len(affinity) // args.tasks if args.tasks else len(affinity))
+    if args.deployment:
+        tasks, capacity, resources = deployment_limits(args, size, affinity, REPO)
     if args.tasks and not args.plan:
         if args.independent_cpu or args.verify_allocation or "SLURM_PROCID" in os.environ or size != 1:
             parser.error("Use Slurm task counts for allocations and --tasks for local CPU runs")
         if not shutil.which("taskset"):
             parser.error("Local CPU tasks require taskset")
-    tasks = args.tasks or size
-    capacity = args.plan_cpus or (len(affinity) // args.tasks if args.tasks else len(affinity))
     if capacity < 1:
         parser.error("Fewer available CPUs than tasks")
     if args.plan:
@@ -507,6 +629,7 @@ def main(argv=None):
                 resolve_collectors(deepcopy(config), capacity, frozen=True)
         else:
             configs = prepare_configs(args, capacity)[0]
+        check_placement(args, configs)
         graph = work_graph(configs)
         order = dependency_order(graph)
         if any(graph.values()):
@@ -514,7 +637,7 @@ def main(argv=None):
                          "task_limit": tasks}
         else:
             placement = {"assignment": assignments(configs, tasks), "max_concurrent_items": min(tasks, len(configs))}
-        print(yaml.safe_dump({**placement,
+        print(yaml.safe_dump({**placement, **resources,
                               "trial_keys": {n: c["_launch"]["trial_key"] for n, c in configs.items()},
                               "outputs": {n: str(args.root / n) for n in configs},
                               "cpus_per_task": capacity,
@@ -528,6 +651,21 @@ def main(argv=None):
     if args.independent_cpu and (not args.shared_token or
             (args.root / ".allocation.lock").read_text().strip() != args.shared_token):
         raise ValueError(f"{args.root} is not shared with the batch host")
+    if "SLURM_PROCID" in os.environ:
+        return dispatch(args, identity, tasks, capacity)
+    if args.resume and not args.root.is_dir():
+        parser.error("Missing recovery root")
+    args.root.mkdir(parents=True, exist_ok=True)
+    with (args.root / ".allocation.lock").open("a") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("Experiment already has an active allocation") from None
+        return dispatch(args, identity, tasks, capacity)
+
+
+def dispatch(args, identity, tasks, capacity):
+    rank, size, affinity = identity
     data = prepare_manifest(args, capacity)
     items = data["items"]
     graph = work_graph(items)
@@ -559,14 +697,22 @@ def main(argv=None):
     attempt = uuid.uuid4().hex
     if dynamic and size > 1:
         if not args.dispatch_id:
-            parser.error("Multi-rank dependencies require a shared --dispatch-id from the batch launcher")
+            raise ValueError("Multi-rank dependencies require a shared --dispatch-id from the batch launcher")
         attempt = args.dispatch_id.hex
 
     def run_queue(task):
         def run(name, **kwargs):
             if args.independent_cpu:
                 verify_cpu_item(items[name], affinity)
-            return run_item(args, name, items[name], task, **kwargs)
+            current = args
+            for retry in range(args.max_failures + 1):
+                try:
+                    return run_item(current, name, items[name], task, **kwargs)
+                except TrainingFailure as exc:
+                    if retry == args.max_failures or stopping.is_set():
+                        raise
+                    print(f"{exc}. Retrying {retry + 1}/{args.max_failures}", file=sys.stderr, flush=True)
+                    current = argparse.Namespace(**{**vars(args), "resume": True})
 
         if dynamic:
             rows = run_ready(args.root, attempt, graph, run, stopping)

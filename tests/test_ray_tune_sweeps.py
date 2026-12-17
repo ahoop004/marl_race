@@ -119,8 +119,17 @@ def test_fifo_plan_concurrency_and_restore_without_resampling(tmp_path, tune, mo
             result_configs.extend({"algorithm": "ppo", "sweep_trial": entry} for entry in kwargs["param_space"]["sweep_trial"]["grid_search"])
 
         def fit(self):
-            return [SimpleNamespace(config=config, metrics={"algorithm": "ppo", "status": "completed"},
-                                    path="test", error=None) for config in result_configs]
+            saved = json.loads((root / "experiment.json").read_text())
+            results = []
+            for config in result_configs:
+                entry = config["sweep_trial"]
+                out = root / "trial_runs" / entry["trial_key"]
+                out.mkdir(parents=True, exist_ok=True)
+                identity = {"settings": sweeps.trial_settings(saved, entry)}
+                (out / "ray_trial.json").write_text(json.dumps(identity))
+                metrics = {"algorithm": "ppo", "status": "completed", "training_output_dir": str(out)}
+                results.append(SimpleNamespace(config=config, metrics=metrics, path="test", error=None))
+            return results
 
         can_restore = staticmethod(lambda path: True)
 
@@ -690,3 +699,15 @@ def test_default_scenario_adaptation_preserves_pretraining_seed_axis(tmp_path, t
     spec["scenario"] = str(adapter.REPO / "configs/scenarios/mappo_2v2_completion_lora.yaml")
     plan = sweeps.generate_plan(spec, tune)
     assert [e["pretraining_seed"] for e in plan] == [7, 8]
+
+
+def test_deployment_constrains_ray_trial_resources(tmp_path):
+    path = spec_file(tmp_path)
+    data = yaml.safe_load(path.read_text())
+    data.pop("resources_per_trial", None)
+    data.pop("max_concurrent_trials", None)
+    data["deployment"] = "local"
+    path.write_text(yaml.safe_dump(data))
+    spec = sweeps.read_spec(path, adapter.REPO)
+    assert spec["resources_per_trial"] == {"cpu": 2, "gpu": 0, "memory_mib": 4096}
+    assert spec["max_concurrent_trials"] == 2
