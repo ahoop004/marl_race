@@ -62,8 +62,8 @@ class IntegratedSpeedComponent(ActionComponent):
         self._deceleration = contract["max_deceleration"]
         self.reset()
 
-    def reset(self) -> None:
-        self._speed = 0.0
+    def reset(self, reference=None) -> None:
+        self._speed = 0.0 if reference is None else float(reference[self._index])
 
     def process(self, action: np.ndarray) -> np.ndarray:
         command = float(np.clip(action[self._index], -1.0, 1.0))
@@ -88,10 +88,12 @@ class ActionComposer:
     def __init__(self, components: List[ActionComponent]) -> None:
         self._components = components
 
-    def reset(self) -> None:
+    def reset(self, reference=None) -> None:
         for component in self._components:
             reset = getattr(component, "reset", None)
-            if reset is not None:
+            if isinstance(component, IntegratedSpeedComponent):
+                component.reset(reference)
+            elif reset is not None:
                 reset()
 
     @staticmethod

@@ -67,6 +67,7 @@ def build_env_kwargs(
         env_kwargs["vehicle_params"] = env_config["vehicle_params"]
 
     passthrough_keys = [
+        "section",
         "physical_agent_ids",
         "track_limits",
         "no_progress",

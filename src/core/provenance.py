@@ -177,7 +177,13 @@ def behavior_contracts(scenario: Mapping[str, Any]) -> dict:
         likelihood, entropy = distribution.likelihood, distribution.entropy
     from physics.collision_models import GEOMETRY_COLLISION_VERSION, SWEPT_COLLISION_VERSION
     from physics.laser_models import MAP_LIDAR_VERSION
+    section = scenario.get("environment", {}).get("section")
+    contracts = {}
+    if section:
+        from env.sections import inventory
+        contracts["section"] = dict(section, manifest_sha256=inventory(section["manifest"]).digest)
     return {
+        **contracts,
         "vehicle_geometry_collision": GEOMETRY_COLLISION_VERSION,
         "swept_collision": SWEPT_COLLISION_VERSION,
         "map_lidar": MAP_LIDAR_VERSION,

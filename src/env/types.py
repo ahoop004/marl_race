@@ -31,6 +31,10 @@ class TerminalReason(str, Enum):
     TRACK_BOUNDARY = "track_boundary"
     TIME_LIMIT = "time_limit"
     NO_PROGRESS = "no_progress"
+    HANDOFF = "success"
+    INVALID_HANDOFF = "invalid_handoff"
+    REVERSE = "reverse"
+    SECTION_TIMEOUT = "timeout"
 
 
 @dataclass

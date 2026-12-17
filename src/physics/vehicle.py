@@ -538,7 +538,7 @@ class RaceCar(object):
         else:
             self.scan_simulator.set_map(map_path, map_ext, map_data=map_data)
 
-    def reset(self, pose, *, friction_mu=None):
+    def reset(self, pose, *, friction_mu=None, rolling=None):
         """
         Resets the vehicle to a pose
         
@@ -551,6 +551,8 @@ class RaceCar(object):
         pose = np.asarray(pose, dtype=np.float64)
         if pose.shape != (3,) or not np.isfinite(pose).all():
             raise ValueError("Reset pose must be a finite (x, y, yaw) vector")
+        if rolling is not None and not self.nonlinear:
+            raise ValueError("Rolling state requires combined_slip_st")
         if friction_mu is not None and not self.nonlinear:
             raise ValueError("Episode friction requires combined_slip_st")
         if self.nonlinear:
@@ -559,7 +561,7 @@ class RaceCar(object):
                 config = dict(self._physics.params)
                 config["mu"] = friction_mu
                 physics = CombinedSlipVehicle(config, self.params["wheel_actuators"])
-            physics.reset(pose=pose)
+            physics.reset(pose=pose, **(rolling or {}))
             self._physics = physics
             self._motion_frozen = False
         # clear control inputs

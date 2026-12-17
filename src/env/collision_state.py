@@ -95,6 +95,11 @@ class RaceLifecycle:
             )
         return False
 
+    def end_section(self, agent_id, reason, step):
+        status = (AgentRaceStatus.CRASHED if reason in ("collision", "track_boundary")
+                  else AgentRaceStatus.TASK_COMPLETE)
+        self._transition(agent_id, status, TerminalReason(reason), step=step)
+
     def record_collision(self, agent_id: str, *, step: int) -> bool:
         return self._transition(
             agent_id,
@@ -184,7 +189,7 @@ class RaceLifecycle:
         if self._stalled(infos, trainable, track_length, time) or timeout:
             self.truncate_active(step=step, reason=TerminalReason.TIME_LIMIT if timeout else TerminalReason.NO_PROGRESS)
 
-        terminated = {aid: r.status in (AgentRaceStatus.FINISHED, AgentRaceStatus.CRASHED)
+        terminated = {aid: r.status in (AgentRaceStatus.FINISHED, AgentRaceStatus.CRASHED, AgentRaceStatus.TASK_COMPLETE)
                       for aid, r in self.records.items()}
         truncated = {aid: r.status is AgentRaceStatus.TRUNCATED for aid, r in self.records.items()}
         if mode == "all_agents":

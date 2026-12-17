@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 
-from physics.collision_models import map_motion_trace, swept_map_contact
+from env.rolling import footprint_contact, rolling_pose, signed_delta
 from utils.centerline import prepare_centerline_geometry
 
 
@@ -12,37 +12,21 @@ class InvalidStart(ValueError):
 
 
 def spawn(track, s, lateral, heading, speed):
-    geometry = prepare_centerline_geometry(track.points)
-    s %= track.length
-    i = min(len(geometry.segment_lengths)-1, np.searchsorted(geometry.arc_lengths, s, side='right')-1)
-    tangent = geometry.segment_vectors[i] / geometry.segment_lengths[i]
-    xy = geometry.segment_starts[i] + (s-geometry.arc_lengths[i])*tangent
-    xy += lateral * np.array([-tangent[1], tangent[0]])
-    yaw = math.atan2(tangent[1], tangent[0]) + heading
-    return dict(poses=[[*xy.tolist(), yaw]], velocities=[speed])
+    pose = rolling_pose(prepare_centerline_geometry(track.points), s, lateral, heading)
+    return {"poses": [pose], "velocities": [speed]}
 
 
 def initial_state(task, snapshot, speed):
     car = task.env.sim.agents[0]
-    scanner, g = car.scan_simulator, car.geometry
     aid = task.possible_agents[0]
     state = task.env.get_agent_state(aid)
-    trace = np.zeros((1, 4, 3))
-    trace[0, 0] = state.pose
-    contact = swept_map_contact(map_motion_trace(trace, scanner.origin),
-                                np.array([g.front, g.rear, g.left, g.right]),
-                                scanner.map_img, scanner.map_resolution)
-    if math.isfinite(contact) or state.collision:
+    if footprint_contact(car, state.pose) or state.collision:
         raise InvalidStart('footprint_contact')
     if not math.isclose(state.velocity[0], speed, abs_tol=1e-5):
         raise InvalidStart('speed_out_of_range')
     return dict(pose=state.pose.tolist(), velocity=state.velocity.tolist(),
                 s_m=snapshot.infos[aid]['centerline']['s'],
                 physics_state=car.physics_state.tolist(), controls=car.control_reference.tolist())
-
-
-def signed_delta(current, previous, length):
-    return (current - previous + length/2) % length - length/2
 
 
 class Traversal:

@@ -252,6 +252,10 @@ class EvaluationCheckpointHook(_CheckpointWriter):
     def selection_score(summary: Dict[str, Any], strategy: str = "completion_progress") -> tuple[float, ...]:
         if strategy not in EVALUATION_STRATEGIES:
             raise ValueError(f"Unknown checkpoint selection strategy: {strategy!r}")
+        if strategy == "handoff":
+            duration = summary["successful_traversal_time_s"]
+            return (summary["handoff_success_rate"], summary["normalized_progress"],
+                    -duration if duration is not None else -float("inf"))
         if strategy == "clean_progress_time":
             values = (summary["clean_completion_rate"], summary["earned_normalized_progress"])
             if any(v is None or not np.isfinite(v) or not 0 <= v <= 1 for v in values):
@@ -403,6 +407,9 @@ class EvaluationCheckpointHook(_CheckpointWriter):
                   "evaluation_blocked_fraction")
         if self._selection_strategy in ("clean_progress", "clean_progress_time"):
             fields += ("clean_completion_rate", "earned_normalized_progress", "successful_lap_time_s")
+        if self._selection_strategy == "handoff":
+            fields += ("section_completion_rate", "handoff_success_rate", "normalized_progress",
+                       "successful_traversal_time_s", "terminal_reason_counts", "invalid_spawn_count")
         path = self._evaluation_csv.with_suffix(".tmp") if rebuild else self._evaluation_csv
         header = rebuild or not path.exists()
         with path.open("w" if rebuild else "a", encoding="utf-8", newline="") as stream:

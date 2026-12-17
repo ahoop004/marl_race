@@ -305,6 +305,8 @@ def _run_evaluation(
                 objective = task.reward_composers[focal_agent_id].team_contract[0]["objective"]
                 win_value = team_results[-1]["both_finished" if objective == "combined" else objective]
 
+            if "section" in result.record:
+                continue
             if compact_laps:
                 laps, lap_time, outcomes = episode_lap_summary({}, {
                     "race_record": episode_race_record(episode_facts, timestep=float(env.timestep), include_rewards=False),
@@ -322,8 +324,9 @@ def _run_evaluation(
                 )
     buffer.flush()
     summary, per_map = evaluation_summaries((row[:3] for row in episodes), **options)
-    summary["strict_clean_finish_count"] = sum(row[2]["strict_clean_finish"] for row in episodes)
-    summary["strict_clean_completion_rate"] = summary["strict_clean_finish_count"] / eval_episodes
+    if "handoff_success_rate" not in summary:
+        summary["strict_clean_finish_count"] = sum(row[2]["strict_clean_finish"] for row in episodes)
+        summary["strict_clean_completion_rate"] = summary["strict_clean_finish_count"] / eval_episodes
     if not opponent_ids and len(trainable_ids) > 1:
         summary["success_rate"] = summary.get("team_both_finished_rate", 0.0)
     elif "team_win_rate" in summary:
@@ -341,7 +344,9 @@ def _run_evaluation(
             "both_finished" if objective == "combined" else objective
         ]
 
-    if compact_laps:
+    if "handoff_success_rate" in summary:
+        console.print_summary(summary, title="Section Evaluation")
+    elif compact_laps:
         keys = ("race_count", "mean_episode_reward", "completion_rate",
                 "team_both_finished_rate", "learner_failure_rate", "timeout_rate",
                 "mean_net_progress", "mean_valid_lap_time_s", "valid_laps",
@@ -359,7 +364,11 @@ def _run_evaluation(
             "mean_valid_lap_time_s") if key in summary}, title="Evaluation Summary")
     else:
         console.print_summary(summary, title="Evaluation Summary")
-    if final:
+    if "handoff_success_rate" in summary:
+        results = {"episodes" if final else "episode_results": [
+            dict(record["section"], seed=record["seed"], map_bundle=name)
+            for _, name, record, _, _ in episodes]}
+    elif final:
         teams = env_cfg.get("agent_teams") or {}
         lineup = {aid: dict(policy=cfg["algorithm"], team=teams.get(aid),
                     **({"checkpoint_sha256": checkpoint_hash, "actor": solo_actor or aid} if aid in trainable_ids

@@ -348,7 +348,11 @@ def log_selection(record, summary, best, console, wandb, policy):
                         scalar_metrics[f"eval/map/{name}/{key}"] = row[key]
         wandb.log_metrics(scalar_metrics)
 
-    if console is not None and strategy in {"team_completion", "lap_time"}:
+    if console is not None and strategy == "handoff":
+        console.print_info(f"checkpoint eval steps={environment_steps} "
+                           f"handoff={summary['handoff_success_rate']:.1%} "
+                           f"progress={summary['normalized_progress']:.1%} best={is_best}")
+    elif console is not None and strategy in {"team_completion", "lap_time"}:
         finish = summary.get("mean_clean_finish_time_s")
         finish_text = "n/a" if finish is None else f"{finish:.2f}s"
         completion_key = "team_both_finished_rate" if strategy == "team_completion" else "completion_rate"

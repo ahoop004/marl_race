@@ -275,6 +275,28 @@ def training_episode_totals(episode: EvalEpisodeFacts, reward, timestep, limits,
     return totals
 
 
+def section_totals(result):
+    reason = result["terminal_reason"]
+    success = reason == "success"
+    return Counter(section_count=1, section_complete=int(result["exit_s"] is not None),
+                   handoffs=int(success), section_progress=result["normalized_progress"],
+                   traversal_time=result["handoff_s"] if success else 0.,
+                   invalid_spawn_count=result["invalid_spawn_count"],
+                   **{"section_reason/" + reason: 1})
+
+
+def section_means(totals):
+    n = totals["section_count"]
+    return dict(section_completion_rate=totals["section_complete"] / n,
+                handoff_success_rate=totals["handoffs"] / n,
+                normalized_progress=totals["section_progress"] / n,
+                successful_traversal_time_s=(totals["traversal_time"] / totals["handoffs"]
+                                             if totals["handoffs"] else None),
+                invalid_spawn_count=totals["invalid_spawn_count"],
+                terminal_reason_counts={k.split("/")[1]: v for k, v in totals.items()
+                                        if k.startswith("section_reason/")})
+
+
 def training_episode_means(totals, *, aggregate=True):
     """Use each metric's own denominator. Missing observations stay missing."""
     metrics = {key: value / totals["count"] for key, value in totals.items() if key.startswith("train/")}
@@ -292,6 +314,12 @@ def training_episode_means(totals, *, aggregate=True):
                 "episode_length", "no_progress_termination_rate", "net_progress_laps"):
         if key in totals:
             values[key] = totals[key] / (totals["progress_count"] if key == "net_progress_laps" else totals["count"])
+    if totals.get("section_count"):
+        values = {"count": totals["count"], "reward": totals["reward"] / totals["count"]}
+        section = section_means(totals)
+        for reason, count in section.pop("terminal_reason_counts").items():
+            values["terminal_reason_counts/" + reason] = count
+        values.update({k: v for k, v in section.items() if v is not None})
     metrics.update({"train/episodes/" + key: value for key, value in values.items()})
     return metrics
 

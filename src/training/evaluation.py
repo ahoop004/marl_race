@@ -12,7 +12,7 @@ from training.routing_export import capture_policy, export_episode, trace_sample
 from utils.characteristics import for_environment
 from metrics.racing_eval import (
     create_episode_facts, update_agent_step_facts, finalize_episode_facts,
-    aggregate_eval_episodes, episode_race_record,
+    aggregate_eval_episodes, episode_race_record, section_totals, section_means,
 )
 
 
@@ -162,6 +162,9 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
         "collision_observed": any(contacts[aid] for aid in task.possible_agents),
         "boundary_violation_observed": any(boundary_violations[aid] for aid in task.possible_agents),
     }
+    section = snapshot.infos.get(task.possible_agents[0], {}).get("section")
+    if section:
+        record["section"] = section
     for aid, pose in starts.items():
         car = record["agents"][aid]
         progress = car["net_progress_laps"]
@@ -257,6 +260,11 @@ def evaluation_summaries(episodes, *, selection=False, clean_laps=None, **option
 
     def summarize(rows):
         facts, records = zip(*rows)
+        if "section" in records[0]:
+            totals = Counter()
+            for record in records:
+                totals.update(section_totals(record["section"]))
+            return {"episodes": len(records), **section_means(totals)}
         row = aggregate_eval_episodes(facts, **options)
         row.update(hierarchical_return_means(records))
         if selection:

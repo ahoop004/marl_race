@@ -119,6 +119,11 @@ class RaceEnv:
 
         self._configure_map_paths(merged, map_data)
         self._map_split_mode = str(merged.get("map_split_mode", "train")).strip().lower()
+        self.section = None
+        if merged.get("section"):
+            from env.sections import SectionEpisode
+            self.section = SectionEpisode(merged)
+            merged["map_cycle"] = "section"
         self._map_scheduler = MapScheduler(merged, rng=self.rng, loader=map_loader)
         self._map_bundle_active = self._map_scheduler.active_bundle
         self.walls = getattr(map_data, "walls", None) if map_data is not None else None
@@ -165,7 +170,7 @@ class RaceEnv:
             isinstance(requirements_cfg, Mapping) and bool(requirements_cfg.get("track_preview_geometry"))
         )
         self._track_preview_geometry_cache = TrackPreviewGeometryCache(
-            self._map_scheduler.configured_bundle_count
+            2 if self.section else self._map_scheduler.configured_bundle_count
         )
         self._track_preview_geometry: Optional[TrackPreviewGeometry] = None
         self._track_preview_last_indices = {
@@ -514,7 +519,12 @@ class RaceEnv:
         self.start_poses = np.asarray(poses, dtype=np.float32)
 
     def reset(self, seed: Optional[int] = None, options: Optional[Dict[str, Any]] = None):
-        """Reset; seeded map cycles restart unless map_episode_index is supplied."""
+        """Reset; seeded map cycles restart unless map_episode_index is supplied.
+
+        Explicit poses may include options["rolling"], one combined-slip reset
+        mapping per vehicle (velocity, yaw_rate, steering_angle, wheel_speed).
+        Section mode generates these from the seed and optional section_id.
+        """
         map_episode_index = (options or {}).get("map_episode_index", 0)
         if (
             isinstance(map_episode_index, bool)
@@ -544,7 +554,12 @@ class RaceEnv:
             self._spawn_manager.reseed(seed_value, self.rng)
             if self._friction is not None:
                 self._friction.reseed(seed_value)
+        if self.section:
+            return self.section.reset(self, options or {})
         self._maybe_cycle_map()
+        return self._reset_episode(options)
+
+    def _reset_episode(self, options):
         self.agents = self.possible_agents.copy()
         self.episode_done = False
         self._elapsed_steps = 0
@@ -598,13 +613,19 @@ class RaceEnv:
         # options: (N,3) poses (x,y,theta). If None, caller must set internally.
         # poses = options if options is not None else np.zeros((self.n_agents, 3), dtype=np.float32)
         self._episode_physics = self._friction.sample() if self._friction is not None else None
+        self.rolling_reset = "rolling" in (options or {})
         obs_joint = self.sim.reset(poses, velocities=velocities,
+                                   **({"rolling": options["rolling"]} if self.rolling_reset else {}),
                                    **({"friction_mu": self._episode_physics["mu"]} if self._episode_physics else {}))
         if self.params.get("model") == "combined_slip_st":
             for index, car in enumerate(self.sim.agents):
                 self._last_control_commands[index] = car.control_reference
         obs = self._split_obs(obs_joint)
         self._update_state(obs_joint)
+        if self.rolling_reset:
+            self.linear_vels_x_prev[:] = self.linear_vels_x_curr
+            self.linear_vels_y_prev[:] = self.linear_vels_y_curr
+            self.angular_vels_prev[:] = self.angular_vels_curr
         if self._lap_tracker is not None:
             self._lap_tracker.reset(self.poses_x, self.poses_y)
 
@@ -627,6 +648,8 @@ class RaceEnv:
 
     def step(self, actions: Dict[str, np.ndarray]):
 
+        if self.section and self.episode_done:
+            raise RuntimeError("Reset before stepping another section")
         joint = np.zeros((self.n_agents, 2), dtype=np.float32)
         agent_index = self._agent_id_to_index
         active_before_step = tuple(self.agents)
@@ -684,6 +707,11 @@ class RaceEnv:
             lap_crossings = {}
         rewards = dict.fromkeys(active_before_step, 0.0)
         collision_array = np.asarray(obs_joint["collisions"])
+        if self.section:
+            aid = self.possible_agents[0]
+            rewards[aid] = self.section.advance(self, infos[aid], bool(collision_array[0]))
+            if self.section.reason:
+                self.lifecycle.end_section(aid, self.section.reason, self._elapsed_steps)
         terminations, truncations, self.episode_done = self.lifecycle.resolve_step(
             active_before_step, infos, lap_crossings, collision_array, step=self._elapsed_steps,
             time=self.current_time, max_steps=self.max_steps, trainable=self.trainable_agents,
@@ -744,6 +772,8 @@ class RaceEnv:
         refresh_render_observations(self, obs)
 
         infos = filter_info_payloads(infos, info_level=self.info_level)
+        if self.section and self.episode_done:
+            infos[self.possible_agents[0]]["section"] = self.section.result()
         self._attach_physics_metadata(infos)
 
         # Advance and cull before freezing the authoritative post-step state so

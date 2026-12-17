@@ -1,0 +1,58 @@
+# @package _global_
+defaults:
+- ppo_generated_lora
+- override /maps: skill_balanced
+- _self_
+paths:
+  pretrained_checkpoint: ${paths.project_root}/pretrained_models/circle_ppo_seed42_20k/best.pt
+experiment:
+  name: ppo_section_${environment.section.skill}
+adaptation:
+  lora:
+    train_log_std: false
+algorithm:
+  params:
+    gamma: 0.999
+evaluation:
+  selection_strategy: handoff
+  episodes: 64
+environment:
+  target_laps: 1
+  episode_termination:
+    lap_completion: false
+  terminate_on_collision: true
+  track_limits: {allow_collision: true}
+  section:
+    manifest: ${maps.root}/behavioral_sections.json
+    skill: A
+    fixed_ids: {train: [], selection: [], final_test: []}
+    approach_m: {A: [1, 2], B: [2, 4], S: [2, 4], T: [2, 4], R: [2, 4]}
+    exit_m: {A: 1, B: 1.5, S: 2, T: 2, R: 2}
+    rolling:
+      attempts: 32
+      lateral_fraction: 0.4
+      heading_deg: 7.5
+      speed_ratio: [0.75, 1.10]
+      deceleration_mps2: 5.0
+    timeout: {minimum_s: 2.0, multiplier: 3.0}
+    reward:
+      time_weight: 0.1
+      success: 2
+      invalid_handoff: -1
+      timeout: -1
+      collision: -2
+      track_boundary: -2
+      reverse: -2
+    handoff:
+      heading_deg: 25
+      sideslip_deg: 15
+      min_speed_mps: 1.0
+      max_ratio: 1.15
+      min_ratio: {A: 0.80, B: 0.60, S: 0.60, T: 0.50, R: 0.50}
+logging:
+  episodes: false
+  physics_episodes: false
+wandb:
+  group: ppo-section
+  tags: [ppo, lora, section, "${environment.section.skill}"]
+  notes: Rolling section completion with a frozen PPO actor backbone.

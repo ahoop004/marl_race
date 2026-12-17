@@ -9,7 +9,7 @@ from utils.characteristics import for_environment
 from metrics.outcomes import determine_outcome
 from metrics.racing_eval import (create_episode_facts, update_agent_step_facts,
                                 finalize_episode_facts, episode_race_record,
-                                team_finish_result, training_episode_totals)
+                                team_finish_result, training_episode_totals, section_totals)
 from env.types import TransitionRecord
 from training.hooks import transition_record_hooks
 from training.transition_records import transition_lifecycle_fields
@@ -175,7 +175,9 @@ class RaceTrainingReports:
         if self.aggregate:
             totals = metrics["_episode_totals"] = training_episode_totals(
                 self.facts, self.reward, self.task.timestep, self.task.episode_limits, self.logging.groups)
-            if self.track_exposure:
+            if section := result.after.infos.get(self.trainer.focal_id, {}).get("section"):
+                totals.update(section_totals(section))
+            elif self.track_exposure:
                 agent = self.facts.agents[self.trainer.focal_id]
                 totals.update(clean_completion_rate=int(self.completion_reward > 0),
                               track_limit_rate=int(agent.terminal_reason == "track_boundary"),

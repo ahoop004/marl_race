@@ -235,9 +235,11 @@ class RaceTask:
             if reset is not None:
                 reset()
         for composers in (self.action_composers, self.obs_composers, self.reward_composers):
-            for composer in composers.values():
+            for aid, composer in composers.items():
                 reset = getattr(composer, "reset", None)
-                if reset is not None:
+                if composers is self.action_composers and getattr(self.env, "rolling_reset", False):
+                    reset(self.env.sim.agents[self.physical_agents.index(aid)].control_reference)
+                elif reset is not None:
                     reset()
         self._decision_steps = self._physics_steps = 0
         observations = {aid: self.obs_composers[aid].wrap(raw_obs.get(aid, {}), infos.get(aid, {}))
@@ -280,7 +282,7 @@ class RaceTask:
         for _ in range(self.action_repeat):
             # Conversion above guarantees independently owned NumPy arrays.
             supplied_actions = {aid: action.copy() for aid, action in physical.items()}
-            raw_obs, _, terms, truncs, infos = self.env.step(physical)
+            raw_obs, task_rewards, terms, truncs, infos = self.env.step(physical)
             self._physics_steps += 1
             facts = self._detach_state(self.env.last_step_facts)
             global_state = facts.global_state
@@ -297,6 +299,10 @@ class RaceTask:
                 agent_term, agent_trunc = bool(terms.get(aid, False)), bool(truncs.get(aid, False))
                 terminated[aid] |= agent_term
                 truncated[aid] |= agent_trunc
+                if getattr(self.env, "section", None):
+                    rewards[aid] += task_rewards[aid]
+                    components[aid]["section"] = rewards[aid]
+                    continue
                 context = build_reward_context(
                     env=self.env, agent_id=aid, info_dict=infos, obs_dict=raw_obs,
                     actions=physical, global_state=global_state, agent_roles=agent_roles,

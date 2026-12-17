@@ -7,7 +7,9 @@ from core.agent_roles import is_policy_agent
 from core.scenario import ScenarioError
 
 
-EVALUATION_STRATEGIES = frozenset({"clean_progress", "clean_progress_time", "completion_progress", "lap_time", "team_completion"})
+EVALUATION_STRATEGIES = frozenset({
+    "handoff", "clean_progress", "clean_progress_time", "completion_progress", "lap_time", "team_completion",
+})
 
 
 def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict[str, Any]:
@@ -150,6 +152,8 @@ def evaluation_scenario(scenario, protocol):
     result.setdefault("evaluation", {}).update(max_steps=protocol["max_steps"], target_laps=protocol["target_laps"])
     env = result["environment"]
     env["max_steps"] = protocol["max_steps"]
+    if env.get("section"):
+        env["section"]["split"] = "final_test" if protocol["name"] == "final" else "selection"
     if "map_bundles" in protocol:
         env["map_bundles_eval"] = list(protocol["map_bundles"])
     if "spawn" in protocol:

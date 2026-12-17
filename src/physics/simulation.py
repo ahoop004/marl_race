@@ -477,13 +477,14 @@ class Simulator(object):
             np.copyto(self._scan_buffer[index], agent.scan)
 
 
-    def reset(self, poses: np.ndarray, velocities: Optional[np.ndarray] = None, *, friction_mu=None, agent_indices=None) -> dict:
+    def reset(self, poses: np.ndarray, velocities: Optional[np.ndarray] = None, *, friction_mu=None, agent_indices=None, rolling=None) -> dict:
         """
         Reset the simulator to the given poses and return initial vectorized observations.
 
         Args:
             poses: np.ndarray of shape (N, 3) with (x, y, theta) per agent.
             velocities: Optional np.ndarray of shape (N,) with initial forward speeds (m/s) per agent.
+            rolling: Complete combined-slip initial states, mutually exclusive with velocities.
             agent_indices: Optional subset to reset; other vehicle states and velocities are preserved.
 
         Returns:
@@ -495,6 +496,8 @@ class Simulator(object):
             raise ValueError("Number of poses for reset does not match number of agents.")
         if not np.isfinite(poses).all():
             raise ValueError("Reset poses must be finite")
+        if rolling is not None and (velocities is not None or len(rolling) != self.num_agents):
+            raise ValueError("Supply one rolling state per agent without separate velocities")
         if velocities is not None:
             if not isinstance(velocities, np.ndarray):
                 velocities = np.array(velocities, dtype=np.float32)
@@ -521,7 +524,9 @@ class Simulator(object):
 
         selected = set(range(N) if agent_indices is None else agent_indices)
         for i, agent in enumerate(self.agents):
-            if i in selected and friction_mu is not None:
+            if i in selected and rolling is not None:
+                agent.reset(poses[i], friction_mu=friction_mu, rolling=rolling[i])
+            elif i in selected and friction_mu is not None:
                 if not agent.nonlinear:
                     raise ValueError("Episode friction requires combined_slip_st")
                 agent.reset(poses[i], friction_mu=friction_mu)
