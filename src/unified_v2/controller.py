@@ -9,8 +9,8 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from unified_v2 import policy, slurm
-from unified_v2.state import REPO, digest, load, locked, read, sha, subset, write
+from unified_v2 import baselines, policy, slurm
+from unified_v2.state import REPO, digest, load, locked, read, sha, subset
 
 INFRA = {'NODE_FAIL', 'TIMEOUT', 'PREEMPTED', 'BOOT_FAIL', 'CUDA_INIT'}
 FAILED = {'validation_failed', 'failed', 'infrastructure_failed', 'cancelled', 'blocked'}
@@ -57,7 +57,13 @@ def finish(plan, job, receipt):
             'final.pt',
         ):
             raise ValueError('Unverified selected checkpoint')
-        if result['target'] != job['budget'] or job['completed_steps'] < job['budget']:
+        early = (
+            job['id'] in baselines.STRICT
+            and result.get('stop_reason') == 'all_mastered'
+            and 'continual_results.json' in result['files']
+            and 0 < job['completed_steps'] < job['budget']
+        )
+        if result['target'] != job['budget'] or (job['completed_steps'] < job['budget'] and not early):
             raise ValueError('Incomplete training budget')
         threshold = plan['spec']['evaluation']['gates'].get(job['family'], 0)
         rate = result['validation']['clean_completion_rate']
@@ -156,7 +162,13 @@ def command(plan, attempt, *, controller=False):
     cfg = plan['spec']['scheduler']
     root = Path(plan['root'])
     binding = plan.get('orchestration', {})
-    checkout = REPO if controller else binding.get('execution_repo', REPO)
+    extension = attempt.get('experiment') in plan.get('baseline_ids', ())
+    checkout = binding.get('execution_repo', REPO)
+    if extension:
+        checkout = plan.get('baseline_repo', REPO)
+    if (controller or 'evaluation_revision' in attempt
+            or attempt.get('experiment') in plan.get('heldout', {}).get('jobs', {})):
+        checkout = REPO
     args = [
         'sbatch',
         '--parsable',
@@ -250,7 +262,7 @@ def schedule(plan, state, live, *, dry, partitions=None, selected=None, report=N
     history = observations(state)
     requests = commitments(plan, state, live, reserve=True)
     active = set(state['active']) if selected is None else selected
-    priority = ['backbone', 'pin', 'lora', 'bank', 'generalized', 'full', 'frozen', 'geometry']
+    priority = ['backbone', 'pin', 'lora', 'bank', 'generalized', 'strict', 'full', 'frozen', 'geometry']
     eligible = sorted(
         (j for j in jobs.values() if j['id'] in active and j['state'] == 'eligible'),
         key=lambda j: priority.index(j['family']) if j['family'] in priority else len(priority),
@@ -316,6 +328,9 @@ def schedule(plan, state, live, *, dry, partitions=None, selected=None, report=N
             path=str(root / 'attempts' / name),
             resume=job.get('resume_from'),
         )
+        binding = plan.get('orchestration', {})
+        if binding.get('evaluation_code') and policy.uses_evaluator(job):
+            attempt['evaluation_revision'] = binding['scheduler_revision']
         args = command(plan, attempt)
         cycle[p['partition']] += 1
         if not dry:
@@ -323,24 +338,24 @@ def schedule(plan, state, live, *, dry, partitions=None, selected=None, report=N
             job.update(sources=sources, partition=p['partition'], profile=p['name'], slurm_id=None)
             transition(job, 'submitting')
             job['attempts'].append(attempt)
-            write(root / 'manifest.json', state)
+            baselines.save(root, state)
             if not slurm.fresh(cfg, live):
                 # No external side effect yet. Roll back only this intent.
                 job['attempts'].pop()
                 transition(job, 'eligible')
                 decision['error'] = 'Deferred due to stale snapshot'
-                write(root / 'manifest.json', state)
+                baselines.save(root, state)
                 continue
             try:
                 attempt['id'] = submit(args)
             except (FileNotFoundError, subprocess.CalledProcessError) as exc:
                 fail(job, f'Submission rejected: {exc}', 0)
                 decision['error'] = 'Submission rejected'
-                write(root / 'manifest.json', state)
+                baselines.save(root, state)
                 continue
             job['slurm_id'] = attempt['id']
             transition(job, 'submitted')
-            write(root / 'manifest.json', state)
+            baselines.save(root, state)
             # Keep local commitments even while the new job is invisible in squeue.
             slurm.snapshot(live)
         pools.clear()
@@ -401,10 +416,10 @@ def periodic(plan, state, live):
         if not reason:
             # Persist the intent across interruption between sbatch and its response.
             state['controller_intent'] = time.time()
-            write(root / 'manifest.json', state)
+            baselines.save(root, state)
             state['controller'] = submit(command(plan, dict(name=name, profile=p), controller=True))
             state.pop('controller_intent')
-            write(root / 'manifest.json', state)
+            baselines.save(root, state)
             return state['controller']
         if not reason.startswith('Unavailable'):
             break
@@ -487,12 +502,28 @@ def record(root, state, report):
         state['decision_hash'] = key
 
 
+def recover_json(jobs, selected):
+    """Reopen only failed, pre-fix benchmark attempts. Preserve all prior receipts."""
+    error = 'TypeError: Object of type float32 is not JSON serializable'
+    recovered = []
+    for name in sorted(selected):
+        job = jobs[name]
+        if (job['kind'] in ('evaluate', 'selector') and job['state'] == 'failed'
+                and job.get('failure') == error and job.get('attempts')
+                and job['attempts'][-1].get('failure') == error
+                and 'evaluation_revision' not in job['attempts'][-1]):
+            transition(job, 'planned')
+            recovered.append(name)
+    return recovered
+
+
 def manage(root, args):
     with locked(root):
         plan, state = load(root)
         jobs, action = state['jobs'], args.action
-        if action in ('start', 'reconcile', 'dry-run', 'tick', 'resume', 'resources'):
+        if action in ('start', 'reconcile', 'dry-run', 'tick', 'resume', 'resources', 'recover-json'):
             plan = policy.for_scheduler(plan)
+        plan = baselines.expand(plan, state)
         if action == 'reconcile' and getattr(args, 'controller_only', False):
             if not state['automatic'] or state['paused']:
                 raise ValueError('Controller-only reconciliation requires an active automatic pipeline')
@@ -500,7 +531,7 @@ def manage(root, args):
             previous = state.get('controller')
             identifier = periodic(plan, state, slurm.discover())
             if identifier and (identifier != previous or had_intent):
-                write(root / 'manifest.json', state)
+                baselines.save(root, state)
             print('Controller', identifier or 'deferred')
             return
         selected = (
@@ -528,6 +559,15 @@ def manage(root, args):
                 state['partitions'] = args.partition
         if action in ('dry-run', 'resources') and (args.automatic or cfg['automatic']):
             state['automatic'] = True  # Include the controller's allocation in the simulation.
+        if action == 'recover-json':
+            if not plan.get('orchestration', {}).get('evaluation_code'):
+                raise ValueError('Bind the evaluation checkout with update-scheduler first')
+            recovered = recover_json(jobs, selected if selected is not None else state['active'])
+            if recovered:
+                dependencies(jobs)
+                baselines.save(root, state)
+            print('Reopened', len(recovered), *recovered)
+            return
         if action == 'pause':
             state['paused'] = True
         if action in ('retry', 'recover', 'override', 'cancel'):
@@ -580,7 +620,7 @@ def manage(root, args):
                     transition(job, 'planned')
                 else:
                     raise ValueError(f'Ineligible for {action}: {i}')
-                write(root / 'manifest.json', state)
+                baselines.save(root, state)
         dependencies(jobs)
         if action in ('start', 'reconcile', 'dry-run', 'tick', 'resume', 'resources'):
             live = slurm.discover()
@@ -596,7 +636,7 @@ def manage(root, args):
                 report=report,
             )
             if not dry:
-                write(root / 'manifest.json', state)
+                baselines.save(root, state)
                 periodic(plan, state, live)
                 record(root, state, report)
             if getattr(args, 'json', False):
@@ -605,4 +645,4 @@ def manage(root, args):
                 show(report)
             if dry:
                 return
-        write(root / 'manifest.json', state)
+        baselines.save(root, state)

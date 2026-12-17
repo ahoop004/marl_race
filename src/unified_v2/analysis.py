@@ -222,7 +222,14 @@ def temporal(output):
     totals = switches.groupby(['policy', 'mode'])[['decisions', 'forward_m']].sum().reset_index()
     totals['decisions_per_km'] = 1000 * totals.decisions / totals.forward_m.where(totals.forward_m > 0)
     totals.to_csv(output / 'decision_rates.csv', index=False)
-    heat(output, 'decision_rates', totals, 'policy', 'mode', {'decisions_per_km': 'HL decisions per forward km'})
+    heat(
+        output,
+        'decision_rates',
+        totals,
+        'policy',
+        'mode',
+        {'decisions_per_km': 'HL decisions per forward km'},
+    )
 
 
 def report(state, output):
@@ -238,6 +245,27 @@ def report(state, output):
             result = j['result']
             verify(result)
             inputs.extend(Path(result['output']) / file for file in result['files'])
+    summary = []
+    for job in state['jobs'].values():
+        if job['family'] != 'strict' or job['state'] != 'completed':
+            continue
+        result = job['result']
+        data = read(Path(result['output']) / 'continual_results.json')
+        for score, stats in data['metrics'].items():
+            point = stats['history'][-1]
+            summary.append(
+                dict(
+                    id=job['id'],
+                    metric=score,
+                    stop_reason=data['stop_reason'],
+                    mastered=data['mastered_count'],
+                    budget_used=data['global_steps'],
+                    unfinished=data['unfinished_task'],
+                    **point,
+                )
+            )
+    if summary:
+        pd.DataFrame(summary).to_csv(output / 'continual_baselines.csv', index=False)
     if not curves and not inputs:
         raise ValueError('No verified results yet')
     if inputs:

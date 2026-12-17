@@ -53,7 +53,14 @@ def train(out, c, resume):
         if prior['_launch'] != c['_launch'] or prior.get('hierarchical') != c.get('hierarchical'):
             raise ValueError('Recovery would change scientific settings or bank')
         # Work on copies. A failed recovery cannot damage the original journal.
-        for pattern in ('*.pt', '*.jsonl', '*.csv', '.evaluation_pending', 'routing'):
+        for pattern in (
+            '*.pt',
+            '*.jsonl',
+            '*.csv',
+            '.evaluation_pending',
+            'routing',
+            'continual_results.json',
+        ):
             for path in old.glob(pattern):
                 if path.name in ('telemetry.jsonl', 'latest.pt'):
                     continue
@@ -119,10 +126,20 @@ def benchmark(plan, jobs, job, profile):
 def execute(root, name, token):
     from launch_experiment import source_code_sha256
 
-    plan, state = load(root)
+    from unified_v2.baselines import expand
+    from unified_v2.policy import evaluator_hash, execution_repo
+
+    frozen, state = load(root)
+    plan = expand(frozen, state)
+    is_test = name in plan.get('heldout', {}).get('jobs', {})
+    extension = name in plan.get('baseline_ids', ())
     jobs = state['jobs']
     job = jobs[name]
     a = job['attempts'][-1]
+    evaluation_code = evaluator_hash(frozen, job, a)
+    if not evaluation_code and not is_test and extension and plan['baseline_repo'] != str(REPO):
+        raise ValueError('Run original workers in their frozen worktrees')
+    expected = plan['heldout']['code'] if is_test else plan['baseline_code' if extension else 'code']
     p = a['profile']
     if (
         token != a['name']
@@ -140,10 +157,10 @@ def execute(root, name, token):
             p['partition'] != os.environ['SLURM_JOB_PARTITION']
             or p['cpus'] != int(os.environ['SLURM_CPUS_PER_TASK'])
             or len(os.sched_getaffinity(0)) < p['cpus']
-            or source_code_sha256() != plan['code']
+            or source_code_sha256() != (evaluation_code or expected)
         ):
             raise ValueError('Allocation or frozen training code changed')
-        check_maps(plan['base'])
+        check_maps(plan['base'], execution_repo(plan) if evaluation_code or extension or is_test else REPO)
         torch.set_num_threads(1)
         hardware = dict(
             node=socket.gethostname(),
@@ -167,11 +184,22 @@ def execute(root, name, token):
         hardware['started'] = started
         write(out / 'hardware.json', hardware, freeze=True)
         for parent in job['depends']:
-            if jobs[parent]['state'] != 'completed' or jobs[parent]['result']['files'] != job['sources'][parent]:
+            if (
+                jobs[parent]['state'] != 'completed'
+                or jobs[parent]['result']['files'] != job['sources'][parent]
+            ):
                 raise ValueError('Unverified dependency')
             verify(jobs[parent]['result'])
         kind = job['kind']
-        if kind == 'train':
+        if job['family'] == 'heldout':
+            from unified_v2 import heldout
+
+            result = (
+                heldout.report(plan, jobs, job, out)
+                if kind == 'analysis'
+                else heldout.evaluate(plan, jobs, job, p, out)
+            )
+        elif kind == 'train':
             result = train(out, prepare(plan, jobs, job, p), a['resume'])
         elif kind in ('pin', 'bank'):
             result = publish(plan, jobs, kind == 'bank')

@@ -20,6 +20,11 @@ OPERATIONAL_FILES = {
     'src/unified_v2/policy.py',
     'src/unified_v2/slurm.py',
 }
+# Admit only the reviewed extension. Never allow arbitrary worker or plan edits.
+BASELINE_FILES = {
+    'src/unified_v2/' + n + '.py' for n in ('analysis', 'artifacts', 'plan', 'baselines', 'worker', 'heldout')
+} | {'src/hierarchical/benchmark.py'}
+BASELINE_SHA256 = '9a98bbb5cdb5f83a3961bc7ac141c76d9a3269e29831dca0fb15daa18c699647'
 SOURCE_PATHS = ('run.py', 'src', 'scripts', 'configs', 'scenarios', 'maps', 'maps_generated')
 
 
@@ -65,18 +70,52 @@ def verify_sources(plan):
     revision = git(REPO, 'rev-parse', 'HEAD')
     changed = git(REPO, 'diff', '--no-renames', '--name-only', original, revision, '--', *SOURCE_PATHS)
     unexpected = set(changed.splitlines()) - OPERATIONAL_FILES
+    if (
+        unexpected == BASELINE_FILES
+        and digest({path: hashlib.sha256((REPO / path).read_bytes()).hexdigest() for path in BASELINE_FILES})
+        == BASELINE_SHA256
+    ):
+        unexpected.clear()
     if unexpected:
         raise ValueError(f'Non-scheduler source drift: {sorted(unexpected)}')
     preset = read(Path(plan['root']) / 'preset.json')
     if preset['sha256'] != plan['preset_sha256'] or digest(preset['source']) != plan['preset_sha256']:
         raise ValueError('Changed frozen preset')
+    baseline = Path(plan['root']) / 'baselines-v1.json'
+    if baseline.exists():
+        spec = read(baseline)
+        repo = Path(spec['binding']['scheduler_repo'])
+        if (
+            git(repo, 'rev-parse', 'HEAD') != spec['binding']['scheduler_revision']
+            or source_hash(repo) != spec['code']
+            or git(repo, 'status', '--porcelain', '--untracked-files=all', '--', *SOURCE_PATHS)
+        ):
+            raise ValueError('Frozen baseline checkout changed')
     return dict(
         original_revision=original,
         scheduler_revision=revision,
         execution_repo=str(execution),
         scheduler_repo=str(REPO),
         host_python=host_python(),
+        evaluation_code=source_hash(REPO),
     )
+
+
+def uses_evaluator(job):
+    return job['kind'] in ('evaluate', 'selector') or job['family'] == 'heldout'
+
+
+def evaluator_hash(plan, job, attempt):
+    """Only an audited evaluation attempt may use the separate worker checkout."""
+    if 'evaluation_revision' not in attempt:
+        return None
+    if not uses_evaluator(job):
+        raise ValueError('Evaluation checkout cannot run training')
+    for entry in reversed(history(plan, Path(plan['root']) / FILE)):
+        if (entry['scheduler_revision'] == attempt['evaluation_revision']
+                and entry['scheduler_repo'] == str(REPO) and entry.get('evaluation_code')):
+            return entry['evaluation_code']
+    raise ValueError('Unregistered evaluation checkout')
 
 
 def operational_settings(spec):
@@ -141,7 +180,7 @@ def history(plan, path):
 def update(root, candidate, *, apply=False, rollback=False, reason=None):
     """One atomic replacement publishes the complete audit and its active policy together."""
     with locked(root):
-        plan, _ = load(root)
+        plan, state = load(root)
         binding = verify_sources(plan)
         path = root / FILE
         entries = history(plan, path)
@@ -174,9 +213,11 @@ def update(root, candidate, *, apply=False, rollback=False, reason=None):
             changes=changes(before, after),
         )
         changed = (
-            bool(entry['changes']) or not entries or any(entries[-1][k] != v for k, v in binding.items())
+            bool(entry['changes']) or not entries or any(entries[-1].get(k) != v for k, v in binding.items())
         )
         if apply and changed:
+            if entries and entries[-1]['scheduler_repo'] != binding['scheduler_repo'] and not state['paused']:
+                raise ValueError('Pause submissions before switching scheduler worktrees')
             write(path, dict(version=1, plan_sha256=digest(plan), history=[*entries, entry]))
         return dict(entry, changed=changed, applied=apply and changed, plan_sha256=digest(plan))
 
@@ -189,6 +230,6 @@ def for_scheduler(plan):
             raise ValueError('Use the original checkout or apply update-scheduler from an isolated worktree')
         return plan
     binding = verify_sources(plan)
-    if any(entries[-1][k] != v for k, v in binding.items()):
+    if any(entries[-1].get(k) != v for k, v in binding.items()):
         raise ValueError('Use the recorded scheduler checkout, revision and host interpreter')
     return dict(plan, spec=effective_spec(plan['spec'], entries[-1]['settings']), orchestration=binding)

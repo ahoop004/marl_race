@@ -22,8 +22,14 @@ from utils.characteristics import load_characteristics
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _json(value, **options):
+    # Episode metadata can contain NumPy scalars from poses and traversal metrics.
+    from training.routing_export import _default
+    return json.dumps(value, allow_nan=False, default=_default, **options)
+
+
 def digest(value):
-    return sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()[:20]
+    return sha256(_json(value, sort_keys=True).encode()).hexdigest()[:20]
 
 
 def inventory():
@@ -191,15 +197,13 @@ def run_group(job):
                             info.update(monitor.result())
                         # Keep direct artifact inputs self-describing after a result tree is copied.
                         summary = folder/'routing'/record['routing_episode_id']/'routing_summary.json'
-                        summary.write_text(json.dumps(dict(json.loads(summary.read_text()), benchmark=info),
-                                                      allow_nan=False, indent=2))
+                        summary.write_text(_json(dict(json.loads(summary.read_text()), benchmark=info), indent=2))
                         payload['episode_results'].append(dict(race_record=record))
                         counts['completed'] += 1
                     except InvalidStart as error:
                         info['skipped'] = str(error)
                         counts['skipped'] += 1
-                    (folder/'evaluation_report.json').write_text(json.dumps(payload, allow_nan=False,
-                        default=lambda value: value.item()))
+                    (folder/'evaluation_report.json').write_text(_json(payload))
                     folder.rename(dest)
     finally:
         task.close()
