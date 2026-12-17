@@ -8,7 +8,6 @@ import numpy as np
 import pandas as pd
 
 from hierarchical.reporting import COLORS
-from utils.characteristics import FEATURES
 
 PALETTE = {
     'straight': '#79bccc', 'sweeper': '#287b5a', 'hairpin': '#ad352f',
@@ -38,12 +37,12 @@ def spatial(output, identity, data, track, names, layers):
     pts = np.vstack([track.points,track.points[0]])
     edges = np.stack([pts[:-1],pts[1:]],axis=1)
     starts = np.r_[0.,np.cumsum(np.linalg.norm(np.diff(pts,axis=0),axis=1))[:-1]]
-    colors = [PALETTE[track.lookup(x)['feature']] for x in starts]
+    colors = [PALETTE.get(track.lookup(x)['feature'], '#919ba5') for x in starts]
     left.add_collection(LineCollection(edges,colors=colors,linewidths=3))
     left.autoscale()
     left.set_title('Measured geometry')
     present_features = {row['type'] for row in track.segments}.union(labels)
-    left.legend(handles=[Patch(color=PALETTE[f],label=f.replace('_', ' ')) for f in FEATURES if f in present_features],
+    left.legend(handles=[Patch(color=PALETTE.get(f, '#919ba5'),label=f.replace('_', ' ')) for f in sorted(present_features)],
                 ncol=3,fontsize=7,loc='upper center',
                 bbox_to_anchor=(.5,-.2),frameon=False)
     right.plot(*pts.T,color='#d3d8df',lw=2)
@@ -60,7 +59,7 @@ def spatial(output, identity, data, track, names, layers):
         ax.set_aspect('equal', adjustable='box')
         ax.set(xlabel='x (m)',ylabel='y (m)')
     strip = fig.add_subplot(grid[1,:])
-    strip.scatter(s,np.ones(len(s)),c=[PALETTE[f] for f in labels],s=30,marker='s')
+    strip.scatter(s,np.ones(len(s)),c=[PALETTE.get(f, '#919ba5') for f in labels],s=30,marker='s')
     strip.scatter(s,np.zeros(len(s)),c=col,s=30,marker='s')
     strip.set(yticks=[0,1],yticklabels=['Routing' if routed else 'PPO','Geometry'],ylim=(-.6,1.6))
     axis = fig.add_subplot(grid[2,:],sharex=strip)
@@ -105,8 +104,6 @@ def heat(output, stem, frame, row, col, metrics, n=None):
         unused.remove()
     for ax,(key,label) in zip(axes.flat,panels):
         table = frame.pivot(index=row,columns=col,values=key)
-        if col=='feature':
-            table = table.reindex(columns=[f for f in FEATURES if f in table])
         if table.empty:
             continue
         values = table.to_numpy(float,na_value=np.nan)
@@ -138,11 +135,14 @@ def map_figures(output, tables):
     if maps.empty:
         return
     maps = maps.sort_values(['domain','split','map'])
-    frame = maps.melt(id_vars=['map'],value_vars=FEATURES,var_name='feature',value_name='percent')
+    segments = tables['segments']
+    labels = sorted(set(segments.get('type', ())) | ({'unknown'} if 'unknown' in maps else set()))
+    maps[labels] = maps[labels].fillna(0.)
+    frame = maps.melt(id_vars=['map'],value_vars=labels,var_name='feature',value_name='percent')
     heat(output,'map_features',frame,'map','feature',{'percent':'Centerline coverage (%)'})
     fig, ax = plt.subplots(figsize=(9,2+len(maps)*.32),layout='constrained')
-    maps.set_index('map')[list(FEATURES)].plot.barh(stacked=True,ax=ax,color=list(PALETTE.values()),width=.8)
-    ax.set(xlabel='Centerline coverage (%)',ylabel='',xlim=(0,100))
+    maps.set_index('map')[labels].plot.barh(stacked=True,ax=ax,color=[PALETTE.get(f, '#919ba5') for f in labels],width=.8)
+    ax.set(xlabel='Centerline coverage (%)',ylabel='')
     ax.legend(ncol=4,loc='lower center',bbox_to_anchor=(.5,1),frameon=False)
     save(fig,output,'map_coverage')
     grouped = maps.groupby(['domain','split'])

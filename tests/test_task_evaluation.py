@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from adapters.rewards import RewardMapping
+from utils.artifacts import evaluation_rows
 from adapters.native_torchrl import NativeRaceTorchRLEnv
 from torchrl.envs import step_mdp
 from tasks import RaceTask
@@ -187,8 +188,8 @@ def test_solo_actor_extraction_preserves_identity_and_native_deterministic_actio
     assert report["actor_identity"]["source_actor"] == ids[-1]
     assert report["target_laps"] == 3 and report["max_steps"] == 2
     assert report["seeds"] == [30042]
-    assert report["episode_results"][0]["race_record"]["physics_steps"] == 2
-    assert "stationary" in report["episode_results"][0]["race_record"]["agents"][ids[-1]]
+    race = evaluation_rows(report)[0]["race_record"]
+    assert race["physics_steps"] == 2 and "stationary" in race["agents"][ids[-1]]
 
 
 def two_policy_task():

@@ -260,7 +260,7 @@ def test_background_selection_bounds_work_and_publishes_in_policy_order(tmp_path
     assert best["metadata"]["selection"] == history[0]
     assert best["metadata"]["progress"] == {"environment_steps": 4, "updates": 1}
     assert history[0]["policy_version"] == 1
-    assert history[0]["episode_results"][0]["reported_at_environment_steps"] == 12
+    assert history[0]["reported_at_environment_steps"] == 12 and "episode_results" not in history[0]
     for role, model in best["models"].items():
         for name, value in model.items():
             torch.testing.assert_close(value, snapshot["models"][role][name], rtol=0, atol=0)

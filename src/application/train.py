@@ -35,17 +35,9 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         hooks, csv_logger = training_hooks(setup, scenario, scenario_dir, console, resources, provenance)
     trainer = create_trainer(algorithm, setup.task, setup.learner, hooks=hooks,
                              render=bool(scenario["environment"].get("render", False)), run_id=setup.run_id,
-                             collection_device=setup.collection_device, parallel_envs=setup.workers,
-                             envs_per_worker=setup.envs_per_worker, collection_backend=setup.collection_backend,
+                             collection=setup.collection, collection_device=setup.collection_device,
                              distributed=distributed, logging_policy=setup.logging_policy,
-                             scenario=scenario, scenario_dir=scenario_dir,
-                             measure_services=exp_cfg.get("measure_services", False),
-                             measure_stages=exp_cfg.get("measure_stages", False),
-                             measure_cuda_sync=exp_cfg.get("measure_cuda_sync", False),
-                             profiling_detail_samples=exp_cfg.get("profiling_detail_samples", 0),
-                             measure_mpc=exp_cfg.get("measure_mpc", False),
-                             measure_hybrid=exp_cfg.get("measure_hybrid", False),
-                             profiling_warmup_updates=exp_cfg.get("profiling_warmup_updates", 1))
+                             scenario=scenario, scenario_dir=scenario_dir)
     trainer.initialization_seconds = time.perf_counter() - initialization_started
     if setup.recovery_state is not None:
         trainer.restore_training_state(setup.recovery_state)

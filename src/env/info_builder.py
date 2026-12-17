@@ -6,7 +6,7 @@ from typing import Any, Dict, Mapping, Optional, Sequence
 import numpy as np
 
 from env.centerline_state import inject_finish_line_info
-from env.types import AgentLifecycleRecord, AgentState, GlobalState, StepFacts
+from env.types import AgentLifecycleRecord, AgentState, GlobalState, StepFacts, TerminalReason
 
 
 MINIMAL_INFO_KEYS = {
@@ -80,10 +80,8 @@ def add_step_info_fields(
     *,
     possible_agents: Sequence[str],
     agent_target_index: Mapping[str, Optional[int]],
-    collision_flags: np.ndarray,
-    collision_events: Optional[np.ndarray] = None,
-    finish_crossed: Optional[np.ndarray],
-    lifecycle_records: Optional[Mapping[str, AgentLifecycleRecord]] = None,
+    collision_events: np.ndarray,
+    lifecycle_records: Mapping[str, AgentLifecycleRecord],
     locked_velocities: Mapping[str, float],
     lock_speed_steps: int,
     episode_step_count: int,
@@ -92,57 +90,27 @@ def add_step_info_fields(
         if agent_id not in infos:
             continue
         payload = infos[agent_id]
-        event_array = collision_events if collision_events is not None else collision_flags
-        payload["collision"] = bool(event_array[idx])
-        payload["collision_event"] = bool(event_array[idx])
-
         target_idx = agent_target_index.get(agent_id)
-        if target_idx is not None and target_idx < len(collision_flags):
-            payload["target_collision"] = bool(event_array[target_idx])
-        else:
-            payload["target_collision"] = False
-
-        if (
-            target_idx is not None
-            and finish_crossed is not None
-            and target_idx < len(finish_crossed)
-        ):
-            payload["target_finished"] = bool(finish_crossed[target_idx])
-        else:
-            payload["target_finished"] = False
-
-        if lifecycle_records is not None:
-            record = lifecycle_records[agent_id]
-            payload.update(
-                {
-                    "lap_crossed": bool(record.lap_crossed),
-                    "lap_count": int(record.lap_count),
-                    "lap_start_step": record.lap_start_step,
-                    "lap_time_steps": record.lap_time_steps,
-                    "target_laps": int(record.target_laps),
-                    "race_completed": bool(record.race_completed),
-                    "terminal_reason": (
-                        record.terminal_reason.value if record.terminal_reason else None
-                    ),
-                    "terminal_step": record.terminal_step,
-                    "finish_position": record.finish_position,
-                    "status": record.status.value,
-                }
-            )
-            if target_idx is not None and target_idx < len(possible_agents):
-                target = lifecycle_records[possible_agents[target_idx]]
-                payload["target_lap_count"] = int(target.lap_count)
-                payload["target_race_completed"] = bool(target.race_completed)
-                payload["target_finished"] = bool(target.race_completed)
-                payload["target_terminal_reason"] = (
-                    target.terminal_reason.value if target.terminal_reason else None
-                )
-                payload["target_finish_position"] = target.finish_position
-            else:
-                payload["target_lap_count"] = 0
-                payload["target_race_completed"] = False
-                payload["target_terminal_reason"] = None
-                payload["target_finish_position"] = None
+        target = lifecycle_records[possible_agents[target_idx]] if target_idx is not None else None
+        record = lifecycle_records[agent_id]
+        payload.update(
+            collision=bool(collision_events[idx]), collision_event=bool(collision_events[idx]),
+            time_limit=record.terminal_reason is TerminalReason.TIME_LIMIT,
+            lap_crossed=bool(record.lap_crossed), lap_count=int(record.lap_count),
+            lap_start_step=record.lap_start_step, lap_time_steps=record.lap_time_steps,
+            target_laps=int(record.target_laps), race_completed=bool(record.race_completed),
+            terminal_reason=record.terminal_reason.value if record.terminal_reason else None,
+            terminal_step=record.terminal_step, finish_position=record.finish_position,
+            status=record.status.value,
+            target_collision=bool(target and collision_events[target_idx]),
+            target_lap_count=int(target.lap_count) if target else 0,
+            target_race_completed=bool(target and target.race_completed),
+            target_finished=bool(target and target.race_completed),
+            target_terminal_reason=target.terminal_reason.value if target and target.terminal_reason else None,
+            target_finish_position=target.finish_position if target else None,
+        )
+        if record.terminal_reason is TerminalReason.NO_PROGRESS:
+            payload["idle_truncation"] = True
 
         if agent_id in locked_velocities:
             payload["locked_velocity"] = float(locked_velocities[agent_id])
@@ -213,17 +181,6 @@ def build_reset_info_payloads(
             infos,
         )
     return filter_info_payloads(infos, info_level=info_level)
-
-
-def add_time_limit_info(
-    infos: Mapping[str, Dict[str, Any]],
-    *,
-    truncated: bool = False,
-    truncations: Optional[Mapping[str, bool]] = None,
-) -> None:
-    for agent_id, payload in infos.items():
-        value = bool(truncations.get(agent_id, False)) if truncations is not None else bool(truncated)
-        payload["time_limit"] = value
 
 
 def build_step_facts(

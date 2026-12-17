@@ -5,7 +5,7 @@ import csv
 import json
 import os
 import time
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
@@ -13,7 +13,7 @@ import numpy as np
 
 from loggers.training import CSVHook, ConsoleHook, PhysicsEpisodeHook, TrainingLogHook, WandbHook, log_selection
 from training.contracts import TrainingHook, transition_record_hooks
-from training.evaluation_config import EVALUATION_STRATEGIES
+from training.evaluation_config import EVALUATION_STRATEGIES, selection_coverage
 
 if TYPE_CHECKING:
     from loggers.console import ConsoleLogger
@@ -312,8 +312,10 @@ class EvaluationCheckpointHook(_CheckpointWriter):
     def on_update(self, metrics: Dict[str, float]) -> None:
         self._environment_steps = int(metrics.get("train/environment_steps", self._environment_steps))
         self._policy_version = int(metrics.get("train/updates", self._policy_version + 1))
+        if self._evaluate_every_steps is None:
+            return
         self._collect_evaluation()
-        due = self._next_evaluation_step is not None and self._environment_steps >= self._next_evaluation_step
+        due = self._environment_steps >= self._next_evaluation_step
         final_fallback = (self._background is not None and not self._evaluation_count and not self._pending
                           and self._trainer is not None and self._trainer.budget_reached())
         if due or final_fallback or (self._selection_strategy in ("clean_progress", "clean_progress_time") and
@@ -433,20 +435,32 @@ class EvaluationCheckpointHook(_CheckpointWriter):
         summary["evaluation_seconds_total"] = self.evaluation_seconds
         self._evaluation_count += 1
         run_id = self._provenance.get("run_id", self._dir.name)
-        for index, row in enumerate(summary.get("episode_results", [])):
-            row.update(run_id=run_id, environment_id="evaluation",
-                       episode_id=f"{run_id}_eval{self._evaluation_count:06d}_ep{index:06d}",
-                       policy_version=policy_version,
-                       reported_at_environment_steps=self._environment_steps)
-        if self._selection_strategy in ("clean_progress", "clean_progress_time"):
-            maps = self._configuration["maps"]["selection"]
-            counts = [summary["per_map"][name]["episodes"] for name in maps]
-            if len(set(counts)) != 1 or sum(counts) != summary["episodes"]:
-                raise ValueError("Validation must cover every map equally")
+        if "episode_results" in summary:
+            seeds, maps, reasons = selection_coverage(summary)
+            protocol = dict(summary.get("evaluation_protocol", {}))
+            if seeds != protocol.get("seeds", seeds) or len(maps) != summary.get("episodes", len(maps)):
+                raise ValueError("Evaluation results differ from the scheduled seeds or trial count")
+            protocol.update(seeds=seeds, map_ids=maps)
+            summary.update(evaluation_protocol=protocol, terminal_reasons=reasons)
+            del summary["episode_results"]
+            counts = Counter(name or "unknown" for name in maps)
+            if "per_map" in summary and counts != {k: v["episodes"] for k, v in summary["per_map"].items()}:
+                raise ValueError("Evaluation map counts disagree with the episode schedule")
+        evaluation = self._configuration.get("evaluation") or {}
+        balanced = self._selection_strategy in ("clean_progress", "clean_progress_time")
+        if balanced or evaluation.get("require_map_coverage", "map_bundles" in evaluation):
+            required = evaluation.get("map_bundles") or self._configuration.get("maps", {}).get("selection")
+            required = required or self._configuration["environment"]["map_bundles_eval"]
+            coverage = {name: row["episodes"] for name, row in summary["per_map"].items()}
+            if (set(coverage) != set(required) or sum(coverage.values()) != summary["episodes"]
+                    or (balanced and len(set(coverage.values())) != 1)):
+                raise ValueError("Validation must cover every required map")
         score = self.selection_score(summary, self._selection_strategy)
         is_best = self._best_score is None or score > self._best_score
         record = {
             "training_episode": completed_episodes,
+            "reported_at_environment_steps": self._environment_steps,
+            "snapshot_id": summary.get("snapshot_sha256") or f"{run_id}:{policy_version}:{environment_steps}",
             "run_id": run_id,
             "policy_version": policy_version,
             "environment_steps": environment_steps,

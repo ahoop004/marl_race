@@ -8,11 +8,11 @@ from typing import Any
 from adapters.rewards import RewardMapping
 from hierarchical.reporting import regularization_summary
 from metrics import routing
-from training.routing_export import capture_policy, export_episode
+from training.routing_export import capture_policy, export_episode, trace_samples
 from utils.characteristics import for_environment
 from metrics.racing_eval import (
     create_episode_facts, update_agent_step_facts, finalize_episode_facts,
-    episode_race_record,
+    aggregate_eval_episodes, episode_race_record,
 )
 
 
@@ -31,7 +31,7 @@ class EvaluationEpisode:
 def run_evaluation_episode(task, actions_fn, *, episode, seed,
                            reward_mapping=RewardMapping(), completion="race",
                            render=False, progress=None, include_rewards=True, inference_policy=None, trace_context=None,
-                           reset_options=None, on_reset=None, stop_after_step=None, stop_after_ll=None):
+                           final=False, reset_options=None, on_reset=None, stop_after_step=None, stop_after_ll=None):
     """Advance the physical race or stop when all exposed policy agents retire.
 
     actions_fn sees local composed observations only. Reward composers, physical
@@ -47,6 +47,8 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     inference_seed = begin(seed) if begin is not None else None
     settings = getattr(task, 'diagnostics', {})
     detail = settings.get('evaluation_traces', False)
+    selective = detail if isinstance(detail, dict) else {}
+    geometry = settings.get('characteristics') or selective.get('geometry') or selective.get('event')
     exporting = detail and trace_context and 'output' in trace_context
     evaluating = {'evaluating': True} if hierarchical and (detail or settings.get('characteristics')) else {}
     snapshot = task.reset(seed=seed, **evaluating,
@@ -54,8 +56,9 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
                                    **(reset_options or {})})
     if on_reset:
         on_reset(snapshot)
-    track = (task.track if hierarchical else for_environment(task.env)) if settings.get('characteristics') else None
-    standard = not hierarchical and (detail or settings.get('characteristics'))
+    track = (task.track if hierarchical else for_environment(task.env)) if geometry else None
+    samples, sample = trace_samples(selective, track, task) if selective else ({}, None)
+    standard = not hierarchical and (detail is True or settings.get('characteristics'))
     counts, steps = Counter(), []
     elapsed = 0.
     actor = getattr(inference_policy, 'actor', None)
@@ -66,21 +69,22 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     facts = create_episode_facts(episode=episode, agent_ids=task.physical_agents,
                                 trainable_ids=task.possible_agents,
                                 opponent_ids=task.fixed_policy_agents)
-    clean = dict.fromkeys(task.possible_agents, True)
-    contacts = dict.fromkeys(task.possible_agents, False)
-    boundary_violations = dict.fromkeys(task.possible_agents, False)
+    starts = {aid: task.env.get_agent_state(aid).pose.tolist() for aid in task.physical_agents} if final else {}
+    contacts = dict.fromkeys(task.physical_agents if final else task.possible_agents, False)
+    boundary_violations = contacts.copy()
     team_return, team_components = 0.0, {}
 
     def observe(substep):
+        if sample:
+            sample(substep)
         raw = substep.facts
         update_agent_step_facts(facts, step_idx=substep.physics_step, infos=raw.info,
                                 terminations=raw.terminations, truncations=raw.truncations,
                                 agent_states=raw.agent_states)
-        for aid in clean:
+        for aid in contacts:
             info = raw.info.get(aid, {})
             contacts[aid] |= bool(info.get("collision", False))
             boundary_violations[aid] |= bool((info.get("track_limits") or {}).get("exceeded", False))
-            clean[aid] &= not (contacts[aid] or boundary_violations[aid])
         if render:
             task.render()
 
@@ -116,11 +120,15 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
             step = task.step(actions, on_physics_step=observe)
             if stop_after_ll:
                 boundary(step)
+        if selective.get('routing') and not hierarchical:
+            for aid, decision in step.decisions.items():
+                samples['routing_decisions'].append(dict(agent_id=aid, ll_decision_index=snapshot.decision_steps,
+                    timestamp_s=snapshot.physics_steps * task.timestep, action=decision.action_normalized.tolist()))
         if standard:
             elapsed += step.elapsed_seconds
             for aid, decision in step.decisions.items():
                 distance, collision = routing.step_outcome(step, aid, task.env.centerline_track_length)
-                routing.count_step(counts, pre[aid]['feature'], distance, collision)
+                routing.count_step(counts, pre[aid].get('features', pre[aid]['feature']), distance, collision)
                 counts['progress', aid] += distance
                 if detail:
                     steps.append(dict(agent_id=aid, action=decision.action_normalized.tolist(),
@@ -149,11 +157,16 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
         **episode_race_record(facts, timestep=task.timestep, include_rewards=include_rewards),
         "phase": "evaluation", "environment_episode": episode,
         "seed": seed, "map_id": map_id, "spawn_configuration": spawn,
-        "strict_clean_finish": all(clean[aid] and facts.agents[aid].clean_finish
+        "strict_clean_finish": all(not contacts[aid] and not boundary_violations[aid] and facts.agents[aid].clean_finish
                                    for aid in task.possible_agents),
-        "collision_observed": any(contacts.values()),
-        "boundary_violation_observed": any(boundary_violations.values()),
+        "collision_observed": any(contacts[aid] for aid in task.possible_agents),
+        "boundary_violation_observed": any(boundary_violations[aid] for aid in task.possible_agents),
     }
+    for aid, pose in starts.items():
+        car = record["agents"][aid]
+        progress = car["net_progress_laps"]
+        car.update(start_pose=pose, collision=contacts[aid], track_limit_violation=boundary_violations[aid],
+                   normalized_progress=None if progress is None else progress / task.episode_limits.target_laps)
     if hierarchical:
         metrics = task.metrics()
         if time_high_level:
@@ -198,8 +211,23 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
         if hierarchical:
             counts, steps = task.routing_counts, task.trace
             decisions = task.skill_trace if categorical else task.composition_trace
+        if selective:
+            if selective.get('event') and hierarchical:
+                samples['events'].extend(dict(agent_id=task.aid, ll_decision_index=r['ll_decision_index'],
+                    timestamp_s=r['pre_action']['timestamp_s'], events=['switch']) for r in steps
+                    if r.get('switched') or r.get('dominant_changed'))
+            steps = None
+            if not selective.get('routing'):
+                decisions = None
+            elif decisions:
+                decisions = [dict({k: v for k, v in d.items() if k != 'pre_action'},
+                                  timestamp_s=d['pre_action']['timestamp_s']) for d in decisions]
         if exporting:
-            export_episode(task, record, trace_context, track, counts, steps, decisions)
+            export_episode(task, record, trace_context, track, counts, steps, decisions, samples)
+        elif selective:
+            record.update(samples)
+            if decisions:
+                record['routing_decisions'] = decisions
         elif not hierarchical or not task.config.get('record_trajectory'):
             record['execution_steps'] = steps
             if hierarchical:
@@ -217,6 +245,38 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     physics = snapshot.infos.get(task.possible_agents[0], {}).get("physics")
     return EvaluationEpisode(facts, snapshot, map_id, spawn, record, physics,
                              team_return, team_components)
+
+
+def evaluation_summaries(episodes, *, selection=False, clean_laps=None, **options):
+    """Group facts and their matching records once, retaining episode order."""
+    groups = {}
+    for facts, map_id, record in episodes:
+        groups.setdefault(None, []).append((facts, record))
+        if map_id is not None:
+            groups.setdefault(map_id, []).append((facts, record))
+
+    def summarize(rows):
+        facts, records = zip(*rows)
+        row = aggregate_eval_episodes(facts, **options)
+        row.update(hierarchical_return_means(records))
+        if selection:
+            for key in ("mean_episode_reward", "per_agent_rewards_mean",
+                        "per_agent_individual_rewards_mean", "per_agent_reward_components_mean"):
+                row.pop(key, None)
+            if options.get("focal_agent_id") is not None:
+                row["strict_clean_finish_count"] = sum(r["strict_clean_finish"] for r in records)
+        if clean_laps:
+            successes = [r for r in records if r["strict_clean_finish"]]
+            times = [t for r in successes for a in r["agents"].values() for t in a["valid_lap_times_s"]]
+            progress = [r["mean_net_progress_laps"] for r in records]
+            row.update(clean_completion_rate=len(successes) / len(rows),
+                       earned_normalized_progress=(sum(min(1., max(0., x / clean_laps)) for x in progress)
+                                                   / len(rows) if None not in progress else None),
+                       successful_lap_time_s=sum(times) / len(times) if times else None)
+        return row
+
+    summary = summarize(groups.pop(None))
+    return summary, {name: summarize(rows) for name, rows in groups.items()}
 
 
 def hierarchical_return_means(records):

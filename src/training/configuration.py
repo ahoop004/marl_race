@@ -1,4 +1,5 @@
 """Algorithm configuration and supported training experiment validation."""
+from dataclasses import dataclass
 from typing import Any, Dict
 
 from core.scenario import ScenarioError
@@ -17,6 +18,72 @@ PROFILING_DEFAULTS = dict(
     measure_cuda_sync=False, measure_mpc=False, measure_hybrid=False,
     profiling_detail_samples=0, profiling_warmup_updates=1,
 )
+
+
+def profiling_options(experiment, **overrides):
+    if unknown := overrides.keys() - PROFILING_DEFAULTS.keys():
+        raise TypeError(f"Unknown profiling options: {sorted(unknown)}")
+    options = {key: overrides.get(key, experiment.get(key, default))
+               for key, default in PROFILING_DEFAULTS.items()}
+    for name, default in PROFILING_DEFAULTS.items():
+        if type(default) is bool and type(options[name]) is not bool:
+            raise ValueError(f"experiment.{name} must be boolean")
+    samples = options["profiling_detail_samples"]
+    if type(samples) is not int or not 0 <= samples <= 32:
+        raise ValueError("experiment.profiling_detail_samples must be an integer in [0, 32]")
+    warmup = options["profiling_warmup_updates"]
+    if type(warmup) is not int or warmup < 0:
+        raise ValueError("experiment.profiling_warmup_updates must be a nonnegative integer")
+    return options
+
+
+@dataclass(frozen=True)
+class CollectionConfig:
+    """Local worker layout. Frame targets and configured worker counts are global."""
+    workers: int
+    envs_per_worker: int = 1
+    backend: str = "process"
+    world_size: int | None = None
+
+    def __post_init__(self):
+        for name, value in (("parallel_envs", self.workers), ("envs_per_worker", self.envs_per_worker)):
+            if type(value) is not int or value < 1:
+                raise ValueError(f"experiment.{name} must be a positive integer")
+        if self.backend not in ("process", "centralized"):
+            raise ValueError("experiment.collection_backend must be process or centralized")
+
+    @classmethod
+    def resolve(cls, experiment, distributed=None):
+        workers = experiment.get("parallel_envs", 1)
+        envs = experiment.get("envs_per_worker", 1)
+        backend = experiment.get("collection_backend", "process")
+        if distributed:
+            workers = distributed.layout(workers, envs, experiment.get("torch_threads", 1))
+        return cls(workers, envs, backend, distributed.world_size if distributed else None)
+
+    def inference_device(self, learner, requested):
+        from utils.torch_io import resolve_collection_device
+        return resolve_collection_device(requested, learner.device, self.workers, self.envs_per_worker,
+                                         self.backend, distributed=self.world_size is not None)
+
+    @property
+    def slots(self):
+        return self.workers * self.envs_per_worker
+
+    @property
+    def centralized(self):
+        return self.backend == "centralized"
+
+    @property
+    def process(self):
+        return self.slots > 1 or self.centralized or self.world_size is not None
+
+    def rank_frames(self, frames):
+        ranks = self.world_size or 1
+        return (frames + ranks - 1) // ranks
+
+    def effective_frames(self, frames):
+        return (self.rank_frames(frames) + self.slots - 1) // self.slots * self.slots
 
 
 MAPPO_DEFAULTS: Dict[str, str] = {
@@ -47,15 +114,14 @@ def validate_training_scenario(scenario):
     experiment = scenario["experiment"]
     environment = scenario["environment"]
     agents = scenario["agents"]
-    backend = experiment.get("collection_backend", "process")
     if type(experiment.get("distributed", False)) is not bool:
         raise ScenarioError("experiment.distributed must be boolean")
-    if not isinstance(backend, str) or backend not in {"process", "centralized"}:
-        raise ScenarioError("experiment.collection_backend must be process or centralized")
-    for name in ("parallel_envs", "envs_per_worker"):
-        value = experiment.get(name, 1)
-        if type(value) is not int or value < 1:
-            raise ScenarioError(f"experiment.{name} must be a positive integer")
+    try:
+        CollectionConfig.resolve(experiment)
+        profiling_options(experiment)
+        TrainingLogPolicy(scenario)
+    except ValueError as error:
+        raise ScenarioError(str(error)) from error
     from agents.common.compilation import resolve_compile_config
     from agents.common.optimization import OnPolicyOptimizationSettings
     from training.algorithms import resolve_training_params
@@ -79,19 +145,6 @@ def validate_training_scenario(scenario):
                 value not in {"cpu", "cuda"} and not (
                     value.startswith("cuda:") and value[5:].isdigit()))):
             raise ScenarioError("collection_device must be cpu, cuda, cuda:<index>, or null")
-    for name, default in PROFILING_DEFAULTS.items():
-        if type(default) is bool and type(experiment.get(name, default)) is not bool:
-            raise ScenarioError(f"experiment.{name} must be boolean")
-    samples = experiment.get("profiling_detail_samples", PROFILING_DEFAULTS["profiling_detail_samples"])
-    if type(samples) is not int or not 0 <= samples <= 32:
-        raise ScenarioError("experiment.profiling_detail_samples must be an integer in [0, 32]")
-    warmup = experiment.get("profiling_warmup_updates", PROFILING_DEFAULTS["profiling_warmup_updates"])
-    if type(warmup) is not int or warmup < 0:
-        raise ScenarioError("experiment.profiling_warmup_updates must be a nonnegative integer")
-    try:
-        TrainingLogPolicy(scenario)
-    except ValueError as error:
-        raise ScenarioError(str(error)) from error
     # Reject old execution options even when their value requested one worker.
     removed = {"num_envs", "num_workers", "rollout_steps_per_env", "collector",
                "terminal_recent_episodes", "terminal_every_updates",
@@ -134,19 +187,8 @@ def validate_training_scenario(scenario):
     if scenario.get("evaluation"):
         resolve_evaluation_protocol(scenario, "selection")
 
-    # --- Per-agent checks ---
     for agent_id, agent_cfg in agents.items():
-        if not isinstance(agent_cfg, dict):
-            raise ScenarioError(
-                f"Agent '{agent_id}' config must be a dictionary, got {type(agent_cfg).__name__}."
-            )
-
-        algo = str(agent_cfg.get("algorithm", "")).strip().lower()
-        if not algo:
-            raise ScenarioError(
-                f"Agent '{agent_id}' is missing required 'algorithm' field."
-            )
-
+        algo = str(agent_cfg["algorithm"]).strip().lower()
         if algo not in known_algos:
             raise ScenarioError(
                 f"Agent '{agent_id}' has unknown algorithm '{algo}'. "

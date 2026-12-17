@@ -2,7 +2,6 @@
 import time
 from collections import Counter
 import json
-import math
 import logging
 from contextlib import nullcontext
 
@@ -10,21 +9,20 @@ import torch
 from tensordict import TensorDict
 
 from training.collection import CollectorSession
+from training.configuration import CollectionConfig
 from training.contracts import validate_team_reward_composers
 from training.profiling import TrainingProfile
 from training.race_reporting import RaceTrainingReports
 from training.runtime import CudaCollectionProfile, profiling_sample_indices
-from utils.torch_io import synchronize_device, resolve_collection_device
+from utils.torch_io import synchronize_device
 from utils.cpu_affinity import cpu_placement
 
 
 class OnPolicyTrainer(TrainingProfile):
     def __init__(self, task, agent, *, hooks=None, render=False, run_id="run",
-                 focal_agent_id=None, algorithm=None, measure_services=False,
-                 measure_stages=False, measure_mpc=False, measure_hybrid=False,
-                 profiling_warmup_updates=1, measure_cuda_sync=False, profiling_detail_samples=0,
+                 focal_agent_id=None, algorithm=None, collection=None,
                  parallel_envs=1, envs_per_worker=1, scenario=None, scenario_dir=None, collection_device=None,
-                 collection_backend="process", distributed=None, logging_policy=None):
+                 collection_backend="process", distributed=None, logging_policy=None, **profiling):
         self.agent = agent
         self.distributed = distributed
         self._global_progress = None
@@ -33,42 +31,35 @@ class OnPolicyTrainer(TrainingProfile):
         self._distributed_checkpoint = None
         self.rank_metrics = {}
         self.routing_counts = Counter()
-        if type(parallel_envs) is not int or parallel_envs < 1:
-            raise ValueError("parallel_envs must be a positive integer")
-        if type(envs_per_worker) is not int or envs_per_worker < 1:
-            raise ValueError("envs_per_worker must be a positive integer")
-        self.envs_per_worker = envs_per_worker
-        self.total_envs = parallel_envs * envs_per_worker
-        if not isinstance(collection_backend, str) or collection_backend not in {"process", "centralized"}:
-            raise ValueError("collection_backend must be process or centralized")
-        self.collection_backend = collection_backend
-        self.centralized_collection = collection_backend == "centralized"
-        self.process_collection = self.total_envs > 1 or self.centralized_collection or distributed is not None
-        self.worker_offset = distributed.rank * parallel_envs if distributed else 0
-        self.environment_offset = self.worker_offset * envs_per_worker
+        if collection is None:
+            collection = CollectionConfig(parallel_envs, envs_per_worker, collection_backend,
+                                          distributed.world_size if distributed else None)
+            collection_device = collection.inference_device(agent, collection_device)
+        self.parallel_envs, self.envs_per_worker = collection.workers, collection.envs_per_worker
+        self.total_envs, self.collection_backend = collection.slots, collection.backend
+        self.collection_device = torch.device(collection_device)
+        self.centralized_collection, self.process_collection = collection.centralized, collection.process
+        self.worker_offset = distributed.rank * self.parallel_envs if distributed else 0
+        self.environment_offset = self.worker_offset * self.envs_per_worker
         self.global_frames_per_batch = getattr(agent, "frames_per_batch", 1)
         if distributed:
-            agent.frames_per_batch = math.ceil(agent.frames_per_batch / distributed.world_size)
+            agent.frames_per_batch = collection.rank_frames(self.global_frames_per_batch)
         if self.process_collection:
             if scenario is None:
                 raise ValueError("Process collection requires the task's scenario configuration")
             if render:
                 raise ValueError("Process collection requires headless environments")
-        self.parallel_envs, self.scenario = parallel_envs, scenario
+        self.scenario = scenario
         self.stop_after_steps = (scenario or {}).get("experiment", {}).get("stop_after_steps")
         if self.stop_after_steps is not None and (type(self.stop_after_steps) is not int
                                                  or self.stop_after_steps <= 0):
             raise ValueError("experiment.stop_after_steps must be a positive integer or null")
-        self.measure_collector_startup = bool(scenario and scenario["experiment"].get("measure_collector_startup", False))
         self.collector_startup = {}
         self._process_placement = cpu_placement()
         self._process_placement.pop("cpu_topology")
         self._collection_batches = self._last_collection_batch_frames = 0
         self._batch_ll_since_update = []
         self._last_batch_ll_decisions = 0
-        self.collection_device = resolve_collection_device(
-            collection_device, agent.device, parallel_envs, envs_per_worker, collection_backend,
-            distributed=distributed is not None)
         self.scenario_dir = str(scenario_dir) if scenario_dir is not None else None
         self._worker_policy_starts = {}
         self.worker_states = {}
@@ -78,10 +69,7 @@ class OnPolicyTrainer(TrainingProfile):
         if self.algorithm not in {"ppo", "mappo"}:
             raise ValueError(f"Unsupported on-policy algorithm: {self.algorithm!r}")
         self.hooks, self.render, self.run_id = hooks or [], render, run_id
-        super().__init__(task, measure_services=measure_services, measure_stages=measure_stages,
-                         measure_mpc=measure_mpc, measure_hybrid=measure_hybrid,
-                         measure_cuda_sync=measure_cuda_sync, profiling_warmup_updates=profiling_warmup_updates,
-                         profiling_detail_samples=profiling_detail_samples)
+        super().__init__(task, experiment=(scenario or {}).get("experiment"), **profiling)
         self.focal_id = focal_agent_id or self.trainable_ids[0]
         if self.focal_id not in self.trainable_ids:
             raise ValueError("Focal agent must be a policy agent")
@@ -461,7 +449,7 @@ class OnPolicyTrainer(TrainingProfile):
                             for hook in hooks:
                                 self.call_hook(hook, method, *args)
         if self.measure_stages:
-            self.record_workload("reporting_streams", self.parallel_envs * self.envs_per_worker)
+            self.record_workload("reporting_streams", self.total_envs)
             self.record_workload("report_events", report_events)
             self.record_workload("episode_events", episode_events)
         if not durations:

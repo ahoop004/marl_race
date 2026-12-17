@@ -724,6 +724,7 @@ def ranking(results):
                     or row["seed"] != entry["seed"] or row["hyperparameters"] != entry["parameters"]
                     or any(sampled_value(config, path, entry) != value for path, value in entry["parameters"].items())):
                 raise ValueError("best checkpoint sweep configuration differs")
+            from training.evaluation_config import selection_coverage
             expected = saved["evaluation_protocol"]["selection"]
             actual = record.get("evaluation_protocol", {})
             if not isinstance(actual, dict):
@@ -732,7 +733,7 @@ def ranking(results):
                     or actual.get("seeds") != list(range(expected["seed"], expected["seed"] + expected["episodes"]))
                     or actual.get("max_steps") != expected["max_steps"] or actual.get("target_laps") != expected["target_laps"]
                     or record.get("episodes") != expected["episodes"]
-                    or len(record.get("episode_results", [])) != expected["episodes"]):
+                    or len(selection_coverage(record)[1]) != expected["episodes"]):
                 raise ValueError("incomplete evaluation or changed selection protocol; final-test results cannot rank trials")
             if entry.get("config_digest") and configuration_digest(config) != entry["config_digest"]:
                 raise ValueError("best checkpoint frozen configuration differs")

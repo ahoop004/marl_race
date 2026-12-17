@@ -173,7 +173,10 @@ class HierarchicalTask:
         groups = None if evaluating else self.training_groups
         self.geometry = groups is None or 'geometry' in groups
         self.collect_coefficients = groups is None or 'composition' in groups
-        use_track = self.geometry and (groups is not None or self.diagnostics.get('characteristics'))
+        traces = self.diagnostics.get('evaluation_traces')
+        selected = traces if evaluating and isinstance(traces, dict) else {}
+        use_track = self.geometry and (groups is not None or self.diagnostics.get('characteristics')
+                                       or selected.get('geometry') or selected.get('event'))
         self.track = for_environment(self.env) if use_track else None
         self.detail = evaluating and self.diagnostics.get('evaluation_traces', False)
         self.routing_counts = (Counter() if evaluating and (self.detail or self.diagnostics.get('characteristics'))
@@ -385,8 +388,8 @@ class HierarchicalTask:
                         if self.categorical and self.track and s is not None:
                             macro['to_selected_entry_m'] = self.track.distance_to_entry(s, name)
                 if exposure is not None:
-                    feature = pre['feature'] if record_trajectory else routing.feature_at(self.track, s)
-                    exposure[feature] += 1
+                    feature = pre.get('features', (pre['feature'],)) if record_trajectory else routing.feature_at(self.track, s)
+                    exposure.update(feature)
             if record_trajectory:
                 previous_action = self.executor.last_action.copy()
             if self.collect_metrics:

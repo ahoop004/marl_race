@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import time
 
+from utils.artifacts import evaluation_rows
 from unified_v2.state import REPO, digest, load, locked, read, sha, write
 
 FILE = 'heldout-v1.json'
@@ -265,7 +266,7 @@ def summarize(paths, trials, descriptor, out):
                 report_hash=sha(path),
             )
             if not b.get('skipped'):
-                race = data['episode_results'][0]['race_record']
+                race = evaluation_rows(data)[0]['race_record']
                 agent = next(iter(race['agents'].values()))
                 summary_path = path.parent / 'routing' / race['routing_episode_id'] / 'routing_summary.json'
                 summary = read(summary_path)

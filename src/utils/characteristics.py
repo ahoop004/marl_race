@@ -1,6 +1,7 @@
 """Offline map-edit annotations indexed by absolute Frenet s (meters)."""
 from bisect import bisect_right
-from functools import cache
+from collections import defaultdict
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -10,10 +11,6 @@ import numpy as np
 
 from utils.centerline import prepare_centerline_geometry
 from utils.map_loader import MapLoader, load_map_yaml
-
-FEATURES = ('straight', 'sweeper', 'hairpin', 'chicane', 's_curve',
-            'slight_left', 'slight_right', 'left', 'right', 'hard_left', 'hard_right', 'other', 'unknown')
-
 
 class Characteristics:
     def __init__(self, data):
@@ -26,32 +23,46 @@ class Characteristics:
         if not self.segments or not math.isfinite(length) or length <= 0:
             raise ValueError('Invalid track length or empty segmentation')
         self.starts = [r['start_m'] for r in self.segments]
-        self.entries = {name: [] for name in FEATURES}
+        self.entries = {}
+        # Index active annotations between boundaries, including overlaps at the seam.
+        events = defaultdict(list)
         ids = set()
         for i, row in enumerate(self.segments):
             start, end = row['start_m'], row['end_m']
-            stop = (self.starts[i+1] if i+1 < len(self.starts)
-                    else length + (self.starts[0] if self.closed else 0))
             seam = row['crosses_seam']
-            if not (type(seam) is bool and 0 <= start < length and 0 <= end <= length and stop > start
-                    and (self.closed or (not seam and self.starts[0] == 0))
-                    and math.isclose(end + (length if seam else 0), stop, abs_tol=1e-7)
-                    and row['length_m'] > 0 and math.isclose(row['length_m'], stop-start, abs_tol=1e-7)
+            if not (type(seam) is bool and 0 <= start < length and 0 <= end <= length
+                    and (not seam or self.closed) and row['length_m'] > 0
+                    and math.isclose(row['length_m'], end - start + length * seam, abs_tol=1e-7)
                     and row['id'] not in ids and math.isfinite(row['severity'])):
-                raise ValueError(f'Invalid segment or incomplete coverage at {start} m')
+                raise ValueError(f'Invalid segment at {start} m')
             ids.add(row['id'])
-            if row['type'] not in FEATURES:
-                row['type'] = 'unknown'
-            self.entries[row['type']].append(start)
+            self.entries.setdefault(row['type'], []).append(start)
+            events[start].append((True, i))
+            events[end].append((False, i))
+        active = {i for i, row in enumerate(self.segments) if row['crosses_seam']}
+        self.boundaries = sorted({0., *events} - {length})
+        self.active = []
+        for point in self.boundaries:
+            for entering, i in sorted(events[point]):
+                (active.add if entering else active.discard)(i)
+            if not active:
+                raise ValueError(f'Incomplete coverage at {point} m')
+            self.active.append(sorted(active, key=lambda i: (point - self.starts[i]) % length))
 
-    def index(self, s):
+    def indices(self, s):
         if not math.isfinite(s):
             raise ValueError('Position must be finite')
         if self.closed:
             s %= self.length
         elif not 0 <= s <= self.length:
             raise ValueError('Position outside open centerline')
-        return (bisect_right(self.starts, s) - 1) % len(self.starts)
+        return self.active[bisect_right(self.boundaries, s) - 1]
+
+    def index(self, s):
+        return self.indices(s)[0]
+
+    def features(self, s):
+        return tuple(dict.fromkeys(self.segments[i]['type'] for i in self.indices(s)))
 
     def distance_to_entry(self, s, feature):
         """Strictly next entry, even when already inside that feature."""
@@ -71,16 +82,22 @@ class Characteristics:
         upcoming = self.segments[(i+1) % len(self.starts)] if self.closed or i+1 < len(self.starts) else {}
         entered = (s - row['start_m']) % self.length if self.closed else s - row['start_m']
         remaining = max(0., row['length_m'] - entered)
-        return dict(segment_id=row['id'], feature=row['type'], severity=row['severity'],
+        return dict(segment_id=row['id'], feature=row['type'], features=self.features(s), severity=row['severity'],
                     directions=row['directions'], segment_length_m=row['length_m'],
                     since_entry_m=entered, to_exit_m=remaining, next_segment_id=upcoming.get('id'),
                     next_feature=upcoming.get('type'), next_severity=upcoming.get('severity'),
-                    to_next_entry_m=remaining if upcoming else None)
+                    to_next_entry_m=((upcoming["start_m"] - s) % self.length) if upcoming else None)
 
 
-@cache
 def load_characteristics(path):
-    path = Path(path)
+    path = Path(path).resolve()
+    files = [path, *(path.with_name(path.stem + suffix)
+                     for suffix in ('_characteristics.json', '_centerline.csv', '_walls.csv'))]
+    return _load(path, tuple((f.stat().st_mtime_ns, f.stat().st_size) if f.is_file() else None for f in files))
+
+
+@lru_cache(maxsize=128)
+def _load(path, revision):
     sidecar = path.with_name(path.stem + '_characteristics.json')
     if not sidecar.is_file():
         return None

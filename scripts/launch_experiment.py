@@ -22,6 +22,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from utils.artifacts import file_sha256 as sha256, source_hash
+from training.configuration import CollectionConfig
 from training.evaluation_config import evaluation_workers, selection_reserve
 from core.configuration import compose_configuration
 from core.provenance import source_revision
@@ -66,7 +67,7 @@ def work_items(config):
 
 def batch_error(config, workers, envs):
     """Avoid TorchRL collection rounding and PPO update/minibatch overshoot."""
-    slots = workers * envs
+    layout = CollectionConfig(workers, envs)
     for agent in config["agents"].values():
         if agent.get("algorithm") != "ppo":
             continue
@@ -74,8 +75,8 @@ def batch_error(config, workers, envs):
         frames = positive(params.get("frames_per_batch", 256), "frames_per_batch")
         target = positive(params["n_steps"], "n_steps")
         batch = positive(params["batch_size"], "batch_size")
-        if frames % slots or target % frames or target % batch:
-            return (f"{workers} workers x {envs} environments = {slots} slots; "
+        if layout.effective_frames(frames) != frames or target % frames or target % batch:
+            return (f"{workers} workers x {envs} environments = {layout.slots} slots; "
                     f"frames_per_batch={frames} must divide into whole slot steps, "
                     f"and n_steps={target} must be divisible by frames_per_batch and batch_size={batch}")
     return None

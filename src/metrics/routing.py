@@ -4,7 +4,6 @@ from math import log, sqrt
 import numpy as np
 
 from hierarchical.reporting import ACTIVE_THRESHOLD
-from utils.characteristics import FEATURES
 
 
 def position(snapshot, aid):
@@ -12,7 +11,7 @@ def position(snapshot, aid):
 
 
 def feature_at(track, s):
-    return track.segments[track.index(s)]['type'] if track and s is not None else 'unknown'
+    return track.features(s) if track and s is not None else ('unknown',)
 
 
 def pre_action(env, aid, track, s, elapsed, progress):
@@ -48,9 +47,10 @@ def count_step(counts, feature, progress, collision):
     counts['progress'] += progress
     if feature is None:
         return
-    counts['steps', feature] += 1
-    counts['progress', feature] += progress
-    counts['collisions', feature] += int(collision)
+    for label in (feature,) if isinstance(feature, str) else feature:
+        counts['steps', label] += 1
+        counts['progress', label] += progress
+        counts['collisions', label] += int(collision)
 
 
 def count_macro(counts, skill, previous, requested, k, progress, exposure, coefficients, change, entropy):
@@ -151,7 +151,8 @@ def summarize(counts, manifest=(), layers=(), *, groups=None, dominant=False):
                         result[name+'dominant_fraction'] = float(counts['dominance'][j,i])/hl
     if not enabled('geometry'):
         return result
-    for feature in FEATURES:
+    for feature in sorted(key[1] for key in counts if isinstance(key, tuple)
+                          and key[0] == 'steps' and isinstance(key[1], str)):
         steps = counts['steps', feature]
         prefix = 'feature/' + feature + '/'
         result[prefix+'steps'] = steps

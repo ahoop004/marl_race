@@ -782,22 +782,6 @@ class LapTracker:
         return 0.0 <= velocity_fraction <= 1.0 and -padding <= projection <= 1.0 + padding
 
 
-def reset_finish_line_tracking(
-    finish_line_data: Optional[Mapping[str, Any]],
-    finish_signed_prev: Optional[np.ndarray],
-    finish_crossed: Optional[np.ndarray],
-    poses_x: np.ndarray,
-    poses_y: np.ndarray,
-    n_agents: int,
-) -> None:
-    if finish_line_data is None or finish_signed_prev is None or finish_crossed is None:
-        return
-    finish_crossed.fill(False)
-    for idx in range(n_agents):
-        point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float64)
-        finish_signed_prev[idx] = signed_distance_to_finish(finish_line_data, point)
-
-
 def signed_distance_to_finish(
     finish_line_data: Optional[Mapping[str, Any]],
     point: np.ndarray,
@@ -808,57 +792,6 @@ def signed_distance_to_finish(
     seg_unit = finish_line_data["segment_unit"]
     cross = seg_unit[0] * rel[1] - seg_unit[1] * rel[0]
     return float(cross)
-
-
-def update_finish_line_progress(
-    finish_line_data: Optional[Mapping[str, Any]],
-    finish_signed_prev: Optional[np.ndarray],
-    finish_crossed: Optional[np.ndarray],
-    possible_agents: Sequence[str],
-    poses_x: np.ndarray,
-    poses_y: np.ndarray,
-    linear_vels_x: np.ndarray,
-    linear_vels_y: np.ndarray,
-) -> Dict[str, bool]:
-    if (
-        finish_line_data is None
-        or finish_signed_prev is None
-        or finish_crossed is None
-        or not possible_agents
-    ):
-        return {}
-
-    completed: Dict[str, bool] = {}
-    segment = finish_line_data["segment"]
-    len_sq = finish_line_data["segment_length_sq"]
-    tolerance = finish_line_data["tolerance"]
-    padding = finish_line_data["padding"]
-    direction = finish_line_data["direction"]
-    min_speed = finish_line_data["min_speed"]
-    for idx, agent_id in enumerate(possible_agents):
-        if finish_crossed[idx]:
-            continue
-        point = np.array([poses_x[idx], poses_y[idx]], dtype=np.float64)
-        rel = point - finish_line_data["start"]
-        proj = float(np.dot(rel, segment) / len_sq)
-        if proj < -padding or proj > 1.0 + padding:
-            finish_signed_prev[idx] = signed_distance_to_finish(finish_line_data, point)
-            continue
-        curr_signed = signed_distance_to_finish(finish_line_data, point)
-        prev_signed = finish_signed_prev[idx]
-        finish_signed_prev[idx] = curr_signed
-        sign_switch = (prev_signed <= 0.0 < curr_signed) or (prev_signed >= 0.0 > curr_signed)
-        if not sign_switch:
-            continue
-        if abs(curr_signed) > tolerance and abs(prev_signed) > tolerance:
-            continue
-        if direction is not None:
-            vel = np.array([linear_vels_x[idx], linear_vels_y[idx]], dtype=np.float64)
-            if float(np.dot(vel, direction)) < min_speed:
-                continue
-        finish_crossed[idx] = True
-        completed[str(agent_id)] = True
-    return completed
 
 
 def inject_finish_line_info(

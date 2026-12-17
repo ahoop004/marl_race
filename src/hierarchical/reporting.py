@@ -10,6 +10,7 @@ import statistics
 
 import numpy as np
 
+from utils.artifacts import evaluation_rows
 from hierarchical import COEFFICIENT_COSTS, ENTROPY_SETTINGS, REGULARIZATION_COSTS, high_level_reward_contract
 
 COLORS = ('#777777', '#2a9d8f', '#457b9d', '#e76f51', '#e9c46a', '#9b5de5')
@@ -21,14 +22,15 @@ _ENTROPY_FIELDS = (*ENTROPY_SETTINGS, 'routing_entropy_divisor')
 
 
 def records(report):
-    races = [episode.get('race_record', episode) for episode in report['episode_results']]
+    races = [episode.get('race_record', episode) for episode in evaluation_rows(report)]
     for race in races:
         hierarchy = race.get('hierarchical')
         if hierarchy and 'routing_summary' in race and 'trajectory' not in hierarchy:
             from training.routing_export import read_traces
             key = 'composition_trajectory' if hierarchy.get('routing_type') == 'composition' else 'skill_trajectory'
             for name, rows in read_traces(race['routing_summary']):
-                hierarchy['trajectory' if name == 'execution_steps' else key] = rows
+                if name in ('execution_steps', 'routing_decisions'):
+                    hierarchy['trajectory' if name == 'execution_steps' else key] = rows
     return races
 
 
@@ -400,7 +402,7 @@ def summarize(paths):
             report.get('action_repeat', protocol.get('action_repeat')), report.get('timestep_s', protocol.get('timestep_s')),
             protocol.get('completion'),
             [(record.get('map_id'), record.get('seed')) for record in races]))
-        for entry, record in zip(report['episode_results'], races):
+        for entry, record in zip(evaluation_rows(report), races):
             hierarchy = record.get('hierarchical', {})
             trace = hierarchy.get('trajectory') or []
             composition = _is_composition(hierarchy)

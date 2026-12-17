@@ -22,7 +22,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
-from utils.artifacts import atomic_json, file_sha256 as sha256, json_digest as digest
+from utils.artifacts import evaluation_rows, atomic_json, file_sha256 as sha256, json_digest as digest
 from ray_tune_sources import read_sources, verify_source
 from ray_tune_sweeps import identifier, read_spec, ranking, trial_settings
 from ray_tune_trials import (current_revision, exclusive,
@@ -213,7 +213,7 @@ def checked_report(root, unit):
             or sha256(unit["checkpoint"]) != unit["checkpoint_sha256"]
             or report["checkpoint_sha256"] != unit["checkpoint_sha256"]):
         raise ValueError("Completed evaluation checkpoint/configuration/report was modified")
-    if (report["seeds"] != list(range(30042, 30142)) or len(report["episode_results"]) != 100
+    if (report["seeds"] != list(range(30042, 30142)) or len(evaluation_rows(report)) != 100
             or report["summary"]["episodes"] != 100 or report["protocol"] != "final"
             or report["target_laps"] != (3 if unit["actor"] else 1)
             or report["max_steps"] != (16000 if unit["actor"] else 8000)):
@@ -296,7 +296,7 @@ def verify_evaluations(value, stage):
             return "solo_vehicle" if isinstance(item, str) and item == unit["actor"] else item
         protocol = [{"seed": row["seed"], "map": row["map_bundle"],
                      "spawn": normalize_identity(row["race_record"]["spawn_configuration"]),
-                     "physics": normalize_identity(row.get("physics"))} for row in report["episode_results"]]
+                     "physics": normalize_identity(row.get("physics"))} for row in evaluation_rows(report)]
         if matched is not None and protocol != matched:
             raise ValueError("Final evaluations used different seeds/spawns/physics")
         matched = protocol

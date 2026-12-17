@@ -1,4 +1,5 @@
 """Build isolated checkpoint selection tasks without disturbing training RNGs."""
+from collections import Counter
 import fcntl
 import json
 from multiprocessing import get_context
@@ -9,7 +10,7 @@ import time
 import traceback
 
 from adapters.rewards import RewardMapping
-from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol
+from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol, selection_coverage
 from core.task_builder import create_race_task
 from training.algorithms import check_evaluation_spec
 from training.runtime import preserve_random_state, seed_process
@@ -31,15 +32,18 @@ def create_selection_evaluator(algorithm, scenario, scenario_dir, training_spec,
             evaluator = DeterministicPPOEvaluator(**options)
             evaluator.hash_trajectory = scenario.get("_benchmark_hash_trajectory", False)
             evaluator.clean_progress = evaluation["evaluation"].get("selection_strategy") in ("clean_progress", "clean_progress_time")
-            if scenario.get("diagnostics", {}).get("evaluation_traces"):
-                evaluator.trace_context = dict(training_seed=scenario["experiment"]["seed"],
-                    run_id=scenario.get("_launch", {}).get("run_id", scenario["experiment"].get("name")),
-                    **scenario.get("_trace_context", {}))
-            return evaluator
-        if algorithm != "mappo":
+        elif algorithm == "mappo":
+            from training.mappo_evaluator import DeterministicMAPPOEvaluator
+            evaluator = DeterministicMAPPOEvaluator(**options)
+        else:
             raise ValueError(f"Unsupported evaluation algorithm: {algorithm!r}")
-        from training.mappo_evaluator import DeterministicMAPPOEvaluator
-        return DeterministicMAPPOEvaluator(**options)
+        if scenario.get("diagnostics", {}).get("evaluation_traces"):
+            evaluator.trace_context = dict(training_seed=scenario["experiment"]["seed"],
+                run_id=scenario.get("_launch", {}).get("run_id", scenario["experiment"].get("name")),
+                **scenario.get("_trace_context", {}))
+        evaluator.conditions = {k: protocol[k] for k in ("spawn", "opponents", "map_bundles", "no_progress")
+                                if k in protocol}
+        return evaluator
     except BaseException:
         task.close()
         raise
@@ -64,9 +68,12 @@ def verify_selected_checkpoint(output, config):
             or selection["evaluation_protocol"]["target_laps"] != protocol["target_laps"]
             or selection["evaluation_protocol"]["seeds"] != seeds):
         raise ValueError("best.pt does not match its run and validation protocol")
-    episodes = selection["episode_results"]
+    actual, assigned, _ = selection_coverage(selection)
     maps = protocol.get("map_bundles", config["environment"].get("map_bundles_eval"))
-    if [row["seed"] for row in episodes] != seeds or (maps and any(row["map_id"] not in maps for row in episodes)):
+    if (actual != seeds or len(assigned) != len(seeds) or (maps and not set(assigned) <= set(maps))
+            or (protocol.get("require_map_coverage") and set(assigned) != set(maps))
+            or ("episode_results" not in selection and Counter(m or "unknown" for m in assigned) !=
+                {name: row["episodes"] for name, row in selection["per_map"].items()})):
         raise ValueError("best.pt was not selected exclusively on the validation maps")
     if config["adaptation"]["mode"] == "lora":
         adaptation = metadata["adaptation"]

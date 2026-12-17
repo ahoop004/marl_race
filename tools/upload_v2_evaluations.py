@@ -8,6 +8,9 @@ from pathlib import Path
 import statistics
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from utils.artifacts import evaluation_rows
+
 PROJECT = 'marl-f110-unified-v2-eval'
 SPLITS = ('validation', 'test', 'original')
 
@@ -86,7 +89,7 @@ def episodes(root, meta, result):
         if row['skipped']:
             yield row, {}
             continue
-        race = data['episode_results'][0]['race_record']
+        race = evaluation_rows(data)[0]['race_record']
         agent, = race['agents'].values()
         summary = json.loads((path.parent / 'routing' / race['routing_episode_id'] /
                               'routing_summary.json').read_bytes())

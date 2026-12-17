@@ -7,6 +7,7 @@ import time
 
 import torch
 
+from training.configuration import profiling_options
 from training.runtime import tensor_payload
 from utils.cpu_affinity import cpu_placement
 from utils.torch_io import synchronize_device
@@ -29,38 +30,15 @@ class CollectionProfile:
                      "braking_selected", "warm_available", "warm_used", "new_plan", "cold_start",
                      "new_shoot_signatures")
 
-    def __init__(self, task, env=None, *, measure_services=False, measure_stages=False,
-                 measure_mpc=False, measure_hybrid=False, profiling_warmup_updates=1,
-                 measure_cuda_sync=False, profiling_detail_samples=0):
+    def __init__(self, task, env=None, *, experiment=None, **options):
         self.task, self.env = task, env
-        if type(measure_services) is not bool:
-            raise ValueError("measure_services must be a boolean")
-        self.measure_services = measure_services
+        for name, value in profiling_options(experiment or {}, **options).items():
+            setattr(self, name, value)
         self.service_seconds = dict(logging=0.0, evaluation=0.0, checkpoint=0.0)
-        if type(measure_stages) is not bool:
-            raise ValueError("measure_stages must be a boolean")
-        if type(profiling_warmup_updates) is not int or profiling_warmup_updates < 0:
-            raise ValueError("profiling_warmup_updates must be a nonnegative integer")
-        if type(measure_mpc) is not bool:
-            raise ValueError("measure_mpc must be a boolean")
-        self.measure_mpc = measure_mpc
         self.mpc_totals = {}
         self.mpc_environment_decisions = {}
-        if type(measure_hybrid) is not bool:
-            raise ValueError("measure_hybrid must be a boolean")
-        self.measure_hybrid = measure_hybrid
         self.hybrid_totals = {}
         self.hybrid_environment_decisions = {}
-        self.measure_stages = measure_stages
-        if type(measure_cuda_sync) is not bool:
-            raise ValueError("measure_cuda_sync must be a boolean")
-        self.measure_cuda_sync = measure_cuda_sync
-        if type(profiling_detail_samples) is not int or not 0 <= profiling_detail_samples <= 32:
-            raise ValueError("profiling_detail_samples must be an integer in [0, 32]")
-        # Opt-in host samples: streams per collector batch / reconstruction, and
-        # minibatches per learner update. Zero keeps standard attribution coarse.
-        self.profiling_detail_samples = profiling_detail_samples
-        self.profiling_warmup_updates = profiling_warmup_updates
         self.stage_seconds = {phase: {} for phase in ("initialization", "warmup", "steady")}
         self.stage_calls = {phase: {} for phase in self.stage_seconds}
         self.scope_seconds = {phase: {} for phase in self.stage_seconds}

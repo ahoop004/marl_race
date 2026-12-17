@@ -1564,7 +1564,7 @@ def test_standalone_composition_baseline_matches_categorical_evaluation_protocol
     composition, categorical = reports
     assert protocols[0] == protocols[1]
     assert composition['seeds'] == categorical['seeds'] and composition['max_steps'] == categorical['max_steps'] == 2
-    comp, cat = (report['episode_results'][0]['race_record'] for report in reports)
+    comp, cat = (report['episodes'][0] for report in reports)
     assert comp['map_id'] == cat['map_id'] and comp['spawn_configuration'] == cat['spawn_configuration']
     assert composition['checkpoint'] is composition['checkpoint_sha256'] is None
     for report, method in zip(reports, ('random_composition', 'categorical_fixed')):

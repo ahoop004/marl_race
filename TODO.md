@@ -309,88 +309,115 @@ produced 1,830 pairs per metric. Treat these as historical estimates.
 
 ## 5. Consolidate configuration, evaluation and diagnostics
 
+Section 5 removed 147 net Python lines from the Section 4 working tree.
+Focused local checks covered frozen PPO and MAPPO, terminal observations,
+checkpoint publication and replay, P1 and Ray ranking, and both report formats.
+Two three-step CPU races shared a compressed trace file and retained separate
+records. The compact winner matched the journal. No campaign or benchmark ran.
+Distributed execution, parallel trace publication and the full V2 pipeline
+remain untested in this pass.
+
 ### Shared configuration and environment
 
-- [ ] Resolve a typed collection configuration once after Hydra and CLI
+- [x] Resolve a typed collection configuration once after Hydra and CLI
   overrides. Derive worker counts, slots, devices and batch rounding from it
   in the launcher, trainer and provenance. Check frozen configurations too.
-- [ ] Consolidate profiling defaults and validation. Keep task validation
+- [x] Consolidate profiling defaults and validation. Keep task validation
   independent of learner eligibility. Compare resolved PPO and MAPPO scenarios.
-- [ ] Move rendering and lifecycle bookkeeping out of `env/RaceEnv.py` into
+- [x] Move rendering and lifecycle bookkeeping out of `env/RaceEnv.py` into
   existing helpers. Preserve collision, finish and truncation ordering, stable
   snapshots, terminal observations and action ownership.
 
 ### Lightweight checkpoint selection
 
-- [ ] Share per-map grouping and common summaries between checkpoint and
+- [x] Share per-map grouping and common summaries between checkpoint and
   standalone evaluation. Preserve the different PPO and MAPPO completion
   rules, reward visibility and existing report keys.
-- [ ] Extend `training/evaluation_config.py` so selection cadence, trial count,
+- [x] Extend `training/evaluation_config.py` so selection cadence, trial count,
   maps, starts, opponents, seeds, workers, timeout and checkpoint criterion
   can vary independently. Keep conditions deterministic and representative,
   enforce required map coverage and keep final-test seeds separate.
-- [ ] Assess an optional V2 setting of 32 trials every 1,228,800 steps against
+- [x] Assess an optional V2 setting of 32 trials every 1,228,800 steps against
   80 every 614,400. Check map balance, existing 20-trial overrides, gates and
   budget boundaries first. Keep the proposal local to that experiment and
   preserve the original protocol for frozen runs.
-- [ ] Update readers before changing writes. `training/selection.py` checks
+- [x] Update readers before changing writes. `training/selection.py` checks
   seed order, map membership and the winning record against `best.pt`.
   `unified_v2/artifacts.py` derives termination counts from agents. Retain
   the ordered seed and map assignments and aggregate termination counts.
   Test old and new formats with continual probes, P1 scoring, Ray sweeps
   and V2 analysis.
-- [ ] In `EvaluationCheckpointHook`, persist aggregate and per-map metrics,
+- [x] In `EvaluationCheckpointHook`, persist aggregate and per-map metrics,
   protocol, actual coverage, termination counts, timings, score, policy version
   and snapshot identity. Keep nested `episode_results` transient when needed
   for aggregation or ranking. Omit them from standard `evaluation_history.jsonl`
   and winning metadata. Verify synchronous and async gates, journal replay,
   interrupted publication and resume with the same evaluation inputs.
 
+For a new V2 comparison only, set both the trial count and cadence for the
+80-trial families to 32 and 1,228,800. Eight validation maps get four trials
+each. Across 12,288,000 steps the initial and budget evaluations bring the
+total to 11 × 32 = 352 races, down from 21 × 80 = 1,680. The wider cadence
+means fewer chances to select a winner. Keep the 20-trial backbone, LoRA
+and full-transfer overrides at 614,400 steps. The 0.95 gates still require
+19 of 20. No defaults or frozen protocols changed.
+
 ### Final races and optional segments
 
-- [ ] Configure final evaluation independently in `application/evaluate.py`
+- [x] Configure final evaluation independently in `application/evaluate.py`
   and the existing protocol resolver. Support checkpoint and opponent choices,
   team compositions, agent counts, map datasets, starts, seeds, trial counts
   and evaluation modes. Prevent final outcomes from influencing selection.
-- [ ] Store one compact episode record with experiment, scenario, map, seed,
+- [x] Store one compact episode record with experiment, scenario, map, seed,
   trial, initial-condition and lineup identifiers, duration, termination reason
   and race outcome. Link it to the agent and team configuration once.
-- [ ] Link each agent row to its episode. Include agent, optional team, policy
+- [x] Link each agent row to its episode. Include agent, optional team, policy
   and checkpoint identity, starting and finishing position, completion,
   normalized progress, lap time, mean speed, collision, track-limit violation
   and timeout. Allow scenario-specific metrics such as overtakes, relative
   progress, win rates and team outcomes without requiring them for solo runs.
-- [ ] Adapt final report consumers in `scripts/ppo_mappo_pipeline.py`,
+- [x] Adapt final report consumers in `scripts/ppo_mappo_pipeline.py`,
   `unified_v2/heldout.py`, `hierarchical/reporting.py` and the V2 upload tool.
   Verify completeness and checkpoint identity for both legacy nested results
   and linked records using local fixtures.
-- [ ] Make standalone segments opt-in for new general racing evaluations.
+- [x] Make standalone segments opt-in for new general racing evaluations.
   Keep approach, traversal, conditional success, post-exit clearance, isolated
   times, severity comparisons and segment statistics available for targeted
   tests. Derive naturally encountered maneuvers offline from race events or
   traces when available. Report those outcomes separately from trials that
   started at a chosen segment.
 
+Selection and final testing accept separate `spawn`, `map_bundles`,
+`opponents` and `no_progress` settings. Under `evaluation.final_test`,
+`lineup` replaces fixed vehicles, `agent_teams` assigns teams and
+`completion` selects `race` or `policy`. Checkpoint contracts still apply.
+Use `utils.artifacts.evaluation_rows` to read either report format.
+
 ### Selective traces and geometry
 
-- [ ] Keep routine training traces off. Extend `training/evaluation.py` and
+- [x] Keep routine training traces off. Extend `training/evaluation.py` and
   `training/routing_export.py` with independent trajectory, control, routing,
   geometry, interaction, event and physics switches. Make sampling intervals
   configurable for positions, steering, acceleration, velocity and relative
   positions. Record decisions, section entries, contacts, overtakes, switches
   and terminations when they occur. Make per-physics-step capture opt-in.
-- [ ] Buffer trace writes across episodes into bounded, worker-safe files.
+- [x] Buffer trace writes across episodes into bounded, worker-safe files.
   Reuse compressed Parquet when available and `jsonl.gz` otherwise. Write
   static metadata once and preserve run, trial, episode, agent and time keys
   for joins. Update readers to support both grouped and legacy per-episode data.
-- [ ] Review `utils/characteristics.py`, `metrics/routing.py` and hierarchical
+- [x] Review `utils/characteristics.py`, `metrics/routing.py` and hierarchical
   reports for fixed label lists and assumptions about specialist names.
   Discover labels from metadata, retain valid annotations, support overlaps
   and new labels, and tolerate absent categories or sidecars. Preserve existing
   policy inputs and keep diagnostic labels out of observations by default.
-- [ ] Reuse static track metadata and indexes across steps and episodes.
+- [x] Reuse static track metadata and indexes across steps and episodes.
   Invalidate cached entries when the map or annotations change. Skip diagnostic
   lookups when disabled while preserving explicitly configured policy features.
+
+For selective capture set `diagnostics.evaluation_traces` to a mapping
+of boolean switches named above. Its optional `intervals` mapping accepts
+`position`, `velocity`, `steering`, `acceleration` and `relative_position`
+in decisions. Read grouped and legacy files with `training.routing_export.read_traces`.
 
 ## 6. Simplify experiments, offline analysis and imports
 

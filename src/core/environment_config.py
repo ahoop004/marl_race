@@ -14,23 +14,18 @@ def resolve_environment_config(scenario, *, mode="train", scenario_dir=None, rol
     env_config = apply_map_split(env_config, experiment_config, mode)
     env_config["physics_phase"] = "eval" if mode in {"eval", "evaluation", "test"} else "train"
     evaluation = scenario.get("evaluation", {}) or {}
-    if env_config["physics_phase"] == "eval" and "no_progress" in evaluation:
-        env_config["no_progress"] = evaluation["no_progress"]
-    if env_config["physics_phase"] == "eval" and evaluation.get("target_laps") is not None:
-        env_config["target_laps"] = int(evaluation["target_laps"])
-    if env_config["physics_phase"] == "eval" and evaluation.get("max_steps") is not None:
-        env_config["max_steps"] = int(evaluation["max_steps"])
-    if env_config["physics_phase"] == "eval" and "terminate_on_collision" in evaluation:
-        env_config["terminate_on_collision"] = evaluation["terminate_on_collision"]
-    if env_config["physics_phase"] == "eval" and "terminate_on_track_limit" in evaluation:
-        env_config["track_limits"] = {**env_config.get("track_limits", {}),
-                                      "terminate": evaluation["terminate_on_track_limit"]}
-    if env_config["physics_phase"] == "eval" and "lap_completion" in evaluation:
-        env_config["episode_termination"] = {**env_config.get("episode_termination", {}),
-                                             "lap_completion": evaluation["lap_completion"]}
-    if env_config["physics_phase"] == "eval" and "episode_termination_mode" in evaluation:
-        env_config["episode_termination"] = {**env_config.get("episode_termination", {}),
-                                             "mode": evaluation["episode_termination_mode"]}
+    if env_config["physics_phase"] == "eval":
+        for key in ("no_progress", "terminate_on_collision"):
+            if key in evaluation:
+                env_config[key] = evaluation[key]
+        for key in ("target_laps", "max_steps"):
+            if evaluation.get(key) is not None:
+                env_config[key] = int(evaluation[key])
+        for key, section, field in (("terminate_on_track_limit", "track_limits", "terminate"),
+                                    ("lap_completion", "episode_termination", "lap_completion"),
+                                    ("episode_termination_mode", "episode_termination", "mode")):
+            if key in evaluation:
+                env_config.setdefault(section, {})[field] = evaluation[key]
     agent_configs = scenario['agents']
     roles = roles or resolve_agent_roles(agent_configs)
     if (set(roles.policy_agents) & set(roles.fixed_agents)

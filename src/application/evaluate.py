@@ -2,7 +2,6 @@
 import argparse
 from contextlib import ExitStack
 import copy
-import json
 import sys
 from pathlib import Path
 from typing import Dict
@@ -10,6 +9,7 @@ from typing import Dict
 import numpy as np
 
 from application.checkpoints import resolve_checkpoint_path
+from utils.artifacts import atomic_json, json_digest
 from adapters.rewards import RewardMapping
 from core.agent_roles import resolve_agent_roles
 from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol
@@ -24,7 +24,7 @@ from loggers.lap_completion import episode_lap_summary
 from metrics.racing_eval import aggregate_eval_episodes, episode_race_record, team_finish_result
 from training.contracts import validate_team_reward_composers
 from training.algorithms import select_algorithm, learner_params, create_learner
-from training.evaluation import run_evaluation_episode
+from training.evaluation import evaluation_summaries, run_evaluation_episode
 from training.runtime import evaluation_mode, preserve_random_state, seed_process
 
 
@@ -70,7 +70,10 @@ def _run_evaluation(
     resources,
 ) -> None:
     """Evaluate a trained checkpoint or a nonlearned hierarchical baseline."""
-    checkpoint = args.checkpoint
+    protocol_name = getattr(args, "eval_protocol", None)
+    final = protocol_name == "final"
+    final_config = (scenario.get("evaluation", {}).get("final_test") or {}) if final else {}
+    checkpoint = args.checkpoint or final_config.get("checkpoint")
     solo_actor = getattr(args, "eval_actor", None)
     hierarchy = scenario.get("hierarchical", {})
     composition_baseline = (hierarchy.get("enabled", False)
@@ -81,7 +84,7 @@ def _run_evaluation(
         console.print_error("--eval requires --checkpoint or experiment.checkpoint in the scenario")
         sys.exit(1)
 
-    checkpoint_path = resolve_checkpoint_path(checkpoint) if checkpoint else None
+    checkpoint_path = resolve_checkpoint_path(checkpoint, base_dir=None if args.checkpoint else scenario_dir) if checkpoint else None
     if solo_actor:
         scenario = solo_scenario(scenario, solo_actor, max_steps=getattr(args, "max_steps", None))
     compact_laps = MetricPolicy(scenario.get("wandb", {}).get("logging"), scenario).lap_completion
@@ -124,10 +127,8 @@ def _run_evaluation(
                     **regularization, **inherited}}}
 
     provenance_scenario = scenario
-    protocol_name = getattr(args, "eval_protocol", None)
-    protocol = {}
-    if protocol_name:
-        protocol = resolve_evaluation_protocol(scenario, protocol_name)
+    protocol = resolve_evaluation_protocol(scenario, protocol_name) if protocol_name else {}
+    if protocol:
         scenario = evaluation_scenario(scenario, protocol)
     exp_cfg = scenario.get("experiment", {})
     env_cfg = scenario.get("environment", {})
@@ -219,7 +220,6 @@ def _run_evaluation(
         else:
             console.print_info("Checkpoint experiment provenance matches.")
 
-    trainable_set = set(trainable_ids)
     other_agents = task.fixed_controllers
 
     device_str = "cpu" if baseline else str(agent.device)
@@ -239,6 +239,8 @@ def _run_evaluation(
     run_id = args.run_id or resolve_run_id(
         scenario_name=exp_cfg.get("name"), algorithm=f"{algorithm}-eval", seed=base_seed)
     output_dir = Path(args.output_dir) if args.output_dir else Path(scenario.get("paths", {}).get("output_root", "outputs")) / exp_cfg.get("name", "unnamed") / "evaluation" / run_id
+    from training.routing_export import TraceBuffer
+    buffer = TraceBuffer()
     if scenario.get("diagnostics", {}).get("evaluation_traces"):
         from uuid import uuid4
         # Claim a fresh directory even for concurrent invocations with the same run ID.
@@ -259,15 +261,11 @@ def _run_evaluation(
         evaluation_provenance.pop("training_total_steps", None)
         for key in ("policy_likelihood", "policy_entropy"):
             evaluation_provenance["behavior_contracts"].pop(key, None)
-    all_agent_ids = list(getattr(env, "possible_agents", list(agent_configs)))
-    opponent_ids = [aid for aid in all_agent_ids if aid not in trainable_set]
+    opponent_ids = list(task.fixed_policy_agents)
     target_id = str(focal_cfg.get("target_id", "") or "")
     opponent_agent_id = target_id if target_id in opponent_ids else (opponent_ids[0] if opponent_ids else None)
-    eval_episodes_facts = []
-    eval_physics = {}
-    eval_maps = {}
-    eval_spawns = {}
-    eval_records = {}
+    episodes = []
+    options = dict(focal_agent_id=focal_agent_id, opponent_agent_id=opponent_agent_id, timestep=float(env.timestep))
     team_results = []
 
     mapping = RewardMapping(params.get("reward_mode", "individual"),
@@ -276,7 +274,8 @@ def _run_evaluation(
         for episode in range(eval_episodes):
             result = run_evaluation_episode(task, actions_fn,
                 episode=episode, seed=base_seed + episode, reward_mapping=mapping, render=render,
-                inference_policy=agent, trace_context=dict(output=output_dir, run_id=run_id,
+                final=final, completion=protocol.get("completion", "race"),
+                inference_policy=agent, trace_context=dict(output=output_dir, run_id=run_id, buffer=buffer,
                     checkpoint=checkpoint_hash, training_seed=training_seed, actor=actor_identity,
                     evaluation={**scenario.get("evaluation", {}), "episodes": eval_episodes,
                                 "max_steps": task.episode_limits.max_steps, "action_repeat": action_repeat,
@@ -284,21 +283,13 @@ def _run_evaluation(
             episode_facts = result.facts
             info_dict = result.snapshot.infos
             env_steps = result.snapshot.physics_steps
-            eval_maps[episode], eval_spawns[episode] = result.map_id, result.spawn_context
-            eval_records[episode] = result.record
-            if result.physics is not None:
-                eval_physics[episode] = result.physics
+            episode_summary = aggregate_eval_episodes([episode_facts], **options)
+            episodes.append((episode_facts, result.map_id, result.record, episode_summary, result.physics))
             if has_team_rewards:
                 team_results.append({
                     **team_finish_result(info_dict, trainable_ids, opponent_ids),
                     "team_episode_reward": result.team_return,
                 })
-            eval_episodes_facts.append(episode_facts)
-            episode_summary = aggregate_eval_episodes(
-                [episode_facts],
-                focal_agent_id=focal_agent_id,
-                opponent_agent_id=opponent_agent_id,
-            )
             focal_outcome = episode_facts.agents[focal_agent_id].outcome
             reward_total = sum(
                 episode_facts.agents[aid].reward_total
@@ -330,15 +321,9 @@ def _run_evaluation(
                     f"reward={reward_total:+.2f}  steps={env_steps:5d}  "
                     f"win={win_value:.0f}  outcome={focal_outcome}"
                 )
-    summary = aggregate_eval_episodes(
-        eval_episodes_facts,
-        focal_agent_id=focal_agent_id,
-        opponent_agent_id=opponent_agent_id,
-        timestep=float(env.timestep),
-    )
-    from training.evaluation import hierarchical_return_means
-    summary.update(hierarchical_return_means(list(eval_records.values())))
-    summary["strict_clean_finish_count"] = sum(record["strict_clean_finish"] for record in eval_records.values())
+    buffer.flush()
+    summary, per_map = evaluation_summaries((row[:3] for row in episodes), **options)
+    summary["strict_clean_finish_count"] = sum(row[2]["strict_clean_finish"] for row in episodes)
     summary["strict_clean_completion_rate"] = summary["strict_clean_finish_count"] / eval_episodes
     if not opponent_ids and len(trainable_ids) > 1:
         summary["success_rate"] = summary.get("team_both_finished_rate", 0.0)
@@ -375,6 +360,35 @@ def _run_evaluation(
             "mean_valid_lap_time_s") if key in summary}, title="Evaluation Summary")
     else:
         console.print_summary(summary, title="Evaluation Summary")
+    if final:
+        teams = env_cfg.get("agent_teams") or {}
+        lineup = {aid: dict(policy=cfg["algorithm"], team=teams.get(aid),
+                    **({"checkpoint_sha256": checkpoint_hash, "actor": solo_actor or aid} if aid in trainable_ids
+                       else {"params": cfg.get("params", {})})) for aid, cfg in scenario["agents"].items()}
+        lineup_id = json_digest(lineup)
+        races, cars = [], []
+        for facts, name, record, metrics, physics in episodes:
+            episode_id = f"{run_id}_standalone_ep{facts.episode:06d}"
+            agents = record.pop("agents")
+            reasons = {car["terminal_reason"] for car in agents.values() if car["terminal_reason"]}
+            races.append(dict(record, episode_id=episode_id, lineup_id=lineup_id, trial=facts.episode,
+                              initial_condition_id=json_digest([name, record["seed"], record["spawn_configuration"]]),
+                              termination_reason=next(iter(reasons)) if len(reasons) == 1 else "mixed" if reasons else None,
+                              valid_laps=metrics.get("valid_laps"), mean_valid_lap_time_s=metrics.get("mean_valid_lap_time_s"),
+                              **({"physics": physics} if physics is not None else {})))
+            cars.extend(dict(car, episode_id=episode_id, agent_id=aid) for aid, car in agents.items())
+        results = dict(episodes=races, agent_results=cars, lineup=lineup, lineup_id=lineup_id,
+                       experiment=exp_cfg.get("name"), scenario=str(args.scenario), run_id=run_id,
+                       completion=protocol.get("completion", "race"))
+    else:
+        results = dict(episode_results=[
+            {"seed": record["seed"], "map_bundle": name,
+             "race_record": {**record, "run_id": run_id, "environment_id": "evaluation",
+                             "environment_seed": record["seed"], "action_repeat": action_repeat,
+                             "episode_id": f"{run_id}_standalone_ep{facts.episode:06d}",
+                             "checkpoint_sha256": checkpoint_hash},
+             **({"physics": physics} if physics is not None else {}), **metrics}
+            for facts, name, record, metrics, physics in episodes])
     report = {
         "checkpoint": str(checkpoint_path.resolve()) if checkpoint_path is not None else None,
         "checkpoint_sha256": checkpoint_hash,
@@ -398,50 +412,11 @@ def _run_evaluation(
         "horizon_s": env.max_steps * float(env.timestep) if env.max_steps > 0 else None,
         "action_repeat": action_repeat,
         "summary": summary,
-        "per_map": {
-            map_name: aggregate_eval_episodes(
-                [facts for facts in eval_episodes_facts if eval_maps[facts.episode] == map_name],
-                focal_agent_id=focal_agent_id, opponent_agent_id=opponent_agent_id,
-                timestep=float(env.timestep),
-            ) for map_name in sorted({name for name in eval_maps.values() if name is not None})
-        },
-        "episode_results": [
-            {"seed": base_seed + facts.episode,
-             "map_bundle": eval_maps[facts.episode],
-             "race_record": {**eval_records[facts.episode],
-                             "phase": "evaluation", "run_id": run_id,
-                             "environment_id": "evaluation", "environment_episode": facts.episode,
-                             "environment_seed": base_seed + facts.episode,
-                             "map_id": eval_maps[facts.episode],
-                             "spawn_configuration": eval_spawns[facts.episode],
-                             "action_repeat": action_repeat,
-                             "episode_id": f"{run_id}_standalone_ep{facts.episode:06d}",
-                             "checkpoint_sha256": checkpoint_hash},
-             **({"physics": eval_physics[facts.episode]} if facts.episode in eval_physics else {}),
-             **aggregate_eval_episodes(
-                [facts], focal_agent_id=focal_agent_id,
-                opponent_agent_id=opponent_agent_id, timestep=float(env.timestep),
-            )}
-            for facts in eval_episodes_facts
-        ],
+        "per_map": per_map,
+        **results,
     }
-    for map_name, row in report["per_map"].items():
-        row.update(hierarchical_return_means([record for record in eval_records.values()
-                                             if record["map_id"] == map_name]))
     report_path = output_dir / "evaluation_report.json"
-    # An interrupted write must never masquerade as a completed final evaluation.
-    import os
-    import tempfile
-    with tempfile.NamedTemporaryFile(mode="w", dir=output_dir, delete=False) as handle:
-        temporary = Path(handle.name)
-        try:
-            json.dump(report, handle, indent=2, sort_keys=True, allow_nan=False)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-            temporary.replace(report_path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    atomic_json(report_path, report)
     console.print_info(f"Evaluation report: {report_path}")
 
 

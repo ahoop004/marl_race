@@ -46,6 +46,7 @@ def inspect_run(out, config):
     ):
         raise ValueError('Invalid evaluation boundaries or budget')
     from training.hooks import EvaluationCheckpointHook
+    from training.evaluation_config import selection_coverage
 
     winner = None
     best = None
@@ -139,15 +140,7 @@ def inspect_run(out, config):
                     'environment_steps',
                 )
             }
-            from collections import Counter
-
-            diagnostics['terminal_reasons'] = dict(
-                Counter(
-                    str(a.get('terminal_reason'))
-                    for row in selection['episode_results']
-                    for a in row['agents'].values()
-                )
-            )
+            diagnostics['terminal_reasons'] = selection_coverage(selection)[2]
             parameters = provenance['parameter_counts']
     return dict(
         output=str(out),

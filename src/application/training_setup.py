@@ -16,7 +16,8 @@ from training.algorithms import select_algorithm, learner_params, create_learner
 from training.selection import create_selection_evaluator
 from training.runtime import seed_process
 from training.hooks import CheckpointHook, ConsoleHook, EvaluationCheckpointHook, TrainingLogHook
-from utils.torch_io import resolve_device, resolve_collection_device
+from training.configuration import CollectionConfig, profiling_options
+from utils.torch_io import resolve_device
 
 
 @dataclass
@@ -29,25 +30,24 @@ class TrainingSetup:
     params: dict
     logging_policy: TrainingLogPolicy
     wandb_logger: WandbLogger | None
+    collection: CollectionConfig
     collection_device: str
-    collection_backend: str
-    workers: int
-    envs_per_worker: int
     recovery_state: dict | None
     recovery_source: dict | None
     backbone: dict | None
 
 
-def _resolve_sources(scenario, args, trainable_ids, distributed, total_steps, training_episodes):
+def _resolve_sources(scenario, args, trainable_ids, collection, total_steps, training_episodes):
     """Validate protocol, immutable inputs and resume budget before creating a learner."""
     hierarchy = scenario.get("hierarchical", {})
     backbone = None
     agent_configs = scenario["agents"]
     exp_cfg = scenario["experiment"]
+    distributed = collection.world_size is not None
     from training.evaluation_config import evaluation_workers, selection_reserve
     if evaluation_workers(scenario) > 1:
         reserved = scenario.get("execution", {}).get("collector", {}).get("reserved_cpus", 1)
-        required = selection_reserve(scenario, reserved) + exp_cfg["parallel_envs"] * exp_cfg.get("torch_threads", 1)
+        required = selection_reserve(scenario, reserved) + collection.workers * exp_cfg.get("torch_threads", 1)
         available = len(os.sched_getaffinity(0))
         available = min(available, int(os.getenv("SLURM_CPUS_PER_TASK", available)))
         if required > available:
@@ -59,9 +59,8 @@ def _resolve_sources(scenario, args, trainable_ids, distributed, total_steps, tr
     pipeline = scenario.get("pipeline")
     if unified:
         p = scenario["training_defaults"]
-        slots = exp_cfg["parallel_envs"] * exp_cfg["envs_per_worker"]
-        if (slots < 2 or exp_cfg["collection_backend"] != "process" or distributed
-                or p["frames_per_batch"] % slots
+        if (collection.slots < 2 or collection.centralized or distributed
+                or collection.effective_frames(p["frames_per_batch"]) != p["frames_per_batch"]
                 or (not hierarchy.get("rollout_ll_steps") and (
                     p["n_steps"] % p["frames_per_batch"] or total_steps % p["n_steps"]
                     or p["n_steps"] % p["batch_size"]))):
@@ -109,12 +108,9 @@ def _resolve_sources(scenario, args, trainable_ids, distributed, total_steps, tr
         saved = training.get("distributed")
         if bool(saved) != bool(distributed):
             raise ValueError("Recovery must retain distributed execution mode; use transfer to change mode")
-        if distributed:
-            workers = distributed.layout(exp_cfg.get("parallel_envs", 1), exp_cfg.get("envs_per_worker", 1),
-                                         exp_cfg.get("torch_threads", 1))
-            if (saved["world_size"], saved["workers_per_rank"], saved["envs_per_worker"]) != (
-                    distributed.world_size, workers, exp_cfg.get("envs_per_worker", 1)):
-                raise ValueError("Distributed recovery requires the same world size and collector layout")
+        if saved and (saved["world_size"], saved["workers_per_rank"], saved["envs_per_worker"]) != (
+                collection.world_size, collection.workers, collection.envs_per_worker):
+            raise ValueError("Distributed recovery requires the same world size and collector layout")
     initial_checkpoint = None
     if args.checkpoint and not resume_path:
         if len(trainable_ids) != 1 or str(
@@ -174,8 +170,9 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     trainable_ids = list(roles.policy_agents)
     unified = scenario.get("protocol") == "ppo-unified-v1"
     phase = scenario.get("phase2")
+    collection = CollectionConfig.resolve(exp_cfg, distributed)
     initial_checkpoint, resume_path, resume_payload, backbone = _resolve_sources(
-        scenario, args, trainable_ids, distributed, total_steps, training_episodes)
+        scenario, args, trainable_ids, collection, total_steps, training_episodes)
     rl_agent_id = trainable_ids[0]
     algorithm = select_algorithm(scenario, trainable_ids)
     continual_enabled = bool(scenario.get("continual"))
@@ -238,7 +235,9 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     )
     maps_str = ", ".join(maps_raw) if isinstance(maps_raw, list) else str(maps_raw)
     seed_str = str(exp_cfg.get("seed", "random"))
-    device_str = str(resolve_device([params.get("device", "cpu")]))
+    learner = create_learner(algorithm, spec, params)
+    requested = str(distributed.device) if distributed else params.get("collection_device")
+    collection_device = str(collection.inference_device(learner, requested))
     trainable_str = ", ".join(trainable_ids)
     fixed_str = ", ".join(task.fixed_policy_agents) or "none"
 
@@ -247,26 +246,17 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
         f"algorithm={algorithm}  trainable=({trainable_str})  fixed=({fixed_str})",
     )
     console.print_info(
-        f"map={maps_str}  seed={seed_str}  device={device_str}  "
+        f"map={maps_str}  seed={seed_str}  device={learner.device}  "
         f"obs_dim={spec.observation_dims[rl_agent_id]}  action_dim={len(spec.action_lows[rl_agent_id])}"
     )
 
-    learner = create_learner(algorithm, spec, params)
     learner.unified_metrics = unified
     learner.require_finite = bool(scenario.get("pipeline"))
     if getattr(task, "hierarchical", False):
         learner.frozen_bank_accounting = task.bank.accounting()
-    workers = exp_cfg.get("parallel_envs", 1)
-    envs_per_worker = exp_cfg.get("envs_per_worker", 1)
-    if distributed:
-        workers = distributed.layout(workers, envs_per_worker, exp_cfg.get("torch_threads", 1))
-    total_envs = workers * envs_per_worker
-    collection_backend = exp_cfg.get("collection_backend", "process")
-    collection_device = resolve_collection_device(
-        str(distributed.device) if distributed else params.get("collection_device"),
-        learner.device, workers, envs_per_worker, collection_backend, distributed=distributed is not None)
     console.print_info(f"collection_device={collection_device}  learner_device={learner.device}  "
-                       f"workers={workers}  envs_per_worker={envs_per_worker}  environment_slots={total_envs}")
+                       f"workers={collection.workers}  envs_per_worker={collection.envs_per_worker}  "
+                       f"environment_slots={collection.slots}")
     recovery_state = None
     if resume_payload:
         recovery_state, _ = learner.resume_training(resume_payload)
@@ -298,9 +288,8 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
 
     return TrainingSetup(
         algorithm=algorithm, run_id=run_id, output_dir=output_dir, task=task, learner=learner,
-        params=params, logging_policy=logging_policy, wandb_logger=wandb_logger, workers=workers,
-        envs_per_worker=envs_per_worker, collection_backend=collection_backend,
-        collection_device=str(collection_device), recovery_state=recovery_state,
+        params=params, logging_policy=logging_policy, wandb_logger=wandb_logger,
+        collection=collection, collection_device=collection_device, recovery_state=recovery_state,
         recovery_source=resume_payload["_identity"] if resume_payload else None, backbone=backbone)
 
 
@@ -311,11 +300,10 @@ def training_provenance(setup, scenario, scenario_path, roles, distributed, cons
     task, spec = setup.task, setup.task.spec
     trainable_ids = list(roles.policy_agents)
     rl_agent_id = trainable_ids[0]
-    workers, envs_per_worker = setup.workers, setup.envs_per_worker
-    total_envs = workers * envs_per_worker
-    collection_backend, collection_device = setup.collection_backend, setup.collection_device
-    centralized = collection_backend == "centralized"
-    process_collection = total_envs > 1 or centralized or distributed is not None
+    collection = setup.collection
+    workers, envs_per_worker = collection.workers, collection.envs_per_worker
+    centralized, process_collection = collection.centralized, collection.process
+    profile = profiling_options(exp_cfg)
     counts = learner_parameter_counts(learner)
     if getattr(learner, "lora_config", None) is not None:
         trainable, total = counts["actor_trainable"], counts["actor_total"]
@@ -329,7 +317,7 @@ def training_provenance(setup, scenario, scenario_path, roles, distributed, cons
         algorithm=algorithm,
         trainable_agents=trainable_ids,
         observation_contracts=spec.observation_contracts,
-        devices=(learner.device, collection_device),
+        devices=(learner.device, setup.collection_device),
     )
     if scenario.get("protocol") == "ppo-unified-v1":
         from math import ceil
@@ -338,7 +326,7 @@ def training_provenance(setup, scenario, scenario_path, roles, distributed, cons
             integration_timestep_s=task.timestep/substeps, integration_steps_per_tick=substeps,
             decision_interval_s=task.timestep*task.action_repeat, action_repeat=task.action_repeat,
             observation_dim=spec.observation_dims[rl_agent_id], action_dim=len(spec.action_lows[rl_agent_id]),
-            slot_seeds=[(exp_cfg["seed"] + i) % 2**32 for i in range(total_envs)],
+            slot_seeds=[(exp_cfg["seed"] + i) % 2**32 for i in range(collection.slots)],
             episode_seed="SeedSequence([slot_seed, local_episode, 6]).generate_state(1)[0]")
     if learner.source_checkpoint:
         provenance["pretrained_source"] = learner.source_checkpoint
@@ -355,29 +343,23 @@ def training_provenance(setup, scenario, scenario_path, roles, distributed, cons
                               "target_modules": learner.actor.target_modules}
     if distributed:
         provenance["distributed"] = distributed.metadata()
-        provenance["distributed"].update(global_workers=exp_cfg.get("parallel_envs", 1),
+        provenance["distributed"].update(global_workers=workers * collection.world_size,
                                           workers_per_rank=workers, envs_per_worker=envs_per_worker)
     provenance["execution"] = {
         "requested_device": scenario.get("execution", {}).get("params", {}).get("device", params.get("device", "cpu")),
         "requested_collection_device": params.get("collection_device"),
-        "collection_device": str(collection_device),
+        "collection_device": setup.collection_device,
         "learner_device": str(learner.device),
-        "policy_device": str(collection_device),
+        "policy_device": setup.collection_device,
         "environment_device": "cpu",
         "rollout_storage_device": "cpu",
         "update_device": str(learner.device),
         "torch_threads": exp_cfg.get("torch_threads", 1),
         "parallel_envs": workers,
         "envs_per_worker": envs_per_worker,
-        "collection_backend": collection_backend,
-        "total_envs": total_envs,
-        "measure_services": exp_cfg.get("measure_services", False),
-        "measure_stages": exp_cfg.get("measure_stages", False),
-        "measure_cuda_sync": exp_cfg.get("measure_cuda_sync", False),
-        "profiling_detail_samples": exp_cfg.get("profiling_detail_samples", 0),
-        "measure_mpc": exp_cfg.get("measure_mpc", False),
-        "measure_hybrid": exp_cfg.get("measure_hybrid", False),
-        "profiling_warmup_updates": exp_cfg.get("profiling_warmup_updates", 1),
+        "collection_backend": collection.backend,
+        "total_envs": collection.slots,
+        **profile,
         "compile_networks": dict(learner.compilation_config),
         "compilation_cuda_graphs": False,
     }
@@ -400,17 +382,16 @@ def training_provenance(setup, scenario, scenario_path, roles, distributed, cons
         "mode": "synchronous" if process_collection else "serial",
         "num_collectors": 1 if centralized else workers,
         "envs_per_worker": envs_per_worker,
-        "num_envs": total_envs,
+        "num_envs": collection.slots,
         "environment_batch": ("ParallelEnv(SerialEnv)" if envs_per_worker > 1 else "ParallelEnv")
                              if centralized else ("SerialEnv" if envs_per_worker > 1 else "unbatched"),
         "inference": "centralized" if centralized else ("worker" if process_collection else "local"),
         "frames_per_batch": learner.frames_per_batch,
-        **({"rank_frames_per_batch": (learner.frames_per_batch + distributed.world_size - 1) // distributed.world_size,
+        **({"rank_frames_per_batch": collection.rank_frames(learner.frames_per_batch),
             "sample_targets_are_global": True} if distributed else {}),
         "learning_sample_target": learner.n_steps,
         "learning_sample_unit": "active_learner_samples",
-        "effective_frames_per_batch": ((learner.frames_per_batch + total_envs - 1)
-                                       // total_envs * total_envs),
+        "effective_frames_per_batch": collection.effective_frames(learner.frames_per_batch),
         "worker_seed_scheme": "(experiment.seed + environment_id) modulo 2**32",
         "environment_id_scheme": "worker_id * envs_per_worker + local_env_id",
         "sync": True,
@@ -419,7 +400,7 @@ def training_provenance(setup, scenario, scenario_path, roles, distributed, cons
         "use_buffers": not process_collection,
         "environment_use_buffers": centralized,
         "track_policy_version": process_collection,
-        "no_cuda_sync": not exp_cfg.get("measure_cuda_sync", False),
+        "no_cuda_sync": not profile["measure_cuda_sync"],
         "num_sub_threads": exp_cfg.get("torch_threads", 1),
     }
     if scenario.get("hierarchical", {}).get("rollout_ll_steps"):
@@ -429,7 +410,7 @@ def training_provenance(setup, scenario, scenario_path, roles, distributed, cons
     # environment, never as a Hydra override after imports have already run.
     from torchrl._utils import WEIGHT_SYNC_TIMEOUT
     provenance["collector"]["initial_weight_sync_timeout_seconds"] = WEIGHT_SYNC_TIMEOUT
-    provenance["collector"]["measure_startup"] = exp_cfg.get("measure_collector_startup", False)
+    provenance["collector"]["measure_startup"] = profile["measure_collector_startup"]
     return provenance
 
 

@@ -10,8 +10,9 @@ from scipy.stats import t
 
 from hierarchical.benchmark import digest, inventory
 from hierarchical.trace_analysis import reduce_trace, ratio
-from training.routing_export import read_traces
-from utils.characteristics import FEATURES, load_characteristics
+from training.routing_export import read_summary, read_traces
+from utils.artifacts import evaluation_rows
+from utils.characteristics import load_characteristics
 
 
 def episodes(inputs):
@@ -31,13 +32,13 @@ def episodes(inputs):
         report = json.loads(path.read_text())
         if report.get('benchmark', {}).get('skipped'):
             yield report, {}, {}, {}, path
-        for entry in report['episode_results']:
+        for entry in evaluation_rows(report):
             race = entry.get('race_record', entry)
             ref = race.get('routing_summary')
             if ref:
                 local = path.parent/'routing'/Path(ref).parent.name/'routing_summary.json'
                 source = local if local.exists() else Path(ref)
-                summary = json.loads(source.read_text())
+                summary = read_summary(source)
                 if summary['episode_id'] in seen:
                     continue
                 seen.add(summary['episode_id'])
@@ -47,7 +48,7 @@ def episodes(inputs):
                 yield report, race, {}, dict(execution_steps=h.get('trajectory', []),
                     routing_decisions=h.get('composition_trajectory', h.get('skill_trajectory', []))), path
     for path in sorted(summaries):
-        summary = json.loads(path.read_text())
+        summary = read_summary(path)
         if summary['episode_id'] not in seen:
             seen.add(summary['episode_id'])
             yield {}, summary.get('outcome', {}), summary, dict(read_traces(path)), path
@@ -58,7 +59,7 @@ def characterize(tables, meta, track):
     width = stats.get('width_m', {})
     row = dict(meta, **{k:v for k,v in stats.items() if k != 'width_m'},
                **{'width_'+k+'_m': v for k,v in width.items()})
-    for feature in FEATURES:
+    for feature in track.entries if track else ("unknown",):
         row[feature] = (100*sum(s['length_m'] for s in track.segments if s['type']==feature)/track.length
                         if track else 100.*(feature=='unknown'))
     tables['maps'].append(row)
@@ -213,7 +214,7 @@ def analyze(inputs, output, examples=2):
         collision = race.get('collision_observed')
         contacts = None
         if steps:
-            flags = np.array([r['collision'] for r in steps], bool)
+            flags = np.array([r.get('collision', False) for r in steps], bool)
             contacts = int(np.sum(flags & ~np.r_[False, flags[:-1]]))
             collision = bool(flags.any())
         # Only verified equivalent starts may be paired. Suppress deterministic reruns.

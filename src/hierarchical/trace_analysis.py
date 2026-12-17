@@ -118,6 +118,9 @@ def reduce_trace(tables, identity, steps, decisions, names, layers, track):
         exited = bool(end < len(steps) and segment and arc[end] > arc[end-1])
         context = dict(identity, visit=visit, segment=segment, feature=labels[i],
                        severity=features[i].get('severity'), steps=end-i, forward_m=distance[part].sum())
+        if identity['mode'] != 'segment' and entered:
+            tables['race_maneuvers'].append(dict(context, exited=exited, collision=bool(collision[part].any()),
+                traversal_time_s=time[end]-time[i] if exited else None))
         tables['visits'].append(dict(context, mean_speed_m_s=speed[part].mean(),
             entry_speed_m_s=speed[i] if entered else None, exit_speed_m_s=speed[end] if exited else None,
             mean_abs_lateral_m=lateral[part].mean(), collisions=collision[part].sum()))

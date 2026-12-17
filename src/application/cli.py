@@ -149,7 +149,8 @@ def main() -> None:
     if resume and (args.eval or args.checkpoint or args.pretrained_actor):
         raise ValueError("Training resume is separate from evaluation and transfer; use --resume alone")
     if args.checkpoint is None and not resume:
-        configured_checkpoint = scenario["experiment"].get("checkpoint")
+        final = (scenario.get("evaluation", {}).get("final_test") or {}) if args.eval_protocol == "final" else {}
+        configured_checkpoint = final.get("checkpoint") or scenario["experiment"].get("checkpoint")
         if configured_checkpoint is not None:
             args.checkpoint = str(resolve_scenario_relative_path(
                 configured_checkpoint, scenario_dir

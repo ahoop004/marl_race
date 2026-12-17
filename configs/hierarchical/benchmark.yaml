@@ -1,7 +1,7 @@
 # Lists of conditions form a Cartesian product. Angles are in radians.
 defaults:
   policies: all
-  modes: [lap, segment]
+  modes: [lap]
   seeds: [10042]
   speeds_m_s: [2.0]
   lateral_m: [0.0]
@@ -16,6 +16,7 @@ defaults:
   workers: 1
 profiles:
   local:
+    modes: [lap, segment]
     maps: [validation_composite_01, Budapest_map]
     segment_ids: [segment_0001]
     lap_seconds: 2

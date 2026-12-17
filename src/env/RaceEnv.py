@@ -1,6 +1,3 @@
-from functools import cache
-import logging
-import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional, Tuple, Sequence
 
@@ -20,23 +17,20 @@ from env.centerline_state import (
 )
 from env.collision_state import (
     RaceLifecycle,
-    apply_episode_termination_policy,
     normalize_episode_termination_mode,
-    update_collision_flags,
     validate_target_laps,
 )
 from env.info_builder import (
     add_episode_metadata,
     add_step_info_fields,
-    add_time_limit_info,
     build_reset_info_payloads,
     build_step_facts,
     filter_info_payloads,
 )
-from env.map_config import normalize_map_identifier, resolve_map_runtime_config, map_world_bounds
+from env.map_config import resolve_map_runtime_config, map_world_bounds
 from env.map_schedule import MapScheduler
 from env.obs_assembly import split_joint_obs
-from env.render_adapter import build_render_observations, flush_render_state
+from env.render_adapter import _load_pyglet, configure_rendering, refresh_render_observations, render_frame
 from env.spawn_manager import SpawnManager
 from env.friction import copy_friction_metadata
 from env.spaces_builder import build_action_spaces, build_observation_spaces
@@ -55,8 +49,7 @@ from env.state_buffer import (
     TerminalAgentConfig,
     TerminalVehicleController,
 )
-from env.types import AgentRaceStatus, AgentState, GlobalState, TerminalReason
-from render.render_state import RenderRuntimeState
+from env.types import AgentRaceStatus, AgentState, GlobalState
 
 # Type checking only imports (don't execute at runtime)
 if TYPE_CHECKING:
@@ -97,65 +90,6 @@ def _default_vehicle_params() -> Dict[str, float]:
     }
 
 
-@cache
-def _load_pyglet():
-    """Import the optional graphics backend only when rendering is requested."""
-    try:
-        import pyglet
-        pyglet.options["debug_gl"] = False
-        return pyglet
-    except ImportError as exc:
-        logger.warning("Rendering disabled because pyglet is unavailable: %s", exc)
-        return None
-
-
-WINDOW_W = 1000
-WINDOW_H = 800
-
-logger = logging.getLogger(__name__)
-
-
-def _parse_vehicle_colors(color_map: Mapping[str, Any]) -> Dict[str, tuple]:
-    """Convert a scenario ``vehicle_colors`` dict to normalized RGBA float tuples.
-
-    Accepted per-agent formats
-    --------------------------
-    - Hex string: ``"#e8503c"`` or ``"#e8503cff"`` (3-byte or 4-byte)
-    - RGB list/tuple: ``[0.91, 0.31, 0.23]`` (values in [0, 1])
-    - RGBA list/tuple: ``[0.91, 0.31, 0.23, 1.0]``
-
-    Returns a dict of ``{agent_id: (r, g, b, a)}`` with floats in ``[0, 1]``.
-    Malformed entries are skipped with a warning.
-    """
-    result: Dict[str, tuple] = {}
-    for aid, raw in color_map.items():
-        try:
-            result[str(aid)] = _color_to_rgba(raw)
-        except (ValueError, TypeError) as exc:
-            logger.warning("vehicle_colors: skipping agent %r — %s", aid, exc)
-    return result
-
-
-def _color_to_rgba(raw: Any) -> tuple:
-    """Convert a single color spec to a normalized (r, g, b, a) float tuple."""
-    if isinstance(raw, str):
-        # Hex string
-        s = raw.strip().lstrip("#")
-        if len(s) == 6:
-            r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
-            return (r / 255.0, g / 255.0, b / 255.0, 1.0)
-        if len(s) == 8:
-            r, g, b, a = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16), int(s[6:8], 16)
-            return (r / 255.0, g / 255.0, b / 255.0, a / 255.0)
-        raise ValueError(f"Hex color must be 6 or 8 hex digits, got {len(s)}: {raw!r}")
-    if isinstance(raw, (list, tuple)):
-        if len(raw) == 3:
-            return (float(raw[0]), float(raw[1]), float(raw[2]), 1.0)
-        if len(raw) == 4:
-            return (float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3]))
-        raise ValueError(f"Color list must have 3 (RGB) or 4 (RGBA) elements, got {len(raw)}")
-    raise TypeError(f"Unsupported color type {type(raw).__name__!r}: {raw!r}")
-
 DEFAULT_AGENT_SENSORS = (
     "lidar",
     "pose",
@@ -175,7 +109,8 @@ class RaceEnv:
         env_config = kwargs.get("env", {})
         merged = {**env_config, **kwargs}
         
-        self._configure_rendering(merged)
+        configure_rendering(self, merged)
+        self._centerline_state = CenterlineRuntimeState.from_config(merged)
         self._configure_basic_environment(merged)
         self.timestep: float = float(merged.get("timestep", 0.01))
         self._control_repeat = max(int(merged.get("action_repeat", 1)), 1)
@@ -244,10 +179,6 @@ class RaceEnv:
             self.lidar_beams = 1080
         self.lidar_range = float(merged.get("lidar_range", 12.0))
         self._lidar_beam_count = max(int(self.lidar_beams), 1)
-        self._render_state = RenderRuntimeState(
-            lidar_skip_default=max(0, int(merged.get("lidar_beams", self._lidar_beam_count)))
-        )
-
         self.lidar_dist: float = float(merged.get("lidar_dist", 0.0))
         
         self.state_buffers = StateBuffers.build(self.n_agents)
@@ -280,7 +211,8 @@ class RaceEnv:
         self.target_laps = validate_target_laps(raw_target_laps)
         self.lifecycle = RaceLifecycle(self.possible_agents, self.target_laps,
                                        finish_on_laps=bool(episode_termination.get("lap_completion", True)),
-                                       lap_finish_agents=episode_termination.get("lap_finish_agents"))
+                                       lap_finish_agents=episode_termination.get("lap_finish_agents"),
+                                       no_progress=merged.get("no_progress"))
         self.terminal_agent_config = TerminalAgentConfig.from_mapping(
             merged.get("terminal_agents")
         )
@@ -299,17 +231,10 @@ class RaceEnv:
         self._lock_speed_steps = 0
         self._locked_velocities: Dict[str, float] = {}
 
-        # Persistent collision tracking (like v1)
-        # Once an agent collides, they stay collided for the episode
-        self._collision_flags = np.zeros(self.n_agents, dtype=bool)
-        self._collision_steps = np.full(self.n_agents, -1, dtype=np.int32)
+        self.lap_counts = self.lifecycle.lap_counts
+        self.lap_times = self.lifecycle.lap_times
+        self._finish_crossed = self.lifecycle.crossings
 
-        # Compatibility views backed exclusively by the authoritative
-        # lifecycle/LapTracker contract.
-        self.lap_counts = np.zeros((self.n_agents,), dtype=np.float32)
-        self.lap_times = np.zeros((self.n_agents,), dtype=np.float32)
-
-        # initiate stuff
         self.sim = Simulator(
             self.params,
             self.n_agents,
@@ -357,8 +282,6 @@ class RaceEnv:
             lap_counting_cfg.get("count_initial_crossing_as_lap", True)
         )
         self._finish_line_data: Optional[Dict[str, Any]] = None
-        self._finish_signed_prev = None  # legacy compatibility view
-        self._finish_crossed = np.zeros((self.n_agents,), dtype=bool)
         self._lap_tracker: Optional[LapTracker] = None
         self._configure_lap_tracker(meta, map_data=map_data)
 
@@ -376,36 +299,6 @@ class RaceEnv:
             agent_ids=self.possible_agents,
         )
         self._last_centerline_facts: Dict[str, Dict[str, float]] = {}
-
-        no_progress = merged.get("no_progress") or {}
-        if not isinstance(no_progress, Mapping):
-            raise ValueError("no_progress must be a mapping")
-        self._no_progress_timeout = float(no_progress.get("timeout_s", 0.0))
-        self._no_progress_distance = float(no_progress.get("min_progress_m", 1.0))
-        if (not np.isfinite(self._no_progress_timeout) or self._no_progress_timeout < 0
-                or not np.isfinite(self._no_progress_distance) or self._no_progress_distance <= 0):
-            raise ValueError("no_progress requires timeout_s >= 0 and min_progress_m > 0")
-        self._no_progress_state = {}
-
-    def _configure_rendering(self, cfg: Mapping[str, Any]) -> None:
-        self.render_mode = cfg.get("render_mode", "human")
-        self.metadata = {"render_modes": ["human", "rgb_array"], "name": "Env"}
-        self.renderer: Optional["EnvRenderer"] = None
-        self._headless = os.environ.get("PYGLET_HEADLESS", "").strip().lower() in {"1", "true", "yes", "on"}
-        if self.render_mode == "human" and not self._headless:
-            backend = _load_pyglet()
-            self._headless = backend is None or backend.options["headless"]
-        self._collect_render_data = self.render_mode == "rgb_array" or (
-            self.render_mode == "human" and not self._headless
-        )
-
-        # Parse scenario-level vehicle color overrides from environment.rendering.vehicle_colors
-        rendering_cfg = cfg.get("rendering", {}) or {}
-        self._vehicle_colors: Dict[str, tuple] = _parse_vehicle_colors(
-            rendering_cfg.get("vehicle_colors", {}) or {}
-        )
-
-        self._centerline_state = CenterlineRuntimeState.from_config(cfg)
 
     def _configure_basic_environment(self, cfg: Mapping[str, Any]) -> None:
         self.seed = int(cfg.get("seed", 42))
@@ -451,22 +344,11 @@ class RaceEnv:
         """Agents that still require external policy actions."""
         return tuple(self.agents)
 
-    def _resolve_integrator(self, cfg: Mapping[str, Any]) -> str:
-        integrator_cfg = cfg.get("integrator", Integrator.RK4)
-        if isinstance(integrator_cfg, Integrator):
-            integrator_name = integrator_cfg.value
-        else:
-            integrator_name = str(integrator_cfg)
-        integrator_name = integrator_name.strip()
-        if integrator_name.lower() == "rk4":
-            return "RK4"
-        if integrator_name.lower() == "euler":
-            return "Euler"
-        return "RK4"
-
     @staticmethod
-    def _normalize_map_identifier(identifier: Optional[Any]) -> Optional[str]:
-        return normalize_map_identifier(identifier)
+    def _resolve_integrator(cfg: Mapping[str, Any]) -> str:
+        integrator = cfg.get("integrator", Integrator.RK4)
+        name = integrator.value if isinstance(integrator, Integrator) else str(integrator)
+        return "Euler" if name.strip().lower() == "euler" else "RK4"
 
     def _configure_map_paths(self, cfg: Mapping[str, Any], map_data: Optional[Any]) -> None:
         runtime = resolve_map_runtime_config(cfg, map_data)
@@ -593,26 +475,6 @@ class RaceEnv:
         self._invalidate_global_state_cache()
         self.state_buffers.update(obs_dict, advance_history=advance_history)
 
-    def _refresh_render_observations(self, obs: Dict[str, Dict[str, Any]]) -> None:
-        if not self._collect_render_data:
-            self._render_state.render_obs = None
-            return
-        self._render_state.render_obs = build_render_observations(
-            [aid for aid in self.agents if self.sim.collidable_mask[self._agent_id_to_index[aid]]],
-            obs,
-            agent_index=self._agent_id_to_index,
-            agent_target_index=self._agent_target_index,
-            poses_x=self.poses_x,
-            poses_y=self.poses_y,
-            poses_theta=self.poses_theta,
-            linear_vels_x=self.linear_vels_x_curr,
-            linear_vels_y=self.linear_vels_y_curr,
-            lap_times=self.lap_times,
-            lap_counts=self.lap_counts,
-            collisions=self.collisions,
-            render_state=self._render_state,
-        )
-
     def update_render_wrapped_observations(self, wrapped: Mapping[str, np.ndarray]) -> None:
         self._render_state.set_wrapped_observations(wrapped)
 
@@ -688,20 +550,13 @@ class RaceEnv:
         self._elapsed_steps = 0
         self.current_time = 0.0
 
-        # Reset persistent collision tracking
-        self._collision_flags.fill(False)
-        self._collision_steps.fill(-1)
         self.lifecycle.reset()
         self._terminal_controller.reset()
-
-        self.lap_counts.fill(0.0)
-        self.lap_times.fill(0.0)
         self.state_buffers.reset()
         self._render_state.reset_episode()
         self._spawn_manager.reset_episode()
         self._last_centerline_facts = {}
         self._centerline_progress_tracker.reset()
-        self._no_progress_state = {aid: [0.0, 0.0, 0.0] for aid in self.possible_agents}
         for agent_id in self.possible_agents:
             self._track_preview_last_indices[agent_id] = -1
         # Zero is the defined pre-episode reference, so the first command has
@@ -750,7 +605,8 @@ class RaceEnv:
                 self._last_control_commands[index] = car.control_reference
         obs = self._split_obs(obs_joint)
         self._update_state(obs_joint)
-        self._reset_finish_line_tracking()
+        if self._lap_tracker is not None:
+            self._lap_tracker.reset(self.poses_x, self.poses_y)
 
         infos = build_reset_info_payloads(
             agent_ids=self.agents,
@@ -766,7 +622,7 @@ class RaceEnv:
         self._update_centerline_observation_facts(infos)
         self._attach_physics_metadata(infos)
         self._attach_central_state(obs)
-        self._refresh_render_observations(obs)
+        refresh_render_observations(self, obs)
         return obs, infos
 
     def step(self, actions: Dict[str, np.ndarray]):
@@ -825,82 +681,15 @@ class RaceEnv:
             )
         else:
             self.lifecycle.begin_step()
-            lap_crossings = {aid: False for aid in self.possible_agents}
-        self._sync_lifecycle_lap_views(lap_crossings)
-        # simple per-step reward (customize as needed)
-        rewards = {aid: float(self.timestep * 0.0) for aid in self.agents}
-
-        boundary_events = {aid for aid in active_before_step
-                           if infos[aid].get("track_limits", {}).get("exceeded")}
-        if self.track_limits_enabled and self.terminate_on_track_boundary:
-            for aid in boundary_events:
-                self.lifecycle.record_track_boundary(aid, step=self._elapsed_steps)
-
-        # terminations/truncations
-        collisions = obs_joint["collisions"]
-
-        update_collision_flags(
-            self.possible_agents,
-            collisions,
-            self._collision_flags,
-            self._collision_steps,
-            self._elapsed_steps,
-        )
-        collision_array = np.asarray(collisions)
-        for idx, agent_id in enumerate(self.possible_agents):
-            if agent_id not in active_before_step:
-                continue
-            collision_event = idx < collision_array.size and bool(collision_array[idx])
-            if collision_event and self.terminate_on_collision.get(agent_id, True):
-                self.lifecycle.record_collision(agent_id, step=self._elapsed_steps)
-        for aid in boundary_events:
-            infos[aid]["boundary_event"] = True
-
-        trunc_flag = self.max_steps > 0 and self._elapsed_steps + 1 >= self.max_steps
-        no_progress_stop = False
-        if self._no_progress_timeout > 0:
-            if not self.centerline_features_enabled or self.centerline_track_length <= 0:
-                raise ValueError("no_progress requires centerline features and a valid centerline")
-            active = set(self.lifecycle.active_agents)
-            relevant = active.intersection(self.trainable_agents) or active
-            for aid in active:
-                state = self._no_progress_state[aid]
-                # Signed, wrap-corrected distance; reversing and retracing cannot reset the timer.
-                state[0] += infos[aid]["centerline"]["progress_delta"] * self.centerline_track_length
-                if state[0] >= state[1] + self._no_progress_distance:
-                    state[1] = state[0]
-                    state[2] = self.current_time
-            no_progress_stop = bool(relevant) and all(
-                self.current_time - self._no_progress_state[aid][2] + 1e-9
-                >= self._no_progress_timeout for aid in relevant)
-        if trunc_flag or no_progress_stop:
-            self.lifecycle.truncate_active(
-                step=self._elapsed_steps,
-                reason=TerminalReason.TIME_LIMIT if trunc_flag else TerminalReason.NO_PROGRESS)
-
-        terminations = {
-            aid: self.lifecycle.records[aid].status
-            in {AgentRaceStatus.FINISHED, AgentRaceStatus.CRASHED}
-            for aid in self.possible_agents
-        }
-        truncations = {
-            aid: self.lifecycle.records[aid].status is AgentRaceStatus.TRUNCATED
-            for aid in self.possible_agents
-        }
-
-        if self.episode_termination_mode == "all_agents":
-            self.episode_done = self.lifecycle.episode_done
-        else:
-            # Preserve the historical early-ending policies for existing
-            # scenarios. P8 race scenarios explicitly use ``all_agents``.
-            terminations, self.episode_done = apply_episode_termination_policy(
-                terminations,
-                truncations,
-                active_agents=active_before_step,
-                possible_agents=self.possible_agents,
-                trainable_agents=self.trainable_agents,
-                mode=self.episode_termination_mode,
-            )
+            lap_crossings = {}
+        rewards = dict.fromkeys(active_before_step, 0.0)
+        collision_array = np.asarray(obs_joint["collisions"])
+        terminations, truncations, self.episode_done = self.lifecycle.resolve_step(
+            active_before_step, infos, lap_crossings, collision_array, step=self._elapsed_steps,
+            time=self.current_time, max_steps=self.max_steps, trainable=self.trainable_agents,
+            terminate_boundary=self.track_limits_enabled and self.terminate_on_track_boundary,
+            terminate_collision=self.terminate_on_collision, mode=self.episode_termination_mode,
+            track_length=self.centerline_track_length if self.centerline_features_enabled else 0.)
 
         for aid in active_before_step:
             record = self.lifecycle.records[aid]
@@ -931,12 +720,7 @@ class RaceEnv:
                 c, s = np.cos(facts["heading_error"]), np.sin(facts["heading_error"])
                 facts["vs"], facts["vd"] = vx * c - vy * s, vx * s + vy * c
             self._inject_frenet_neighbors(infos)
-        add_time_limit_info(infos, truncations=truncations)
-        for aid, info in infos.items():
-            if self.lifecycle.records[aid].terminal_reason is TerminalReason.NO_PROGRESS:
-                info["time_limit"] = False
-                info["idle_truncation"] = True
-        self._inject_finish_line_info(infos)
+        inject_finish_line_info(self._finish_line_data, self._finish_crossed, agent_index, infos)
         add_episode_metadata(
             infos,
             map_bundle=self._map_bundle_active,
@@ -948,9 +732,7 @@ class RaceEnv:
             infos,
             possible_agents=self.possible_agents,
             agent_target_index=self._agent_target_index,
-            collision_flags=self._collision_flags,
             collision_events=collision_array,
-            finish_crossed=self._finish_crossed,
             lifecycle_records=self.lifecycle.records,
             locked_velocities=self._locked_velocities,
             lock_speed_steps=self._lock_speed_steps,
@@ -959,7 +741,7 @@ class RaceEnv:
 
         # Assemble once from the resolved terminal state and updated lap facts.
         obs = self._split_obs(obs_joint, post_step=True)
-        self._refresh_render_observations(obs)
+        refresh_render_observations(self, obs)
 
         infos = filter_info_payloads(infos, info_level=self.info_level)
         self._attach_physics_metadata(infos)
@@ -967,9 +749,7 @@ class RaceEnv:
         # Advance and cull before freezing the authoritative post-step state so
         # active masks agree with the public environment state returned here.
         self._elapsed_steps += 1
-        self.agents = list(self.lifecycle.active_agents)
-        if self.episode_done:
-            self.agents = []
+        self.agents = [] if self.episode_done else list(self.lifecycle.active_agents)
         self._attach_central_state(obs)
         post_step_global_state = self.get_global_state()
         self.last_step_facts = build_step_facts(
@@ -979,7 +759,7 @@ class RaceEnv:
                 for agent_id in self.possible_agents
             },
             global_state=post_step_global_state,
-            collision_flags=self._collision_flags,
+            collision_flags=self.lifecycle.collisions,
             terminations=terminations,
             truncations=truncations,
             infos=infos,
@@ -1039,29 +819,6 @@ class RaceEnv:
             "count_initial_crossing_as_lap": self._count_initial_crossing_as_lap,
         }
 
-    def _sync_lifecycle_lap_views(self, crossings: Mapping[str, bool]) -> None:
-        for idx, agent_id in enumerate(self.possible_agents):
-            record = self.lifecycle.records[agent_id]
-            self.lap_counts[idx] = float(record.lap_count)
-            self._finish_crossed[idx] = bool(crossings.get(agent_id, False))
-            if self._finish_crossed[idx]:
-                self.lap_times[idx] = float(self.current_time)
-
-    def _reset_finish_line_tracking(self) -> None:
-        if self._lap_tracker is not None:
-            self._lap_tracker.reset(self.poses_x, self.poses_y)
-        else:
-            self.lifecycle.reset()
-        self._sync_lifecycle_lap_views({})
-
-    def _inject_finish_line_info(self, infos: Mapping[str, Dict[str, Any]]) -> None:
-        inject_finish_line_info(
-            self._finish_line_data,
-            self._finish_crossed,
-            self._agent_id_to_index,
-            infos,
-        )
-
     def update_map(self, map_path: str, map_ext: str) -> None:
         """Hot-swap the map at runtime (public API, legacy compatible).
 
@@ -1076,59 +833,9 @@ class RaceEnv:
         self.sim.update_params(params, agent_idx=index)
 
     def render(self):
-        assert self.render_mode in ["human", "rgb_array"]
-
-        if self._headless and self.render_mode == "human":
-            # Nothing to do when headless; keep API contract intact.
-            return None
-
-        pyglet = _load_pyglet()
-        if pyglet is None:
-            return None
-
-        self._collect_render_data = True
-
-        if self.renderer is None:
-            # Lazy import to avoid pyglet initialization when rendering disabled
-            from render import EnvRenderer
-
-            self.renderer = EnvRenderer(WINDOW_W, WINDOW_H,
-                                        lidar_fov=4.7,
-                                        max_range=30.0,
-                                        lidar_offset=self.lidar_dist)
-            # Apply scenario-configurable vehicle color overrides
-            if self._vehicle_colors:
-                self.renderer.set_agent_colors(self._vehicle_colors)
-            # use self.map_path (without extension) and self.map_ext
-            self.renderer.update_map(
-                str(self.map_path.with_suffix("")),
-                self.map_ext,
-                map_meta=self.map_meta,
-                map_image_path=self.map_image_path,
-                centerline_points=(
-                    self._centerline_state.render_points
-                    if self._centerline_state.render_enabled
-                    else None
-                ),
-                centerline_connect=self.centerline_render_connect,
-            )
-
-        # Apply pending resizes before update_obs centers the camera on the car.
-        self.renderer.dispatch_events()
-        flush_render_state(self.renderer, self._render_state)
-        self.renderer.on_draw()
-        self.renderer.flip()
-
-        if self.render_mode == "rgb_array":
-            buf = pyglet.image.get_buffer_manager().get_color_buffer()
-            w, h = buf.width, buf.height
-            img = buf.get_image_data()
-            # Pyglet's RGBA -> RGB conversion uses a regex for every pixel.
-            # Read the color buffer's native layout and let NumPy drop alpha
-            # and flip bottom-up OpenGL rows into a detached RGB frame.
-            data = img.get_data("RGBA", w * 4)
-            frame = np.frombuffer(data, dtype=np.uint8).reshape(h, w, 4)[::-1, :, :3].copy()
-            return frame
+        assert self.render_mode in ("human", "rgb_array")
+        if not (self._headless and self.render_mode == "human"):
+            return render_frame(self, _load_pyglet())
 
     def add_render_callback(self, callback: Callable[["EnvRenderer"], None]) -> None:
         if not callable(callback):
@@ -1137,9 +844,6 @@ class RaceEnv:
 
     def clear_render_callbacks(self) -> None:
         self._render_state.callbacks.clear()
-
-    def _build_render_centerline_points(self) -> Optional[np.ndarray]:
-        return self._centerline_state.build_render_points()
 
     def _update_renderer_centerline(self) -> None:
         apply_centerline_to_renderer(self.renderer, self._centerline_state)
@@ -1243,35 +947,11 @@ class RaceEnv:
         self.angular_vels_curr = buffers.angular_vels_curr
 
     def _central_state_tensor(self, joint: Dict[str, np.ndarray]) -> np.ndarray:
-        physical = central_state_tensor(
-            joint,
-            n_agents=self.n_agents,
-            central_state_keys=self._central_state_keys,
-        )
-        lifecycle = getattr(self, "lifecycle", None)
-        if lifecycle is None:
-            active = np.ones(self.n_agents, dtype=np.float32)
-            terminal = np.zeros((3, self.n_agents), dtype=np.float32)
-            lap_progress = np.zeros(self.n_agents, dtype=np.float32)
-        else:
-            statuses = [lifecycle.records[aid].status for aid in self.possible_agents]
-            active = np.asarray([s == AgentRaceStatus.ACTIVE for s in statuses], dtype=np.float32)
-            terminal = np.asarray(
-                [[s == wanted for s in statuses] for wanted in (
-                    AgentRaceStatus.FINISHED,
-                    AgentRaceStatus.CRASHED,
-                    AgentRaceStatus.TRUNCATED,
-                )],
-                dtype=np.float32,
-            )
-            lap_progress = np.asarray(
-                [
-                    min(lifecycle.records[aid].lap_count / self.target_laps, 1.0)
-                    for aid in self.possible_agents
-                ],
-                dtype=np.float32,
-            )
-
+        physical = central_state_tensor(joint, n_agents=self.n_agents, central_state_keys=self._central_state_keys)
+        records = [self.lifecycle.records[aid] for aid in self.possible_agents]
+        statuses = (AgentRaceStatus.ACTIVE, AgentRaceStatus.FINISHED, AgentRaceStatus.CRASHED, AgentRaceStatus.TRUNCATED)
+        masks = np.asarray([[r.status is status for r in records] for status in statuses], dtype=np.float32)
+        lap_progress = np.asarray([min(r.lap_count / self.target_laps, 1.) for r in records], dtype=np.float32)
         centerline = np.zeros(
             (len(_CENTERLINE_GLOBAL_STATE_KEYS), self.n_agents), dtype=np.float32
         )
@@ -1286,11 +966,7 @@ class RaceEnv:
                     value if np.isfinite(value) else 0.0
                 )
 
-        return np.concatenate(
-            (physical, active, *terminal, lap_progress, *centerline)
-        ).astype(
-            np.float32, copy=False
-        )
+        return np.concatenate((physical, *masks, lap_progress, *centerline)).astype(np.float32, copy=False)
 
     def _attach_central_state(self, obs: Dict[str, Dict[str, np.ndarray]]) -> None:
         # Observations stay writable without exposing the immutable snapshot.
@@ -1311,7 +987,7 @@ class RaceEnv:
             linear_vels_x=self.linear_vels_x_curr,
             linear_vels_y=self.linear_vels_y_curr,
             angular_vels=self.angular_vels_curr,
-            collision_flags=self._collision_flags,
+            collision_flags=self.lifecycle.collisions,
             lap_counts=self.lap_counts,
             lap_times=self.lap_times,
             finish_crossed=self._finish_crossed,
@@ -1387,7 +1063,7 @@ class RaceEnv:
         }
         self._update_centerline_observation_facts(centerline_infos)
         self._attach_central_state(obs)
-        self._refresh_render_observations(obs)
+        refresh_render_observations(self, obs)
         return obs
 
     # helper: joint->per-agent dicts expected by PZ Parallel API
