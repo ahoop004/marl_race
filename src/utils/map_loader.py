@@ -2,14 +2,58 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
-from typing import Dict, Any, Tuple, MutableMapping, Optional
+from typing import Dict, Any, Tuple, Optional
+from weakref import WeakValueDictionary
 import csv
 import math
 
 import numpy as np
 import yaml
 from PIL import Image
+
+
+def load_map_yaml(source: str | bytes) -> Any:
+    """Parse map metadata using the available safe YAML parser."""
+    return yaml.load(source, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+
+
+def resolve_bundle_yaml(map_dir: Path, bundle: str) -> Path:
+    bundle_str = str(bundle).strip()
+    if not bundle_str:
+        raise ValueError("map bundle identifier cannot be empty")
+
+    candidate_path = Path(bundle_str)
+    resolved = candidate_path if candidate_path.is_absolute() else (map_dir / candidate_path).resolve()
+    if resolved.is_file():
+        return resolved
+
+    yaml_with_suffix = resolved.with_suffix(".yaml")
+    if yaml_with_suffix.is_file():
+        return yaml_with_suffix
+
+    if candidate_path.is_absolute():
+        raise FileNotFoundError(f"Map YAML not found for bundle '{bundle_str}': {resolved}")
+
+    if resolved.is_dir():
+        yaml_files = sorted(resolved.glob("*.yaml"))
+        if yaml_files:
+            return yaml_files[0].resolve()
+
+    search_name = candidate_path.name
+    matches = sorted(map_dir.rglob(f"{search_name}.yaml"))
+    if matches:
+        return matches[0].resolve()
+
+    raise FileNotFoundError(f"Map YAML not found for bundle '{bundle_str}' within {map_dir}")
+
+
+def relative_yaml_name(map_dir: Path, yaml_path: Path) -> str:
+    try:
+        return yaml_path.relative_to(map_dir).as_posix()
+    except ValueError:
+        return str(yaml_path)
 
 
 def resolve_map_asset_paths(map_dir: Path, yaml_path: Path, metadata: Dict, env_cfg: Dict) -> Dict[str, Path]:
@@ -81,6 +125,43 @@ def parse_surface_metadata(value: Any) -> Optional[Dict[str, Any]]:
     return result
 
 
+_Revision = tuple[int, int, int, int]
+
+
+def _revision(path: Path) -> _Revision:
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+class _Raster:
+    """Share image-derived arrays only. Geometry and metadata stay loader-local."""
+
+    def __init__(self, path: Path, revision: _Revision):
+        self.path = path
+        self.revision = revision
+        with Image.open(path) as image, image.convert("L") as converted:
+            self.size = converted.size
+            self.gray = np.asarray(converted, dtype=np.uint8)
+        self.gray.setflags(write=False)
+        self.occupancies: dict[tuple[int, bool], tuple[np.ndarray, dict[float, np.ndarray]]] = {}
+
+    @cached_property
+    def default_threshold(self) -> int:
+        return 200 if self.gray.mean() > 127 else 127
+
+    def occupancy(self, threshold, inverted):
+        key = (self.default_threshold if threshold is None else int(threshold), inverted)
+        if key not in self.occupancies:
+            mask = self.gray < key[0] if inverted else self.gray >= key[0]
+            mask.setflags(write=False)
+            self.occupancies[key] = mask, {}
+        return self.occupancies[key]
+
+
+# Loaders and live MapData own the arrays. The process index never pins old maps.
+_rasters: WeakValueDictionary[tuple[Path, _Revision], _Raster] = WeakValueDictionary()
+
+
 @dataclass
 class MapData:
     metadata: Dict[str, Any]
@@ -94,6 +175,7 @@ class MapData:
     walls: Optional[Dict[int, np.ndarray]] = None
     spawn_points: Dict[str, np.ndarray] = field(default_factory=dict)
     distance_transforms: Dict[float, np.ndarray] = field(default_factory=dict, repr=False)
+    _raster: _Raster | None = field(default=None, repr=False, compare=False)
 
 
 class MapLoader:
@@ -101,7 +183,7 @@ class MapLoader:
 
     def __init__(self, base_dir: Path | None = None) -> None:
         self.base_dir = base_dir or Path.cwd()
-        self._cache: MutableMapping[tuple[str, str], _CachedMap] = {}
+        self._cache: dict[Path, _CachedMap] = {}
 
     def _resolve_path(self, path: Path) -> Path:
         return path if path.is_absolute() else (self.base_dir / path).resolve()
@@ -119,8 +201,8 @@ class MapLoader:
             candidate = bundle_value if bundle_value is not None else map_value
             if candidate is None:
                 raise ValueError("env configuration must define a 'map' bundle or explicit 'map_yaml'")
-            map_yaml_path = self._resolve_bundle_yaml(map_dir, candidate)
-            map_yaml_name = self._relative_yaml_name(map_dir, map_yaml_path)
+            map_yaml_path = resolve_bundle_yaml(map_dir, candidate)
+            map_yaml_name = relative_yaml_name(map_dir, map_yaml_path)
             env_cfg["map_yaml"] = map_yaml_name
             env_cfg["map"] = map_yaml_name
             env_cfg["map_bundle"] = str(candidate)
@@ -133,86 +215,45 @@ class MapLoader:
         if not map_yaml_path.is_file():
             raise FileNotFoundError(f"Map YAML not found: {map_yaml_path}")
 
-        cache_key = (str(map_dir), str(map_yaml_name))
-        cached = self._cache.get(cache_key)
-
-        yaml_mtime = map_yaml_path.stat().st_mtime_ns
-
-        if cached is None or cached.yaml_mtime != yaml_mtime:
-            with map_yaml_path.open("r") as yaml_file:
-                metadata = yaml.safe_load(yaml_file)
+        cached = self._cache.get(map_yaml_path)
+        revision = _revision(map_yaml_path)
+        if cached is None or cached.yaml_revision != revision:
+            metadata = load_map_yaml(map_yaml_path.read_bytes())
             if not isinstance(metadata, dict):
                 raise TypeError(f"Map YAML must define a mapping at root: {map_yaml_path}")
-            metadata = dict(metadata)
-            spawn_points = self._parse_spawn_points(metadata)
-        else:
-            metadata = cached.metadata
-            spawn_points = cached.spawn_points
+            cached = _CachedMap(metadata, revision, self._parse_spawn_points(metadata))
+            self._cache[map_yaml_path] = cached
 
-        asset_paths = resolve_map_asset_paths(map_dir, map_yaml_path, metadata, env_cfg)
+        asset_paths = resolve_map_asset_paths(map_dir, map_yaml_path, cached.metadata, env_cfg)
         image_path = asset_paths["image"]
-
-        if not image_path.exists():
+        if not image_path.is_file():
             raise FileNotFoundError(f"Map image not found: {image_path}")
 
-        image_mtime = image_path.stat().st_mtime_ns
-
-        if (
-            cached is None
-            or cached.yaml_mtime != yaml_mtime
-            or cached.image_mtime != image_mtime
-            or cached.image_path != image_path
-        ):
-            with Image.open(image_path) as image:
-                converted = image.convert("L")
-                try:
-                    image_size = converted.size
-                    gray = np.asarray(converted, dtype=np.uint8)
-                finally:
-                    converted.close()
-            gray.setflags(write=False)
-            cached = _CachedMap(
-                metadata=metadata,
-                image_path=image_path,
-                image_size=image_size,
-                yaml_path=map_yaml_path,
-                yaml_mtime=yaml_mtime,
-                image_mtime=image_mtime,
-                grayscale=gray,
-                spawn_points=spawn_points,
-            )
-            self._cache[cache_key] = cached
-        threshold = env_cfg.get("track_threshold")
-        gray_source = cached.grayscale
-        if threshold is None:
-            threshold = 200 if gray_source.mean() > 127 else 127
-        invert = bool(env_cfg.get("track_inverted", False))
-        mask_key = (int(threshold), invert)
-        track_mask = cached.track_masks.get(mask_key)
-        if track_mask is None:
-            mask = gray_source >= mask_key[0]
-            if invert:
-                mask = ~mask
-            mask.setflags(write=False)
-            cached.track_masks[mask_key] = mask
-            track_mask = mask
+        image_revision = _revision(image_path)
+        raster = cached.raster
+        if raster is None or raster.path != image_path or raster.revision != image_revision:
+            key = (image_path, image_revision)
+            raster = _rasters.get(key)
+            if raster is None:
+                raster = _rasters.setdefault(key, _Raster(*key))
+            cached.raster = raster
+        track_mask, transforms = raster.occupancy(
+            env_cfg.get("track_threshold"), bool(env_cfg.get("track_inverted", False))
+        )
 
         metadata_view = dict(cached.metadata)
         if "surface" in metadata_view:
             metadata_view["surface"] = parse_surface_metadata(metadata_view["surface"])
 
-        if cached.spawn_points is not spawn_points:
-            cached.spawn_points = spawn_points
-
         centerline_path = asset_paths.get("centerline")
 
         centerline: Optional[np.ndarray] = None
         if centerline_path is not None:
-            cl_mtime = centerline_path.stat().st_mtime_ns
+            cl_revision = _revision(centerline_path)
             cached_cl = cached.centerline
             if (
                 cached.centerline_path != centerline_path
-                or cached.centerline_mtime != cl_mtime
+                or cached.centerline_revision != cl_revision
                 or cached_cl is None
             ):
                 centerline = self._load_centerline(centerline_path)
@@ -220,7 +261,7 @@ class MapLoader:
                     centerline.setflags(write=False)
                 cached.centerline = centerline
                 cached.centerline_path = centerline_path
-                cached.centerline_mtime = cl_mtime
+                cached.centerline_revision = cl_revision
             else:
                 centerline = cached_cl
 
@@ -228,81 +269,34 @@ class MapLoader:
         walls: Optional[Dict[int, np.ndarray]] = None
 
         if walls_path is not None:
-            wl_mtime = walls_path.stat().st_mtime_ns
+            wl_revision = _revision(walls_path)
             cached_walls = cached.walls
             if (
                 cached.walls_path != walls_path
-                or cached.walls_mtime != wl_mtime
+                or cached.walls_revision != wl_revision
                 or cached_walls is None
             ):
                 walls = self._load_walls(walls_path)
                 cached.walls = walls
                 cached.walls_path = walls_path
-                cached.walls_mtime = wl_mtime
+                cached.walls_revision = wl_revision
             else:
                 walls = cached_walls
 
         return MapData(
             metadata=metadata_view,
-            image_path=cached.image_path,
-            image_size=cached.image_size,
-            yaml_path=cached.yaml_path,
+            image_path=raster.path,
+            image_size=raster.size,
+            yaml_path=map_yaml_path,
             track_mask=track_mask,
-            distance_transforms=cached.distance_transforms.setdefault(mask_key, {}),
+            distance_transforms=transforms,
+            _raster=raster,
             centerline_path=centerline_path,
             centerline=centerline,
             walls_path=walls_path,
             walls=walls,
             spawn_points={name: value.copy() for name, value in cached.spawn_points.items()},
         )
-
-    def _resolve_bundle_yaml(self, map_dir: Path, bundle: Any) -> Path:
-        bundle_str = str(bundle).strip()
-        if not bundle_str:
-            raise ValueError("map bundle identifier cannot be empty")
-
-        candidate_path = Path(bundle_str)
-        # Absolute reference
-        if candidate_path.is_absolute():
-            resolved = candidate_path
-            if resolved.is_file():
-                return resolved
-            if resolved.with_suffix(".yaml").is_file():
-                return resolved.with_suffix(".yaml")
-            raise FileNotFoundError(f"Map YAML not found for bundle '{bundle_str}': {resolved}")
-
-        # Relative explicit path (with extension or nested directories)
-        if candidate_path.suffix:
-            resolved = (map_dir / candidate_path).resolve()
-            if resolved.is_file():
-                return resolved
-
-        resolved = (map_dir / candidate_path).resolve()
-        if resolved.is_file():
-            return resolved
-
-        yaml_with_suffix = resolved.with_suffix(".yaml")
-        if yaml_with_suffix.is_file():
-            return yaml_with_suffix
-
-        if resolved.is_dir():
-            yaml_files = sorted(resolved.glob("*.yaml"))
-            if yaml_files:
-                return yaml_files[0].resolve()
-
-        search_name = candidate_path.name
-        matches = sorted(map_dir.rglob(f"{search_name}.yaml"))
-        if matches:
-            return matches[0].resolve()
-
-        raise FileNotFoundError(f"Map YAML not found for bundle '{bundle_str}' within {map_dir}")
-
-    @staticmethod
-    def _relative_yaml_name(map_dir: Path, yaml_path: Path) -> str:
-        try:
-            return yaml_path.relative_to(map_dir).as_posix()
-        except ValueError:
-            return str(yaml_path)
 
     @staticmethod
     def _load_centerline(path: Path) -> np.ndarray:
@@ -383,18 +377,12 @@ class MapLoader:
 @dataclass
 class _CachedMap:
     metadata: Dict[str, Any]
-    image_path: Path
-    image_size: Tuple[int, int]
-    yaml_path: Path
-    yaml_mtime: int
-    image_mtime: int
-    grayscale: np.ndarray
-    track_masks: Dict[tuple[int, bool], np.ndarray] = field(default_factory=dict)
-    distance_transforms: Dict[tuple[int, bool], Dict[float, np.ndarray]] = field(default_factory=dict)
+    yaml_revision: _Revision
+    spawn_points: Dict[str, np.ndarray]
+    raster: _Raster | None = None
     centerline_path: Optional[Path] = None
-    centerline_mtime: Optional[int] = None
+    centerline_revision: Optional[_Revision] = None
     centerline: Optional[np.ndarray] = None
     walls_path: Optional[Path] = None
-    walls_mtime: Optional[int] = None
+    walls_revision: Optional[_Revision] = None
     walls: Optional[Dict[int, np.ndarray]] = None
-    spawn_points: Dict[str, np.ndarray] = field(default_factory=dict)

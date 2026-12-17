@@ -1,5 +1,4 @@
 """Build isolated checkpoint selection tasks without disturbing training RNGs."""
-from copy import deepcopy
 import fcntl
 import json
 from multiprocessing import get_context
@@ -10,7 +9,7 @@ import time
 import traceback
 
 from adapters.rewards import RewardMapping
-from training.evaluation_config import resolve_evaluation_protocol
+from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol
 from core.task_builder import create_race_task
 from training.algorithms import check_evaluation_spec
 from training.runtime import preserve_random_state, seed_process
@@ -18,16 +17,7 @@ from training.runtime import preserve_random_state, seed_process
 
 def create_selection_evaluator(algorithm, scenario, scenario_dir, training_spec, params):
     protocol = resolve_evaluation_protocol(scenario, "selection")
-    evaluation = deepcopy(scenario)
-    if scenario.get("protocol") == "ppo-unified-v1":
-        evaluation["environment"]["epoch_shuffle"] = False
-    evaluation["experiment"]["seed"] = protocol["seed"]
-    evaluation["environment"]["max_steps"] = protocol["max_steps"]
-    evaluation.setdefault("evaluation", {})["max_steps"] = protocol["max_steps"]
-    if scenario["experiment"].get("async_evaluation") and "map_bundles" in protocol:
-        evaluation["environment"]["map_bundles_eval"] = protocol["map_bundles"]
-    if "target_laps" in protocol:
-        evaluation["evaluation"]["target_laps"] = protocol["target_laps"]
+    evaluation = evaluation_scenario(scenario, protocol)
     with preserve_random_state():
         seed_process(protocol["seed"])
         task = create_race_task(evaluation, scenario_dir=scenario_dir, mode="eval")

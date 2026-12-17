@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from application.checkpoints import resolve_checkpoint_path, validate_resume_experiment
+from application.checkpoints import normalize_resume_budget, resolve_checkpoint_path, validate_resume_experiment
 from agents.common.checkpoints import read_checkpoint
 from core.task_builder import create_race_task
 from core.run_id import resolve_run_id, set_run_id_env
@@ -46,7 +46,7 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         if required > available:
             raise ValueError(f"Parallel evaluation layout requires {required} CPUs, only {available} available")
     total_steps = exp_cfg.get("total_steps")
-    episodes = 0 if total_steps is not None else int(exp_cfg.get("episodes", 1000))
+    training_episodes = 0 if total_steps is not None else int(exp_cfg.get("episodes", 1000))
     env_cfg = scenario["environment"]
     trainable_ids = list(roles.policy_agents)
     unified = scenario.get("protocol") == "ppo-unified-v1"
@@ -92,13 +92,17 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
             from agents.common.checkpoints import WORKER_RESUME_BOUNDARY
             if training.get("boundary") != WORKER_RESUME_BOUNDARY:
                 raise ValueError("Unified recovery requires a checkpoint with worker streams")
-        if (unified and not scenario.get("continual") and total_steps > training["budget"]["total_steps"]
-                and scenario["training_defaults"]["lr_schedule"] == "constant"):
-            training["budget"]["total_steps"] = total_steps
+            if not isinstance(training.get("budget"), dict):
+                raise ValueError("Unified recovery requires a saved training budget")
         if "budget" in training:
             from utils.torch_io import validate_checkpoint_compatibility
+            training["budget"] = normalize_resume_budget(
+                training["budget"], resume_payload["metadata"]["configuration"])
+            if (unified and not scenario.get("continual") and total_steps > training["budget"]["total_steps"]
+                    and scenario["training_defaults"]["lr_schedule"] == "constant"):
+                training["budget"]["total_steps"] = total_steps
             validate_checkpoint_compatibility(training["budget"], {
-                "total_steps": total_steps, "n_episodes": episodes})
+                "total_steps": total_steps, "n_episodes": training_episodes})
         saved = training.get("distributed")
         if bool(saved) != bool(distributed):
             raise ValueError("Recovery must retain distributed execution mode; use transfer to change mode")
@@ -435,9 +439,6 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
                 resources.callback(background.close)
                 evaluator = None
                 validation_episodes = resolve_evaluation_protocol(scenario, "selection")["episodes"]
-                if not phase and not pipeline:
-                    # Preserve the historical budget field in pre-Phase 2 snapshots.
-                    episodes = validation_episodes
                 console.print_info(f"Selection evaluation: {validation_episodes} fixed-seed races in a background process "
                                    f"with policy inference on {device}")
             else:
@@ -490,13 +491,12 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
             selection.on_checkpoint_boundary()
         recovery_checkpoint._save(Path(output_dir) / "initial.pt", resumable=True)
         recovery_checkpoint._save(Path(output_dir) / "latest.pt", resumable=True)
-    budget = f"{total_steps} joint environment decisions" if total_steps is not None else f"{episodes} episodes"
+    budget = f"{total_steps} joint environment decisions" if total_steps is not None else f"{training_episodes} episodes"
     console.print_info(f"Starting {algorithm.upper()} training for {budget}")
-    options = {"total_steps": total_steps} if total_steps is not None else {}
     if continual_enabled:
         trainer.continual.run(trainer)
     else:
-        trainer.train(episodes, **options)
+        trainer.train(training_episodes, total_steps=total_steps)
     if unified and trainer.checkpoint_ready:
         recovery_checkpoint._save(Path(output_dir) / "latest.pt", resumable=True)
     if primary and (trainer.measure_services or trainer.measure_stages or trainer.measure_mpc or trainer.measure_hybrid

@@ -496,9 +496,7 @@ class ScanSimulator2D(object):
         self.orig_s = np.sin(self.origin[2])
         self.orig_c = np.cos(self.origin[2])
 
-        # get the distance transform
-        # This cache belongs to one processed occupancy mask. The loader replaces
-        # it when image/YAML sources or threshold/inversion settings change.
+        # Maps sharing a processed image can use the same transform at this resolution.
         self.dt = map_data.distance_transforms.get(resolution)
         if self.dt is None:
             self.dt = get_dt(self.map_img, resolution)

@@ -16,6 +16,7 @@ from tasks import RaceTask
 from training.evaluation import run_evaluation_episode
 from training.mappo_evaluator import DeterministicMAPPOEvaluator
 from training.ppo_evaluator import DeterministicPPOEvaluator
+from training.runtime import preserve_random_state
 from test_race_task import ScriptedEnv, TickReward, make_task
 from wrappers.actions.composer import ActionComposer
 from wrappers.observations.composer import ObservationComposer
@@ -23,6 +24,43 @@ from wrappers.observations.ego import LidarComponent
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@preserve_random_state()
+def test_standalone_p1_selection_replays_training_seed_map_pairs(tmp_path):
+    from application.evaluate import run_evaluation
+    from core.scenario import load_and_expand_scenario
+    from core.task_builder import create_race_task
+    from loggers.console import ConsoleLogger
+    from training.algorithms import create_learner, learner_params
+    from training.selection import create_selection_evaluator
+
+    source = ROOT / "scenarios/ppo_p1.yaml"
+    scenario = load_and_expand_scenario(source, overrides=[
+        "execution.params.device=cpu", "evaluation.max_steps=1", "wandb.enabled=false"])
+    task = create_race_task(scenario)
+    try:
+        spec = task.spec
+    finally:
+        task.close()
+    params = learner_params(scenario, spec, "ppo")
+    policy = create_learner("ppo", spec, params, training=False)
+    checkpoint = tmp_path / "model.pt"
+    policy.save_checkpoint(checkpoint, configuration=scenario)
+    evaluator = create_selection_evaluator("ppo", scenario, source.parent, spec, params)
+    try:
+        rows = evaluator.evaluate(policy)["episode_results"]
+    finally:
+        evaluator.close()
+    expected = [(row["seed"], row["map_id"]) for row in rows]
+    assert expected == list(zip(range(10042, 10122), scenario["maps"]["selection"] * 10, strict=True))
+
+    args = SimpleNamespace(checkpoint=str(checkpoint), eval_protocol="selection", eval_episodes=None,
+                           run_id="replay", output_dir=str(tmp_path), scenario=str(source))
+    run_evaluation(scenario, args, ConsoleLogger(False), source.parent)
+    report = json.loads((tmp_path / "evaluation_report.json").read_text())
+    assert [(r["seed"], r["map_bundle"]) for r in report["episode_results"]] == expected
+    assert scenario["environment"]["epoch_shuffle"] is True
 
 
 def test_standalone_team_evaluation_writes_summary_from_final_checkpoint_directory(tmp_path, monkeypatch):

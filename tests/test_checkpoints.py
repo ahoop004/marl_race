@@ -16,6 +16,68 @@ from test_torchrl_ppo import Capture, agent, trainer, rollout
 from utils.torch_io import atomic_save, safe_load
 
 
+@pytest.mark.parametrize("total_steps,legacy", [(None, False), (8, False), (8, True)])
+def test_async_selection_preserves_training_budget(tmp_path, monkeypatch, total_steps, legacy):
+    from types import SimpleNamespace
+    from application.train import run_training
+    from core.agent_roles import resolve_agent_roles
+    from core.configuration import PROJECT_ROOT
+    from core.scenario import load_and_expand_scenario
+    from loggers.console import ConsoleLogger
+    from training.runtime import preserve_random_state
+
+    source = PROJECT_ROOT / "scenarios/ppo_lap_completion_pretrain.yaml"
+    scenario = load_and_expand_scenario(source, overrides=[
+        "wandb.enabled=false", "execution.params.device=cpu", "experiment.async_evaluation=true",
+        "experiment.parallel_envs=1", "experiment.envs_per_worker=1", "environment.max_steps=2",
+        "evaluation.episodes=2", "algorithm.params.frames_per_batch=4", "algorithm.params.n_steps=4",
+        "algorithm.params.batch_size=4", "algorithm.params.n_epochs=1", "network.actor_hidden_dims=[8]",
+        "network.critic_hidden_dims=[8]"])
+    experiment = scenario["experiment"]
+    experiment.update(episodes=3, total_steps=total_steps)
+    args = SimpleNamespace(checkpoint=None, output_dir=str(tmp_path), run_id="budget", scenario=str(source))
+    monkeypatch.setenv("F110_RUN_SUFFIX", args.run_id)
+
+    def run():
+        with preserve_random_state():
+            run_training(scenario, args, ConsoleLogger(False), source.parent, resolve_agent_roles(scenario["agents"]))
+        return read_checkpoint(tmp_path / "latest.pt")["training"]
+
+    if total_steps:
+        experiment["stop_after_steps"] = 4
+        state = run()
+        assert state["progress"]["environment_steps"] == 4
+        assert state["budget"] == {"total_steps": 8, "n_episodes": 0}
+        if legacy:
+            path = tmp_path / "latest.pt"
+            payload = safe_load(path)
+            payload["training"]["budget"]["n_episodes"] = scenario["evaluation"]["episodes"]
+            atomic_save(payload, path)
+        del experiment["stop_after_steps"]
+        scenario["checkpoint"]["resume"] = str(tmp_path)
+    state = run()
+    assert state["budget"] == {"total_steps": total_steps, "n_episodes": 0 if total_steps else 3}
+    summary = json.loads((tmp_path / "run_summary.json").read_text())
+    assert summary["completed_episodes"] == (4 if total_steps else 3)
+    assert summary["environment_steps"] == (total_steps or 6)
+    assert read_checkpoint(tmp_path / "best.pt")["metadata"]["selection"]["episodes"] == 2
+
+
+def test_only_legacy_async_step_budgets_discard_selection_count():
+    from application.checkpoints import normalize_resume_budget
+    config = {"experiment": {"async_evaluation": True, "total_steps": 32}, "environment": {},
+              "evaluation": {"enabled": True, "episodes": 2}}
+    saved = {"total_steps": 32, "n_episodes": 2}
+    assert normalize_resume_budget(saved, config) == {"total_steps": 32, "n_episodes": 0}
+    assert normalize_resume_budget(dict(saved, total_steps=None), config)["n_episodes"] == 2
+    assert normalize_resume_budget(dict(saved, total_steps=33), config)["n_episodes"] == 2
+    assert normalize_resume_budget(dict(saved, n_episodes=7), config)["n_episodes"] == 7
+    assert normalize_resume_budget(saved, dict(config, phase2={"id": "F1"})) == saved
+    assert normalize_resume_budget(saved, dict(config, pipeline={"experiment": "P0"})) == saved
+    config["experiment"]["async_evaluation"] = False
+    assert normalize_resume_budget(saved, config) == saved
+
+
 def test_checkpoint_directories_select_files_by_operation(tmp_path, monkeypatch):
     source = tmp_path / "source"
     source.mkdir()

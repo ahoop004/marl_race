@@ -11,7 +11,7 @@ from application.configuration import validate_experiment_scenario
 from core.configuration import PROJECT_ROOT, compose_configuration, source_path
 from core.scenario import ScenarioError, load_and_expand_scenario, load_yaml_config
 from training.algorithms import resolve_training_params
-from training.evaluation_config import resolve_evaluation_protocol
+from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol
 
 
 PRETRAIN = "scenarios/ppo_lap_completion_pretrain.yaml"
@@ -330,6 +330,23 @@ def test_selection_and_final_maps_and_seeds_are_explicit_and_stable():
     assert config["environment"]["map_bundles_eval"] == ["Budapest_map"]
     default = load_and_expand_scenario(TEAM)
     assert default["maps"]["train"] == default["maps"]["selection"] == default["maps"]["final_test"] == ["circle_map"]
+
+
+def test_final_per_map_schedule_uses_only_test_maps_without_changing_training():
+    from env.map_schedule import MapScheduler
+    import numpy as np
+
+    scenario = {"experiment": {"seed": 42}, "environment": {"epoch_shuffle": True, "map_pick": "random"},
+                "maps": {"selection": ["train"], "final_test": ["a", "b"]},
+                "evaluation": {"final_test": {"seed": 20042, "episodes": 2, "per_map": True,
+                                              "max_steps": 50, "target_laps": 3}}}
+    original = deepcopy(scenario)
+    final = evaluation_scenario(scenario, resolve_evaluation_protocol(scenario, "final"))
+    assert final["experiment"] == {"seed": 20042, "episodes": 4}
+    assert final["environment"]["max_steps"] == 50 and final["evaluation"]["target_laps"] == 3
+    scheduler = MapScheduler(final["environment"], rng=np.random.default_rng(20042))
+    assert [scheduler.select_next_bundle("eval") for _ in range(4)] == ["a", "b", "a", "b"]
+    assert scenario == original
 
 
 def test_task_factory_loads_project_relative_scenarios_outside_project(tmp_path, monkeypatch):

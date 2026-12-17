@@ -12,7 +12,7 @@ import numpy as np
 from application.checkpoints import resolve_checkpoint_path
 from adapters.rewards import RewardMapping
 from core.agent_roles import resolve_agent_roles
-from training.evaluation_config import resolve_evaluation_protocol
+from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol
 from core.task_builder import create_race_task
 from core.run_id import resolve_run_id
 from core.provenance import build_run_provenance, provenance_mismatches
@@ -125,17 +125,7 @@ def _run_evaluation(
     protocol = {}
     if protocol_name:
         protocol = resolve_evaluation_protocol(scenario, protocol_name)
-        scenario = copy.deepcopy(scenario)
-        scenario["experiment"]["seed"] = protocol["seed"]
-        scenario["experiment"]["episodes"] = protocol["episodes"]
-        scenario["environment"]["max_steps"] = protocol["max_steps"]
-        scenario.setdefault("evaluation", {})["max_steps"] = protocol["max_steps"]
-        if "map_bundles" in protocol:
-            scenario["environment"]["map_bundles_eval"] = protocol["map_bundles"]
-        if "target_laps" in protocol:
-            scenario["evaluation"]["target_laps"] = protocol["target_laps"]
-        if "episodes_per_map" in protocol:
-            scenario["environment"].update(map_cycle="per_episode", map_pick="round_robin", epoch_shuffle=False)
+        scenario = evaluation_scenario(scenario, protocol)
     exp_cfg = scenario.get("experiment", {})
     env_cfg = scenario.get("environment", {})
     eval_episodes = (

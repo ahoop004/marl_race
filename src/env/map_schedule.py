@@ -1,19 +1,8 @@
-"""Per-episode map bundle selection and loading.
-
-``MapScheduler`` owns all map-cycling state that was previously scattered
-across ``F110ParallelEnv.__init__``, ``_select_map_bundle``, and
-``_maybe_cycle_map``.  It also centralises the map-load config assembly,
-which is the *centerline autoload policy*: the decision about which
-centerline/walls config keys to forward to ``MapLoader.load()``.
-
-The env coordinator calls :meth:`select_next_bundle` at the start of each
-episode reset and :meth:`load_bundle` when a new bundle has been selected.
-``active_bundle`` is updated by the env after ``_apply_map_data`` succeeds.
-"""
+"""Per-episode map bundle selection and loading."""
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional
 
 import numpy as np
 
@@ -21,20 +10,10 @@ from utils.map_loader import MapData, MapLoader
 
 
 class MapScheduler:
-    """Owns per-episode map bundle selection and data loading.
+    """Keep RNG streams and map order local to each race environment."""
 
-    Parameters
-    ----------
-    cfg:
-        The merged environment config dict (same one passed to
-        ``F110ParallelEnv.__init__``).
-    rng:
-        The environment's random-number generator.  Passed in so the
-        scheduler shares the same RNG stream as the env (deterministic
-        replay depends on this).
-    """
-
-    def __init__(self, cfg: Mapping[str, Any], *, rng: np.random.Generator) -> None:
+    def __init__(self, cfg: Mapping[str, Any], *, rng: np.random.Generator,
+                 loader: MapLoader | None = None) -> None:
         self._rng = rng
 
         # Resolved map root directory
@@ -71,18 +50,13 @@ class MapScheduler:
         self._configured_bundles = tuple(dict.fromkeys(map(str, configured)))
 
         # Static map-load config (centerline / walls autoload policy)
-        self._map_ext: str = str(cfg.get("map_ext", ".png"))
         self._centerline_csv: Optional[str] = cfg.get("centerline_csv") or None
         self._walls_autoload: bool = bool(cfg.get("walls_autoload", True))
         self._walls_csv: Optional[str] = cfg.get("walls_csv") or None
         self._track_threshold: Optional[float] = cfg.get("track_threshold")
         self._track_inverted: bool = bool(cfg.get("track_inverted", False))
 
-        self._loader = MapLoader(base_dir=Path.cwd())
-
-        # In-memory cache: (bundle, map_ext, centerline_render, centerline_features) → MapData.
-        # Avoids re-parsing YAML/image/centerline when the same bundle is cycled back.
-        self._cache: Dict[Tuple, MapData] = {}
+        self._loader = loader or MapLoader()
 
     # ------------------------------------------------------------------
     # Active bundle
@@ -209,46 +183,17 @@ class MapScheduler:
         centerline_render: bool,
         centerline_features: bool,
     ) -> MapData:
-        """Load *bundle* and return a populated :class:`~utils.map_loader.MapData`.
-
-        ``MapLoader`` performs the underlying parsed-data caching and source
-        mtime validation. Re-enter it on every revisit so changed centerline
-        or wall sources cannot be hidden by this scheduler-level cache.
-        """
-        cache_key = (bundle, map_ext, centerline_render, centerline_features)
+        """Let the loader recheck all asset files on every revisit."""
         cfg = self.build_load_config(
             bundle,
             map_ext=map_ext,
             centerline_render=centerline_render,
             centerline_features=centerline_features,
         )
-        result = self._loader.load(cfg)
-        self._cache[cache_key] = result
-        return result
-
-    def invalidate_cache(self, bundle: Optional[str] = None) -> None:
-        """Clear cached map data.
-
-        Parameters
-        ----------
-        bundle:
-            When given, removes only entries for that bundle.  When ``None``,
-            clears the entire cache.
-        """
-        if bundle is None:
-            self._cache.clear()
-        else:
-            keys_to_remove = [k for k in self._cache if k[0] == bundle]
-            for key in keys_to_remove:
-                del self._cache[key]
+        return self._loader.load(cfg)
 
     def load_from_path(self, map_path: str, map_ext: str) -> MapData:
-        """Load map data from a raw YAML path without bundle-config context.
-
-        Used by ``F110ParallelEnv.update_map`` for runtime map hot-swaps.
-        Does not load centerline or walls (those remain in-memory on the env).
-        Result is **not** cached since hot-swap paths are one-off.
-        """
+        """Load a runtime map replacement using the current occupancy settings."""
         path = Path(map_path).resolve()
         cfg: Dict[str, Any] = {
             "map_dir": str(path.parent),

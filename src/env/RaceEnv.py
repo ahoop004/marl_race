@@ -47,6 +47,7 @@ from env.spaces_builder import build_action_spaces, build_observation_spaces
 from env.state_views import (
     FrozenSnapshotMapping, build_agent_state, build_global_state, central_state_tensor,
 )
+from utils.map_loader import MapLoader
 from utils.track_preview import (
     TrackPreviewGeometry,
     TrackPreviewGeometryCache,
@@ -202,6 +203,7 @@ class RaceEnv:
     # rendering
     def __init__(self, **kwargs):
         map_data = kwargs.pop("map_data", None)
+        map_loader = kwargs.pop("map_loader", None) or MapLoader()
         env_config = kwargs.get("env", {})
         merged = {**env_config, **kwargs}
         
@@ -215,7 +217,7 @@ class RaceEnv:
 
         self._configure_map_paths(merged, map_data)
         self._map_split_mode = str(merged.get("map_split_mode", "train")).strip().lower()
-        self._map_scheduler = MapScheduler(merged, rng=self.rng)
+        self._map_scheduler = MapScheduler(merged, rng=self.rng, loader=map_loader)
         self._map_bundle_active = self._map_scheduler.active_bundle
         self.walls = getattr(map_data, "walls", None) if map_data is not None else None
         self.walls_path = getattr(map_data, "walls_path", None) if map_data is not None else None
@@ -352,8 +354,7 @@ class RaceEnv:
 
         scan_map_data = map_data
         if scan_map_data is None:
-            from utils.map_loader import MapLoader
-            scan_map_data = MapLoader().load({
+            scan_map_data = map_loader.load({
                 **merged, "map_dir": str(self.map_dir), "map_yaml": str(self.yaml_path),
                 "centerline_autoload": False, "centerline_csv": None,
                 "walls_autoload": False, "walls_csv": None,

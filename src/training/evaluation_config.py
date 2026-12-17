@@ -1,4 +1,5 @@
 """Selection and final-test protocols for racing experiments."""
+from copy import deepcopy
 from typing import Any, Dict
 
 from core.scenario import ScenarioError
@@ -105,6 +106,22 @@ def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict
             "selection" if protocol == "selection" else "final_test"])
     if protocol == "final" and episodes_per_map is not None:
         result["episodes_per_map"] = episodes_per_map
+    return result
+
+
+def evaluation_scenario(scenario, protocol):
+    """Apply a resolved protocol without modifying training or its map schedule."""
+    result = deepcopy(scenario)
+    result["experiment"].update(seed=protocol["seed"], episodes=protocol["episodes"])
+    result.setdefault("evaluation", {}).update(max_steps=protocol["max_steps"], target_laps=protocol["target_laps"])
+    env = result["environment"]
+    env["max_steps"] = protocol["max_steps"]
+    if "map_bundles" in protocol:
+        env["map_bundles_eval"] = list(protocol["map_bundles"])
+    if "episodes_per_map" in protocol:
+        env.update(map_cycle="per_episode", map_pick="round_robin", epoch_shuffle=False)
+    elif protocol["name"] == "selection" and result.get("protocol") == "ppo-unified-v1":
+        env["epoch_shuffle"] = False
     return result
 
 

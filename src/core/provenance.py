@@ -11,10 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping
 
-import yaml
-
-from core.map_selection import resolve_bundle_yaml
-from utils.map_loader import resolve_map_asset_paths
+from utils.map_loader import load_map_yaml, resolve_bundle_yaml, resolve_map_asset_paths
 from utils.cpu_affinity import cpu_placement, slurm_allocation
 
 
@@ -115,7 +112,7 @@ def collect_map_protocols(environment: Mapping[str, Any]) -> Dict[str, Dict[str,
         except FileNotFoundError:
             continue
         yaml_bytes = yaml_path.read_bytes()
-        metadata = yaml.safe_load(yaml_bytes) or {}
+        metadata = load_map_yaml(yaml_bytes) or {}
         finish = (metadata.get("annotations") or {}).get("finish_line", {})
         protocols[bundle] = {
             "yaml_path": str(yaml_path),

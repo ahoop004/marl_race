@@ -4,12 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-import yaml
 import numpy as np
 from PIL import Image
 
 from env.types import MapRuntimeConfig
-from utils.map_loader import parse_surface_metadata
+from utils.map_loader import load_map_yaml, parse_surface_metadata
 
 
 def map_world_bounds(metadata, image_size):
@@ -72,8 +71,7 @@ def resolve_map_runtime_config(
     elif isinstance(metadata, Mapping):
         metadata = dict(metadata)
     if metadata is None:
-        with open(map_path, "r") as handle:
-            metadata = yaml.safe_load(handle) or {}
+        metadata = load_map_yaml(map_path.read_bytes()) or {}
     if "surface" in metadata:
         metadata["surface"] = parse_surface_metadata(metadata["surface"])
 

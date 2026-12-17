@@ -6,7 +6,8 @@ from typing import Any, Dict, List, Optional
 import math
 
 import numpy as np
-import yaml
+
+from utils.map_loader import load_map_yaml, relative_yaml_name, resolve_bundle_yaml
 
 
 def coerce_bundle_list(value: Any) -> Optional[List[str]]:
@@ -26,46 +27,6 @@ def coerce_bundle_list(value: Any) -> Optional[List[str]]:
     raise TypeError("environment.map_bundles must be a string or list of strings")
 
 
-def resolve_bundle_yaml(map_dir: Path, bundle: str) -> Path:
-    bundle_str = str(bundle).strip()
-    if not bundle_str:
-        raise ValueError("map bundle identifier cannot be empty")
-
-    candidate_path = Path(bundle_str)
-    if candidate_path.is_absolute():
-        resolved = candidate_path
-        if resolved.is_file():
-            return resolved
-        if resolved.with_suffix(".yaml").is_file():
-            return resolved.with_suffix(".yaml")
-        raise FileNotFoundError(f"Map YAML not found for bundle '{bundle_str}': {resolved}")
-
-    if candidate_path.suffix:
-        resolved = (map_dir / candidate_path).resolve()
-        if resolved.is_file():
-            return resolved
-
-    resolved = (map_dir / candidate_path).resolve()
-    if resolved.is_file():
-        return resolved
-
-    yaml_with_suffix = resolved.with_suffix(".yaml")
-    if yaml_with_suffix.is_file():
-        return yaml_with_suffix
-
-    if resolved.is_dir():
-        yaml_files = sorted(resolved.glob("*.yaml"))
-        if yaml_files:
-            return yaml_files[0].resolve()
-
-    search_name = candidate_path.name
-    matches = sorted(map_dir.rglob(f"{search_name}.yaml"))
-    if matches:
-        return matches[0].resolve()
-
-    raise FileNotFoundError(f"Map YAML not found for bundle '{bundle_str}' within {map_dir}")
-
-
 def discover_map_bundles(env_config: Dict[str, Any]) -> List[str]:
     map_root = env_config.get("map_dir") or env_config.get("map_root") or "maps"
     map_dir = Path(str(map_root)).expanduser()
@@ -81,7 +42,7 @@ def discover_map_bundles(env_config: Dict[str, Any]) -> List[str]:
             continue
         yaml_path = yaml_files[0]
         try:
-            metadata = yaml.safe_load(yaml_path.read_text())
+            metadata = load_map_yaml(yaml_path.read_bytes())
         except Exception:
             continue
         if not isinstance(metadata, dict):
@@ -106,13 +67,6 @@ def discover_map_bundles(env_config: Dict[str, Any]) -> List[str]:
         bundles.append(entry.name)
 
     return bundles
-
-
-def relative_yaml_name(map_dir: Path, yaml_path: Path) -> str:
-    try:
-        return yaml_path.relative_to(map_dir).as_posix()
-    except ValueError:
-        return str(yaml_path)
 
 
 def apply_map_bundle(env_config: Dict[str, Any], bundle: str) -> Dict[str, Any]:

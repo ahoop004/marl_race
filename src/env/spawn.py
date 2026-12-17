@@ -6,10 +6,10 @@ from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 from pathlib import Path
 
 import numpy as np
-import yaml
 
 from env.types import SpawnPlan, SpawnState  # noqa: F401  (re-exported for tests)
 from utils.centerline import centerline_arc_length, centerline_pose
+from utils.map_loader import load_map_yaml
 
 
 CenterlineSpawnFn = Callable[[], Optional[Tuple[np.ndarray, Dict[str, float], Dict[str, float]]]]
@@ -105,8 +105,7 @@ def load_spawn_points_from_map(map_path: str, spawn_names: Sequence[str]) -> np.
     if not map_yaml_path.exists():
         raise FileNotFoundError(f"Map YAML not found: {map_path}")
 
-    with open(map_yaml_path, "r") as handle:
-        map_data = yaml.safe_load(handle) or {}
+    map_data = load_map_yaml(map_yaml_path.read_bytes()) or {}
 
     spawn_points = map_data.get("annotations", {}).get("spawn_points", [])
     spawn_dict = {sp["name"]: sp["pose"] for sp in spawn_points}

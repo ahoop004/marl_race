@@ -32,6 +32,21 @@ def resolve_checkpoint_path(value: str, *, operation="evaluation", base_dir=None
     return path
 
 
+def normalize_resume_budget(budget, saved_config):
+    """Correct the unused episode field in older async step-based runs."""
+    from training.evaluation_config import resolve_evaluation_protocol
+
+    experiment = saved_config["experiment"]
+    if (not isinstance(budget, dict) or not budget.get("n_episodes")
+            or budget.get("total_steps") is None or budget["total_steps"] != experiment.get("total_steps")
+            or not experiment.get("async_evaluation") or not (saved_config.get("evaluation") or {}).get("enabled")
+            or saved_config.get("phase2") or saved_config.get("pipeline")):
+        return budget
+    if budget["n_episodes"] == resolve_evaluation_protocol(saved_config, "selection")["episodes"]:
+        return {**budget, "n_episodes": 0}
+    return budget
+
+
 def validate_resume_experiment(metadata, scenario):
     """Recovery must retain task, reward, opponent and evaluation protocols."""
     from core.provenance import behavior_contracts, collect_map_protocols

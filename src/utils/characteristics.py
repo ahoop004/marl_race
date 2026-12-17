@@ -7,10 +7,9 @@ import math
 from pathlib import Path
 
 import numpy as np
-import yaml
 
 from utils.centerline import prepare_centerline_geometry
-from utils.map_loader import MapLoader
+from utils.map_loader import MapLoader, load_map_yaml
 
 FEATURES = ('straight', 'sweeper', 'hairpin', 'chicane', 's_curve',
             'slight_left', 'slight_right', 'left', 'right', 'hard_left', 'hard_right', 'other', 'unknown')
@@ -96,7 +95,7 @@ def load_characteristics(path):
         raise ValueError(f'Wrong map in {sidecar}')
     # Match map-edit's ordered frame, XY and optional wall digest. Length alone
     # cannot detect a shifted starting waypoint or reversed traversal.
-    meta = yaml.load(path.read_text(), Loader=getattr(yaml, 'CSafeLoader', yaml.SafeLoader))
+    meta = load_map_yaml(path.read_bytes())
     frame = np.asarray([meta['resolution'], *meta['origin']], dtype='<f8')
     points = MapLoader._load_centerline(path.with_name(path.stem + '_centerline.csv'))[:, :2]
     digest = hashlib.sha256(frame.tobytes() + points.astype('<f8').tobytes())

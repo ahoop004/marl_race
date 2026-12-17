@@ -1,5 +1,8 @@
 """Focused F3/F4/F6 tests on small, deterministic occupancy maps."""
+import gc
+import os
 from pathlib import Path
+import weakref
 
 import numpy as np
 import pytest
@@ -9,7 +12,7 @@ from PIL import Image
 from env.map_schedule import MapScheduler
 from physics.laser_models import ScanSimulator2D, distance_transform, get_dt, trace_ray, xy_2_rc
 from physics.simulaton import ENV_COLLISION_IDX, Simulator
-from utils.map_loader import MapLoader
+from utils.map_loader import MapLoader, load_map_yaml, resolve_bundle_yaml
 from wrappers.observations.ego import LidarComponent
 
 
@@ -29,6 +32,84 @@ def write_map(tmp_path, pixels, name="map", resolution=.1, origin=(0., 0., 0.)):
 def load_map(loader, path, **settings):
     return loader.load({"map_dir": str(path.parent), "map_yaml": path.name,
                         "centerline_autoload": False, "walls_autoload": False, **settings})
+
+
+def test_bundle_lookup_and_safe_parser_fallback(tmp_path, monkeypatch):
+    folder = tmp_path / "track"
+    folder.mkdir()
+    nested = write_map(folder, [[0, 255]], name="a")
+    direct = write_map(tmp_path, [[255, 0]], name="track")
+    assert resolve_bundle_yaml(tmp_path, "track") == direct
+    assert resolve_bundle_yaml(tmp_path, "track/a.yaml") == nested
+    assert resolve_bundle_yaml(tmp_path, "a") == nested
+    assert resolve_bundle_yaml(tmp_path, str(direct.with_suffix(""))) == direct
+    direct.unlink()
+    assert resolve_bundle_yaml(tmp_path, "track") == nested
+    expected = yaml.safe_load(nested.read_bytes())
+    for fallback in (False, True):
+        if fallback:
+            monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
+        assert load_map_yaml(nested.read_bytes()) == expected
+        with pytest.raises(yaml.constructor.ConstructorError):
+            load_map_yaml("!!python/tuple [1, 2]")
+
+
+def test_independent_loaders_share_readonly_arrays_until_last_owner_exits(tmp_path):
+    path = write_map(tmp_path, [[0, 150, 255], [0, 150, 255]])
+    with path.open("a") as stream:
+        stream.write("annotations:\n  spawn_points: [{name: start, pose: [1, 2, 3]}]\n")
+    first = load_map(MapLoader(), path, track_threshold=128)
+    second = load_map(MapLoader(), path, track_threshold=128)
+    first.metadata["origin"][0] = 7
+    first.spawn_points["start"][0] = 9
+    assert second.metadata["origin"][0] == 0
+    assert second.spawn_points["start"][0] == 1
+
+    a, b = ScanSimulator2D(5, 1.), ScanSimulator2D(5, 1.)
+    a.set_map(str(path), ".png", map_data=first)
+    b.set_map(str(path), ".png", map_data=second)
+    assert first.track_mask is second.track_mask and not first.track_mask.flags.writeable
+    assert a.dt is b.dt and not a.dt.flags.writeable
+    mask, dt = weakref.ref(first.track_mask), weakref.ref(a.dt)
+    del first, a
+    second.metadata["resolution"] *= 2
+    b.set_map(str(path), ".png", map_data=second)
+    assert b.dt is not dt()
+    np.testing.assert_allclose(b.dt, 2 * dt())
+    del second, b
+    gc.collect()
+    assert mask() is dt() is None
+
+
+def test_scheduler_reloads_replaced_assets_even_when_mtime_is_preserved(tmp_path):
+    path = write_map(tmp_path, [[0, 255], [255, 0]])
+    centerline, walls = tmp_path / "map_centerline.csv", tmp_path / "map_walls.csv"
+    centerline.write_text("x,y,w\n1,2,3\n")
+    walls.write_text("wall_id,x,y\n0,4,5\n")
+    scheduler = MapScheduler({"map_dir": tmp_path}, rng=np.random.default_rng(1))
+
+    def revisit():
+        return scheduler.load_bundle("map", map_ext=".png", centerline_render=False, centerline_features=True)
+
+    def replace(target, payload):
+        replacement = target.with_suffix(".tmp")
+        replacement.write_bytes(payload)
+        stamp = target.stat().st_mtime_ns
+        os.utime(replacement, ns=(stamp, stamp))
+        replacement.replace(target)
+
+    original = revisit()
+    replace(centerline, b"x,y,w\n7,2,3\n")
+    replace(walls, b"wall_id,x,y\n0,8,5\n")
+    geometry = revisit()
+    assert geometry.centerline[0, 0] == 7 and geometry.walls[0][0, 0] == 8
+    assert geometry.track_mask is original.track_mask
+    write_map(tmp_path, [[255, 0], [0, 255]], name="other")
+    replace(original.image_path, (tmp_path / "other_occupancy.png").read_bytes())
+    np.testing.assert_array_equal(revisit().track_mask, ~original.track_mask)
+    replace(path, path.read_bytes().replace(b"resolution: 0.1", b"resolution: 0.2"))
+    assert revisit().metadata["resolution"] == .2
+    assert original.metadata["resolution"] == .1
 
 
 def rotate(vector, yaw):

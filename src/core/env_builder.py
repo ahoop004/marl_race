@@ -136,7 +136,7 @@ def build_env_kwargs(
     return env_kwargs
 
 
-def maybe_load_map_data(env_config: Mapping[str, Any]) -> Any:
+def maybe_load_map_data(env_config: Mapping[str, Any], loader: MapLoader | None = None) -> Any:
     centerline_requested = bool(
         env_config.get("centerline_autoload")
         or env_config.get("centerline_csv")
@@ -146,13 +146,7 @@ def maybe_load_map_data(env_config: Mapping[str, Any]) -> Any:
     if not centerline_requested:
         return None
 
-    map_loader_cfg = dict(env_config)
-    map_loader_cfg["centerline_autoload"] = bool(
-        env_config.get("centerline_autoload", False)
-        or env_config.get("centerline_csv")
-        or env_config.get("centerline_render")
-        or env_config.get("centerline_features")
-    )
+    map_loader_cfg = dict(env_config, centerline_autoload=True)
     map_value = map_loader_cfg.get("map")
     if isinstance(map_value, str):
         map_path = Path(map_value)
@@ -163,8 +157,7 @@ def maybe_load_map_data(env_config: Mapping[str, Any]) -> Any:
                 map_loader_cfg["map_yaml"] = map_file.name
             map_loader_cfg["map"] = map_file.name
     try:
-        map_loader = MapLoader(base_dir=Path.cwd())
-        return map_loader.load(map_loader_cfg)
+        return (loader or MapLoader()).load(map_loader_cfg)
     except Exception as exc:
         import logging
         logging.getLogger(__name__).warning("Failed to load centerline data: %s", exc)
@@ -238,7 +231,9 @@ def create_environment(
     seed: Any = None,
 ) -> RaceEnv:
     env_kwargs = build_env_kwargs(env_config, agent_configs, seed)
-    map_data = maybe_load_map_data(env_config)
+    loader = MapLoader()
+    env_kwargs["map_loader"] = loader
+    map_data = maybe_load_map_data(env_config, loader)
 
     if map_data is not None:
         env_kwargs["map_data"] = map_data
