@@ -90,6 +90,11 @@ def costs(state, frames):
 
 
 def temporal(frames):
+    if 'switching' in frames and not frames['switching'].empty:
+        switches = frames['switching']
+        totals = switches.groupby(['policy', 'mode'])[['decisions', 'forward_m']].sum().reset_index()
+        totals['decisions_per_km'] = 1000 * totals.decisions / totals.forward_m.where(totals.forward_m > 0)
+        frames['decision_rates'] = totals
     if 'macro_context' not in frames or frames['macro_context'].empty:
         return
     df = frames['macro_context'].copy()
@@ -107,10 +112,6 @@ def temporal(frames):
             table = rows.groupby(['policy', key]).size().rename('count').reset_index()
             table['fraction'] = table['count'] / table.groupby('policy')['count'].transform('sum')
             frames[f'{mode}_{key}_distribution'] = table
-    switches = frames['switching']
-    totals = switches.groupby(['policy', 'mode'])[['decisions', 'forward_m']].sum().reset_index()
-    totals['decisions_per_km'] = 1000 * totals.decisions / totals.forward_m.where(totals.forward_m > 0)
-    frames['decision_rates'] = totals
 
 
 def report(state, output, *, tables=False, plots=False, latex=False):

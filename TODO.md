@@ -486,38 +486,38 @@ verification uses mocks. No live cluster, job submission or campaign was used.
 
 ## 7. Make verification cheaper throughout
 
-- [ ] Reuse short seeded fixtures across logging off and all four profiles.
+- [x] Reuse short seeded fixtures across logging off and all four profiles.
   Compare actions, observations, rewards, RNG, optimizer state and final
   weights. Check streaming metrics against detailed records, including
   unsuccessful trials. Assert disabled diagnostics never collect or serialize
   payloads and each distributed interval produces one aggregate.
-- [ ] Exercise selection, final reports and recovery with old and compact
+- [x] Exercise selection, final reports and recovery with old and compact
   records. Check identical winners and gates for fixed inputs, checkpoint
   identity, async interruption and resume. Verify episode-to-agent joins
   for solo, 1v1 and 2v2, plus hierarchical, continual and adaptation cases.
-- [ ] Toggle each trace category independently. Check sampling, event counts,
+- [x] Toggle each trace category independently. Check sampling, event counts,
   parallel joins and file ownership. Exercise new, overlapping and missing
   labels, changed annotations and expanded specialist banks. Verify offline
   analysis on historical and compact fixtures without simulation or training.
-- [ ] When profiling is useful, use small seeded runs to rank repeated
+- [x] When profiling is useful, use small seeded runs to rank repeated
   reductions, device transfers and synchronization, tensor/NumPy/Python
   conversions, deep copies, serialization, growing histories, metadata reads,
   small files, flushes and duplicate writes across workers.
-- [ ] Before reporting savings, compare a separate checkout of `8823ca1` with
+- [x] Before reporting savings, compare a separate checkout of `8823ca1` with
   the revised code using identical seeds, work, warmup, worker layout and
   hardware. Tabulate training decisions/s, evaluation episodes/s,
   peak memory, logging time, checkpoint writes per update, checkpoint bytes,
   file count and total output bytes before and after. Report savings from
   evaluating less often separately from changes in evaluation throughput.
-- [ ] Move shared task doubles, agent constructors, rollouts and checkpoint
+- [x] Move shared task doubles, agent constructors, rollouts and checkpoint
   fixtures out of test modules into `tests/support/` or scoped fixtures.
   Replace direct calls between tests with shared helpers.
-- [ ] Mark slow training, multiprocessing, GPU and compilation tests. Document
+- [x] Mark slow training, multiprocessing, GPU and compilation tests. Document
   the fast local command and keep the unfiltered suite available.
-- [ ] Compare deterministic traces with `scripts/compare_environment_parity.py`,
+- [x] Compare deterministic traces with `scripts/compare_environment_parity.py`,
   `scripts/compare_gae_parity.py` and `scripts/compare_ppo_optimization_parity.py`
   before changing simulation, returns or optimization.
-- [ ] Run the full test suite and record platform-specific skips, performance
+- [x] Run the full test suite and record platform-specific skips, performance
   results, remaining risks and source size after each major refactor.
 
 ### Section 7 verification notes
@@ -539,3 +539,71 @@ at decision zero on all three traces, with 16 reward-probe differences,
 same inputs at `8823ca1` gave exact trace, observation-contract, reward and
 lap-probe agreement with the revised code. Only the logging and checkpoint
 configuration sections differed after normalizing checkout paths.
+
+### Matched local measurement
+
+Compared a detached `8823ca1` checkout with the Section 6 code on the same
+Ryzen 5 5600G core, Python 3.12, one CPU thread, one collector and one
+environment. Each fresh process warmed up for 64 decisions before a separate
+192-decision run of `ppo_lap_completion_pretrain.yaml`. Both used seed 42,
+64 frames and steps per update, batch size 32, one epoch, 8-unit actor and
+critic hidden layers, training horizon 8 and evaluation horizon 4. Recovery
+and selection ran every 64 decisions with evaluation seeds 10042 and 10043.
+Stage and service timers were on, W&B off and local logging at each revision's
+defaults. Reported decisions/s includes evaluation and checkpoint services.
+Evaluation episodes/s uses only the evaluation service timer.
+
+| Measurement | `8823ca1` | Revised |
+| --- | ---: | ---: |
+| Training decisions/s | 271.37 | 260.24 |
+| Evaluation episodes/s | 149.06 | 135.68 |
+| Process peak RSS including warmup, KiB | 1,334,156 | 1,335,492 |
+| Logging time, ms | 9.06 | 2.19 |
+| Checkpoint time, ms | 26.12 | 29.87 |
+| Checkpoint writes per update | 5/3 | 5/3 |
+| Checkpoint bytes written including replacements | 341,948 | 341,564 |
+| Checkpoint bytes retained | 172,396 | 171,244 |
+| Files retained | 11 | 8 |
+| Total output bytes | 284,946 | 264,044 |
+
+All three selection scores, per-map outcomes and winning update 1 matched
+at full precision. So did the final model, optimizer, scheduler, RNG and
+progress state in `latest.pt`. Both ran six evaluation episodes, giving zero
+savings from reduced evaluation frequency. Logging time fell 75.8% and output
+bytes fell 7.3%. Training and evaluation rates were 4.1% and 9.0% lower in
+this sample. Both timed runs took under a second. Treat the rates as noisy
+local observations and leave cluster scaling and long-run memory open.
+
+A CPU profile of the warmup put recursive deep copies first among the
+inspected operations (16.42 to 16.10 ms self time), ahead of writes
+(2.38 to 1.39 ms), sums (1.09 to 1.19 ms), means (0.51 to 0.40 ms) and
+tensor-to-NumPy calls (0.34 ms each run). Flushes fell from 22 to 20.
+CUDA synchronization and multi-worker contention were outside this timing
+fixture. The selection journal shrank from 23,626 to 14,347 bytes.
+
+### Verification and size
+
+One unfiltered run collected 1,529 cases in 22 minutes. It passed 1,514,
+skipped seven and flagged eight failures. All eight passed on focused reruns,
+including the report readers loaded during the refactor. Three additional
+V2 extension and source-drift checks passed. Five skips require a second
+CUDA device, one requires Ray Tune, and the legacy longitudinal TTC model
+does not support the remaining geometry case. Live Ray, Slurm and multi-GPU
+operation remain unverified. The pin check reads the Git objects for
+`096f3b3`, whose seven file hashes still match the original approval digest.
+Use a checkout containing that history when running the suite.
+
+Count Python lines under each directory, including package moves and test
+support. The production column combines source and scripts.
+
+| Revision | Source | Scripts | Production | Tests |
+| --- | ---: | ---: | ---: | ---: |
+| Pre-refactor `8823ca1` | 39,178 | 9,216 | 48,394 | 16,794 |
+| Section 4 `350ece2` | 39,918 | 9,216 | 49,134 | 17,363 |
+| Section 5 `58a4857` | 39,765 | 9,218 | 48,983 | 17,364 |
+| Sections 6 and 7 | 44,728 | 4,030 | 48,758 | 17,585 |
+
+These sections removed 225 production lines and added 221 test lines.
+Production remains 364 lines above the pre-refactor checkout and above the
+proposed 38–42k range. Retain the replay and recovery workflows until an
+independent retirement decision is made.

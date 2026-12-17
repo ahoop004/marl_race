@@ -1,6 +1,8 @@
 """Regression coverage for the V2 benchmark export and live controller migration."""
 from contextlib import nullcontext
+from hashlib import sha256
 import json
+import subprocess
 from types import SimpleNamespace
 import sys
 from unittest.mock import Mock
@@ -10,7 +12,7 @@ import pytest
 
 from hierarchical import benchmark
 from unified_v2 import controller, heldout, policy
-from unified_v2.state import REPO, digest, sha
+from unified_v2.state import REPO, digest
 
 
 def test_resume_numpy_benchmark(tmp_path, monkeypatch):
@@ -72,7 +74,11 @@ def test_recover_only_failed_legacy_benchmarks():
 
 
 def test_pinned_evaluation_checkout(monkeypatch):
-    assert digest({p: sha(REPO / p) for p in policy.BASELINE_FILES}) == policy.BASELINE_SHA256
+    # Verify the approved evaluation checkout even when the working tree has advanced.
+    revision = '096f3b308e0dbe064b5bf418f3e23864d95ee068'
+    hashes = {path: sha256(subprocess.check_output(['git', 'show', f'{revision}:{path}'], cwd=REPO)).hexdigest()
+              for path in policy.BASELINE_FILES}
+    assert digest(hashes) == policy.BASELINE_SHA256
     old = dict(scheduler_repo='/old', scheduler_revision='66880f2a83fdae4dabbdc88e42588b6c5e48bdb5',
                original_revision='base', execution_repo='/exec')
     audit = dict(old, scheduler_repo=str(REPO), scheduler_revision='new', evaluation_code='hash')

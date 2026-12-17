@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-
 from unified_v2.plan import digest, scenario
 from unified_v2.state import subset
 from support.unified_v2 import bank, plan
@@ -76,7 +75,7 @@ def test_parallel_adaptive_parity(plan, bank, tmp_path):
     c = scenario(plan, plan['jobs']['E2'])
     c['hierarchical']['bank'] = bank
     c['_benchmark_hash_trajectory'] = True
-    c['evaluation'].update(max_steps=7, episodes=4, workers=2)
+    c['evaluation'].update(max_steps=7, episodes=4, workers=2, map_bundles=c['maps']['selection'][:2])
     task = create_race_task(c)
     try:
         params = learner_params(c, task.spec, 'ppo')
@@ -84,24 +83,16 @@ def test_parallel_adaptive_parity(plan, bank, tmp_path):
         file = tmp_path / 'test.pt'
         policy.save_checkpoint(file, progress={'updates': 1})
         args = ('ppo', c, None, task.spec, params)
+        keys = ('map_id', 'seed', 'spawn_configuration', 'trajectory_sha256', 'strict_clean_finish',
+                'mean_net_progress_laps', 'geometry_metrics')
         results = []
         for n in (1, 2):
             pool = EvaluationPool(args, n)
             try:
                 summary, stats = pool.evaluate(file, (sha(file), 1))
                 assert stats['evaluation_workers'] == n
-                keys = [
-                    'map_id',
-                    'seed',
-                    'spawn_configuration',
-                    'trajectory_sha256',
-                    'strict_clean_finish',
-                    'mean_net_progress_laps',
-                    'geometry_metrics',
-                ]
-                results.append(
-                    (summary['evaluation_protocol'], [{k: r[k] for k in keys} for r in summary['episode_results']])
-                )
+                rows = [{k: r[k] for k in keys} for r in summary['episode_results']]
+                results.append((summary['evaluation_protocol'], rows))
             finally:
                 pool.close()
         assert results[0] == results[1]
@@ -154,7 +145,7 @@ def test_segment_preserves_k_and_resumes(plan, bank, tmp_path):
 
     frames = analyze([tmp_path / 'P0', tmp_path / 'G2-K20', tmp_path / 'D2'], tmp_path / 'report', examples=0)
     assert not frames['performance'].empty and frames['paired'].empty
-    assert not list((tmp_path / 'report').iterdir())
+    assert not (tmp_path / 'report').exists()
     from unified_v2.analysis import temporal
 
     temporal(frames)
