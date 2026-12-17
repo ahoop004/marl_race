@@ -31,9 +31,10 @@ as soon as its last caller moves over. Preserve historical data and checkpoints.
   Retain shared physics instrumentation tests and the serial benchmark.
 - [x] Use the shared Slurm launcher for circle pretraining. Remove hardcoded
   W&B entities, partitions, accounts and QoS from shared presets and jobs.
-- [ ] Consolidate the remaining collection benchmark matrices and analysis
-  readers. Move reusable workload definitions to configs and drop obsolete
-  comparisons against historical checkouts.
+- [x] Move collection layouts and HPC suite definitions into configs. Drop
+  historical checkout comparisons, profile aliases and the shell wrapper.
+- [ ] Consolidate benchmark report readers and retire study-specific output
+  columns without losing workload or checkpoint verification.
 - [ ] Separate site-specific runtime initialization from the Slurm scripts.
   Keep the existing container and local Python workflows working.
 - [ ] Share report verification across runners. Reject missing, duplicate and
@@ -48,7 +49,7 @@ as soon as its last caller moves over. Preserve historical data and checkpoints.
   evaluation workers. Report how many jobs fit and why a job cannot fit.
 - [x] Separate CPU task counts from collector layout. Keep scenario evaluation
   settings and use CPU capacity and batch alignment for automatic sizing.
-- [ ] Share resource accounting between Ray and the native launcher, including
+- [x] Share resource accounting between Ray and the native launcher, including
   per-worker threads, evaluation services and CPU reservations.
 - [x] Claim ready jobs across local or Slurm tasks. Verify parent artifacts,
   block failed branches and publish one training summary per successful run.

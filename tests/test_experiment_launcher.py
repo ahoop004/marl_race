@@ -106,6 +106,16 @@ def test_dependencies_verify_artifacts_and_isolate_failure(tmp_path, monkeypatch
                       "join": "blocked", "child": "blocked"}
 
 
+def test_resource_accounting_for_serial_workers_and_evaluation():
+    from marl_race.execution.resources import required_cpus
+
+    assert required_cpus(1, 1, 1, threads=2) == 2
+    assert required_cpus(1, 1, 1, threads=2, centralized=True) == 4
+    assert required_cpus(4, 2, 3, threads=2) == 11
+    assert required_cpus(4, 2, 1, threads=2, evaluators=1) == 11
+    assert required_cpus(4, 2, 4, threads=2, evaluators=3) == 15
+
+
 def test_affinity_workers_alignment_and_explicit_overrides(family_configs):
     original = family_configs["straight"]
     for cpus, expected in ((16, 12), (24, 16), (32, 24)):
@@ -261,6 +271,7 @@ def test_cpu_preflight_checks_every_assigned_item(tmp_path, monkeypatch, capsys)
     preview = yaml.safe_load(capsys.readouterr().out)
     assert preview["assignment"] == {0: ["straight", "hairpin", "s_curve"], 1: ["sweeper", "chicane"]}
     assert preview["max_concurrent_items"] == 2
+    assert set(preview["required_cpus"].values()) == {32}
     assert not (root / "launch_manifest.yaml").exists()
     for rank, families in preview["assignment"].items():
         monkeypatch.setenv("SLURM_PROCID", str(rank))

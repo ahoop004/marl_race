@@ -207,12 +207,3 @@ def evaluation_workers(config):
                 or not any(a.get("algorithm") == "ppo" for a in config.get("agents", {}).values())):
             raise ValueError("Parallel selection requires non-distributed asynchronous CPU PPO without routing traces")
     return count
-
-
-def selection_reserve(config, reserved):
-    count = evaluation_workers(config)
-    if not config["experiment"].get("async_evaluation"):
-        return reserved
-    # The original reservation includes the learner and one background process.
-    # That process becomes the coordinator when the episode pool is enabled.
-    return max(reserved, config["experiment"].get("torch_threads", 1) + 1) + (count if count > 1 else 0)

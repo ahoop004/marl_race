@@ -15,10 +15,15 @@ def benchmark():
     return runpy.run_path(str(PROJECT_ROOT / "scripts" / "benchmark_collection.py"))
 
 
+def workload(**options):
+    config = json.loads((PROJECT_ROOT / "configs/collection_matrix.json").read_text())
+    return argparse.Namespace(config=config, **{**config["defaults"], **options})
+
+
 @pytest.mark.parametrize("algorithm", ["ppo", "mappo"])
 @pytest.mark.parametrize("frames", [512, 1024, 2048])
 def test_benchmark_frames_preserve_fixed_learning_and_episode_settings(benchmark, algorithm, frames, tmp_path):
-    args = argparse.Namespace(algorithm=algorithm, total_steps=262144, torch_threads=1,
+    args = workload(algorithm=algorithm, total_steps=262144, torch_threads=1,
                               workers=8, envs_per_worker=2, learner_device="cuda")
     command = benchmark["training_command"](args, frames, tmp_path / "run")
     scenario = command[command.index("--scenario") + 1]
@@ -66,7 +71,7 @@ def test_placement_uses_only_allocated_cores_and_equal_sized_masks(benchmark):
 
 @pytest.mark.parametrize("algorithm", ["ppo", "mappo"])
 def test_inference_comparisons_preserve_workload(benchmark, algorithm, tmp_path):
-    args = argparse.Namespace(algorithm=algorithm, total_steps=262144, torch_threads=1,
+    args = workload(algorithm=algorithm, total_steps=262144, torch_threads=1,
                               workers=8, envs_per_worker=2, learner_device="cuda", profile=False)
     configs = []
     for backend, device in (("process", "cpu"), ("centralized", "cpu"), ("centralized", "cuda")):
@@ -89,7 +94,7 @@ def test_inference_comparisons_preserve_workload(benchmark, algorithm, tmp_path)
 
 @pytest.mark.parametrize("algorithm", ["ppo", "mappo"])
 def test_one_and_two_gpu_matrix_changes_only_inference_device(benchmark, algorithm, tmp_path):
-    args = argparse.Namespace(matrix="devices", algorithm=algorithm, workers=8, envs_per_worker=2,
+    args = workload(matrix="devices", algorithm=algorithm, workers=8, envs_per_worker=2,
                               frames_per_batch=1024, total_steps=262144, torch_threads=1,
                               learner_device="cuda:0", profile=False)
     configs = []
@@ -140,17 +145,17 @@ def test_gpu_sampling_matches_uuid_after_slurm_ordinal_remapping(benchmark, tmp_
              (16, 2, 1024), (8, 2, 512), (8, 2, 2048), (8, 4, 2048)]),
     ("mappo", [(4, 2, 1024), (8, 2, 1024), (8, 4, 1024)]),
 ])
-def test_final_matrix_uses_requested_layouts_and_baseline_checkout(benchmark, algorithm, expected, tmp_path):
-    args = argparse.Namespace(matrix="final", algorithm=algorithm, layout=None,
+def test_matrix_uses_configured_layouts(benchmark, algorithm, expected, tmp_path):
+    args = workload(matrix="layouts", algorithm=algorithm, layout=None,
                               workers=1, envs_per_worker=1, total_steps=262144,
-                              torch_threads=1, learner_device="cuda", source_root=tmp_path / "baseline")
+                              torch_threads=1, learner_device="cuda")
     candidates = benchmark["matrix_candidates"](args, {"inherited": None})
     assert [row[:3] for row in candidates] == expected
     for workers, envs, frames, _, mask, backend, device in candidates:
         assert (mask, backend, device) == (None, "process", "cpu")
         command = benchmark["training_command"](args, frames, tmp_path / "run",
             workers=workers, envs_per_worker=envs)
-        assert command[1] == str(args.source_root / "run.py")
+        assert command[1] == str(PROJECT_ROOT / "run.py")
         assert command[command.index("--total-steps") + 1] == "262144"
         overrides = [command[index + 1] for index, value in enumerate(command) if value == "--set"]
         config = load_and_expand_scenario(command[command.index("--scenario") + 1], overrides=overrides)
@@ -165,8 +170,7 @@ def test_final_matrix_uses_requested_layouts_and_baseline_checkout(benchmark, al
             benchmark["parse_layout"](value)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_hpc_summary_handles_baseline_instrumentation_and_rejects_invalid_runs(benchmark, legacy, tmp_path):
+def test_hpc_summary_rejects_invalid_runs(benchmark, tmp_path):
     summary = {"environment_steps": 262144, "agent_steps": 262144, "optimizer_steps": 2048,
                "physics_steps": 262144, "completed_episodes": 30, "perf/worker_count": 2,
                "perf/environment_slots": 4, "perf/collection_device": "cpu", "perf/learner_device": "cuda",
@@ -175,20 +179,18 @@ def test_hpc_summary_handles_baseline_instrumentation_and_rejects_invalid_runs(b
     snapshot = {"config": {"algorithm": {"params": {"frames_per_batch": 7}},
                             "experiment": {"total_steps": 262144}},
                 "provenance": {"execution": {}, "git": {"commit": "baseline"}}}
-    if not legacy:
-        summary.update({"perf/collection_backend": "process", "perf/collection_batches": 32768,
-                        "perf/last_collection_batch_frames": 8, "perf/process/cpu_affinity": [1, 3],
-                        "perf/workers/0/cpu_affinity": [1, 3], "perf/workers/1/cpu_affinity": [1, 3],
-                        "perf/workers/0/pid": 101, "perf/workers/1/pid": 102})
+    summary.update({"perf/collection_backend": "process", "perf/collection_batches": 32768,
+                    "perf/last_collection_batch_frames": 8, "perf/process/cpu_affinity": [1, 3],
+                    "perf/workers/0/cpu_affinity": [1, 3], "perf/workers/1/cpu_affinity": [1, 3],
+                    "perf/workers/0/pid": 101, "perf/workers/1/pid": 102})
     (tmp_path / "config_snapshot.json").write_text(json.dumps(snapshot))
     def report(**kwargs):
         (tmp_path / "run_summary.json").write_text(json.dumps(summary))
         return benchmark["report_run"](tmp_path, 262144, None, [1, 3], learner_device="cuda", **kwargs)
     result = report()
     assert result["actual_batch_frames"] == 8
-    assert result["batch_frames_measured"] is not legacy
-    assert result["worker_affinity_verified"] == (None if legacy else True)
-    assert result["actual_worker_processes"] == (None if legacy else 2)
+    assert result["worker_affinity_verified"] is True
+    assert result["actual_worker_processes"] == 2
     summary["environment_steps"] = 262152
     with pytest.raises(RuntimeError, match="invalid collected budget"):
         report()
@@ -205,20 +207,19 @@ def test_hpc_summary_handles_baseline_instrumentation_and_rejects_invalid_runs(b
         report(compilation="both", compile_mode="default")
     summary["perf/compilation/backend"] = "inductor"
     report(compilation="both", compile_mode="default")
-    if not legacy:
-        summary["perf/learner_device"] = "cuda"
-        summary["perf/workers/1/cpu_affinity"] = [1, 4]
-        with pytest.raises(RuntimeError, match="workers did not inherit"):
-            report()
-        summary["perf/workers/1/cpu_affinity"] = [1, 3]
-        summary["perf/workers/1/pid"] = 101
-        with pytest.raises(RuntimeError, match="worker process count"):
-            report()
+    summary["perf/learner_device"] = "cuda"
+    summary["perf/workers/1/cpu_affinity"] = [1, 4]
+    with pytest.raises(RuntimeError, match="workers did not inherit"):
+        report()
+    summary["perf/workers/1/cpu_affinity"] = [1, 3]
+    summary["perf/workers/1/pid"] = 101
+    with pytest.raises(RuntimeError, match="worker process count"):
+        report()
 
 
 @pytest.mark.parametrize("algorithm", ["ppo", "mappo"])
 def test_compilation_matrix_changes_only_compilation_with_equal_warmup(benchmark, algorithm, tmp_path):
-    args = argparse.Namespace(matrix="compilation", algorithm=algorithm, workers=8, envs_per_worker=2,
+    args = workload(matrix="compilation", algorithm=algorithm, workers=8, envs_per_worker=2,
                               frames_per_batch=1024, total_steps=262144, torch_threads=1,
                               learner_device="cuda", collection_backend="process", collection_device="cpu",
                               compile_mode="default", compile_warmup_updates=3, profile=False)

@@ -1,7 +1,7 @@
 # Six architectures x two training seeds = 12 independent trials.
 # Uses historical PPO updates; collector counts are explicit for the target allocation.
 name: PPO architecture pretraining
-experiment_id: phase6-ppo-architectures-v1
+experiment_id: ppo-architectures-v1
 algorithm: ppo
 scenario: configs/scenarios/ppo_lap_completion_pretrain.yaml
 total_steps: 24576000
@@ -20,4 +20,4 @@ fixed_overrides:
 max_concurrent_trials: 6
 resources_per_trial: {cpu: 10, gpu: 1}
 evaluation: {seed: 10042, episodes: 20, every_steps: 2048000, max_steps: 8000}
-wandb: {mode: online, project: marl-f110-complete, group: phase6-ppo-pretraining}
+wandb: {mode: online, project: marl-f110-complete, group: ppo-pretraining}

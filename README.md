@@ -415,7 +415,11 @@ python3 scripts/launch_experiment.py --root "$ROOT" --resume --tasks 1
 
 Use a fresh root for a new experiment. Preview shows trial keys, dependencies
 or fixed work queues, output directories, CPU capacity and worker counts
-without writing files. Linux `taskset` divides local CPUs among concurrent tasks.
+without writing files. Compare each job's `required_cpus` with `cpus_per_task`.
+Each collector process needs `experiment.torch_threads` CPUs. The reservation
+covers the learner and any background evaluation coordinator. Parallel
+evaluation workers need additional CPUs. Serial collection shares the learner.
+Linux `taskset` divides local CPUs among concurrent tasks.
 Use `--plan --tasks N --plan-cpus C` to preview N Slurm tasks with C CPUs each.
 On Slurm, omit `--tasks` and request the task count with `sbatch --ntasks`.
 
@@ -716,6 +720,21 @@ overhead. See the [P1](reports/physics_p1.md) and [P2](reports/physics_p2.md)
 reports for physics and collection benchmarks and reproduction commands.
 
 ## HPC benchmarks
+
+Use [the collection matrix](configs/collection_matrix.json) to compare layouts
+on one host. Each layout specifies workers, environments per worker and frames
+per batch. Use [the HPC matrix](configs/hpc_matrix.json) to plan independent
+trials across nodes. Both commands accept `--config` for a different matrix.
+
+```bash
+python3 scripts/benchmark_collection.py --matrix layouts --algorithm ppo --dry-run
+python3 scripts/hpc/submit_ppo_matrix.py --suite smoke --plan-only --tag example
+```
+
+The first command prints trainer commands. The second writes a plan under
+`outputs/hpc_profile_matrix/example/`. Use a fresh tag for each plan.
+Select a single profile by its generated name, such as `--profile strong_n2`.
+
 
 Slurm starts one Ray node per allocated host. Tune places independent trials on
 those nodes. Each trial owns a native PPO or MAPPO learner and its TorchRL

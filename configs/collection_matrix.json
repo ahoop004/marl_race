@@ -1,0 +1,31 @@
+{
+  "defaults": {
+    "workers": 8, "envs_per_worker": 2, "frames_per_batch": 1024,
+    "total_steps": 262144, "repetitions": 3, "torch_threads": 1,
+    "compile_warmup_updates": 3, "seed": 42
+  },
+  "algorithms": {
+    "ppo": {
+      "scenario": "configs/scenarios/ppo_lap_completion_pretrain.yaml",
+      "n_steps": 4096, "batch_size": 512, "n_epochs": 4,
+      "layouts": ["4x2x1024", "8x1x1024", "8x2x1024", "8x4x1024", "16x2x1024",
+                  "8x2x512", "8x2x2048", "8x4x2048"]
+    },
+    "mappo": {
+      "scenario": "configs/scenarios/mappo_2v2_completion_scratch.yaml",
+      "n_steps": 2048, "batch_size": 512, "n_epochs": 5,
+      "layouts": ["4x2x1024", "8x2x1024", "8x4x1024"]
+    }
+  },
+  "batches": [512, 1024, 2048],
+  "compilation": ["eager", "actor", "critic", "both"],
+  "devices": {
+    "one_gpu": ["centralized", "cuda:0"],
+    "two_gpu": ["centralized", "cuda:1"]
+  },
+  "inference": {
+    "grouped_cpu": ["process", "cpu"],
+    "central_cpu": ["centralized", "cpu"],
+    "central_cuda": ["centralized", "cuda"]
+  }
+}

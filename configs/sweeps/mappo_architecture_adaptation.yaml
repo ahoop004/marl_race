@@ -2,7 +2,7 @@
 # Transfer arms use PPO seed 42 independently of the MAPPO training seed.
 # Populate the manifest from real PPO best.pt files before running preflight.
 name: MAPPO architecture adaptation comparison
-experiment_id: phase6-mappo-adaptation-v1
+experiment_id: mappo-adaptation-v1
 algorithm: mappo
 scenario: configs/scenarios/mappo_2v2_completion_scratch.yaml
 total_steps: 24576000
@@ -26,4 +26,4 @@ fixed_overrides:
 max_concurrent_trials: 6
 resources_per_trial: {cpu: 10, gpu: 1}
 evaluation: {seed: 10042, episodes: 20, every_steps: 2048000, max_steps: 8000}
-wandb: {mode: online, project: marl-f110-complete, group: phase6-mappo-adaptation}
+wandb: {mode: online, project: marl-f110-complete, group: mappo-adaptation}

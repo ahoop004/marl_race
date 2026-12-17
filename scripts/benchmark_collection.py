@@ -1,25 +1,4 @@
-"""Matched final, batch, affinity, inference, and compilation experiments on HPC.
-
-Examples:
-  srun --ntasks=1 --cpus-per-task=32 --cpu-bind=verbose,cores \
-    python3 scripts/benchmark_collection.py --matrix final --algorithm ppo
-  srun --ntasks=1 --cpus-per-task=32 --cpu-bind=verbose,cores \
-    python3 scripts/benchmark_collection.py --matrix compilation --algorithm ppo
-  srun --ntasks=1 --cpus-per-task=32 --cpu-bind=verbose,cores \
-    python3 scripts/benchmark_collection.py --matrix batches
-  srun --ntasks=1 --cpus-per-task=32 --cpu-bind=verbose,cores \
-    python3 scripts/benchmark_collection.py --matrix affinity --placement-cpus 16
-
-Affinity uses taskset on the complete trainer process tree, without changing
-NUMA memory policy or pinning individual workers. Socket-local and spread use
-equal physical-core counts; inherited scheduling retains the full allowed set.
-Use --source-root for a baseline checkout, with a separate --output-root. Older
-checkouts may lack affinity/batch instrumentation; absent measurements stay null.
-Inference/worker timings overlap collection; GAE/optimization overlap update.
-Compilation first-call seconds include forward compilation and execution.
-Backward compilation and later shape/guard recompiles remain in the regular
-collection/update timings. CUDA Graphs are disabled; warmup is reported separately.
-"""
+"""Compare collection layouts from configs/collection_matrix.json on one host."""
 import argparse
 import json
 import shlex
@@ -33,11 +12,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from utils.cpu_affinity import cpu_placement
+from marl_race.execution.resources import required_cpus
+
+DEFAULT_CONFIG = PROJECT_ROOT / "configs/collection_matrix.json"
 
 
-def run_training(command, destination, profile, source_root=PROJECT_ROOT):
+
+def run_training(command, destination, profile):
     if not profile or shutil.which("nvidia-smi") is None:
-        subprocess.run(command, cwd=source_root, check=True)
+        subprocess.run(command, cwd=PROJECT_ROOT, check=True)
         return
     # Device-wide samples include startup/saving and other GPU users. Keep this
     # diagnostic in separate profiled runs, outside the throughput comparison.
@@ -47,7 +30,7 @@ def run_training(command, destination, profile, source_root=PROJECT_ROOT):
             "--format=csv,noheader,nounits", "--loop-ms=500"],
             stdout=samples, stderr=subprocess.DEVNULL)
         try:
-            subprocess.run(command, cwd=source_root, check=True)
+            subprocess.run(command, cwd=PROJECT_ROOT, check=True)
         finally:
             sampler.terminate()
             try:
@@ -61,23 +44,20 @@ def run_training(command, destination, profile, source_root=PROJECT_ROOT):
                    for key, value in summary.items()
                    if key.startswith("perf/cuda_devices/") and key.endswith("/uuid")}
         rows = {index: [] for index in devices}
-        legacy_rows = []
         samples.seek(0)
         for line in samples:
             try:
-                physical_index, uuid, utilization, memory = (part.strip() for part in line.split(","))
-                physical_index, utilization, memory = map(float, (physical_index, utilization, memory))
+                _, uuid, utilization, memory = (part.strip() for part in line.split(","))
+                utilization, memory = map(float, (utilization, memory))
             except ValueError:
                 continue
             for index, expected_uuid in devices.items():
                 # Slurm can remap CUDA ordinal 0 to any physical GPU index.
                 if uuid.removeprefix("GPU-").lower() == expected_uuid:
                     rows[index].append((utilization, memory))
-            if not devices and physical_index == summary.get("perf/cuda_device_index"):
-                legacy_rows.append((utilization, memory))
         groups = {f"perf/cuda_devices/{index}/sampling/": values for index, values in rows.items()}
         primary = str(summary.get("perf/cuda_device_index"))
-        groups["perf/cuda_device_sampling/"] = rows.get(primary, legacy_rows)
+        groups["perf/cuda_device_sampling/"] = rows.get(primary, [])
         for prefix, values in groups.items():
             if values:
                 summary.update({prefix + "scope": "device-wide, whole run including startup and saving",
@@ -112,22 +92,18 @@ def placement_masks(placement, count, minimum):
 
 def training_command(args, frames, destination, mask=None, *, backend="process", collection_device="cpu",
                      workers=None, envs_per_worker=None, compilation=None):
-    scenario = ("ppo_lap_completion_pretrain.yaml" if args.algorithm == "ppo"
-                else "mappo_2v2_completion_scratch.yaml")
-    target = 4096 if args.algorithm == "ppo" else 2048
-    epochs = 4 if args.algorithm == "ppo" else 5
-    source_root = getattr(args, "source_root", PROJECT_ROOT)
+    workload = args.config["algorithms"][args.algorithm]
     workers = args.workers if workers is None else workers
     envs_per_worker = args.envs_per_worker if envs_per_worker is None else envs_per_worker
-    command = [sys.executable, str(source_root / "run.py"), "--scenario", f"configs/scenarios/{scenario}",
-               "--total-steps", str(args.total_steps), "--seed", "42", "--no-wandb", "--no-render",
+    command = [sys.executable, str(PROJECT_ROOT / "run.py"), "--scenario", workload["scenario"],
+               "--total-steps", str(args.total_steps), "--seed", str(args.seed), "--no-wandb", "--no-render",
                "--torch-threads", str(args.torch_threads), "--output-dir", str(destination),
                "--run-id", destination.name, "--quiet"]
     overrides = [f"experiment.parallel_envs={workers}",
                  f"experiment.envs_per_worker={envs_per_worker}",
                  f"++algorithm.params.frames_per_batch={frames}",
-                 f"algorithm.params.n_steps={target}", "algorithm.params.batch_size=512",
-                 f"algorithm.params.n_epochs={epochs}", f"execution.params.device={args.learner_device}",
+                 *(f"algorithm.params.{key}={workload[key]}" for key in ("n_steps", "batch_size", "n_epochs")),
+                 f"execution.params.device={args.learner_device}",
                  f"execution.params.collection_device={collection_device}", "evaluation.enabled=false",
                  "++experiment.measure_services=true", "++logging.telemetry=true",
                  f"++experiment.measure_stages={str(getattr(args, 'profile', False)).lower()}",
@@ -158,14 +134,10 @@ def report_run(destination, target, mask, allowed, *, backend="process", collect
     config = snapshot["config"]
     execution = snapshot["provenance"]["execution"]
     actual = summary["environment_steps"]
-    # The pre-optimization grouped collector did not export batch/placement data.
-    # Its fixed synchronous batch size can be derived from the saved configuration.
-    slots = int(summary["perf/environment_slots"])
-    frames = config["algorithm"]["params"]["frames_per_batch"]
-    batch = summary.get("perf/last_collection_batch_frames", ((frames + slots - 1) // slots) * slots)
+    batch = summary["perf/last_collection_batch_frames"]
     for name, expected in (("collection_backend", backend), ("collection_device", collection_device),
                            ("learner_device", learner_device)):
-        measured = summary.get(f"perf/{name}", execution.get(name, "process" if name == "collection_backend" else None))
+        measured = summary.get(f"perf/{name}", execution.get(name))
         if expected is not None and measured != expected:
             raise RuntimeError(f"{destination}: {name} did not match requested {expected}")
     if config["experiment"]["total_steps"] != target:
@@ -180,7 +152,7 @@ def report_run(destination, target, mask, allowed, *, backend="process", collect
         if compilation != "eager" and (summary.get("perf/compilation/backend") != "inductor" or
                 (compile_mode is not None and summary.get("perf/compilation/mode") != compile_mode)):
             raise RuntimeError(f"{destination}: compilation backend/mode did not match the requested experiment")
-    parent = summary.get("perf/process/cpu_affinity")
+    parent = summary["perf/process/cpu_affinity"]
     if parent is not None and ((allowed is not None and not set(parent).issubset(allowed))
                                or (mask is not None and parent != mask)):
         raise RuntimeError(f"{destination}: parent affinity does not match the allocated placement")
@@ -188,16 +160,11 @@ def report_run(destination, target, mask, allowed, *, backend="process", collect
                     if key.startswith("perf/workers/") and key.endswith("/cpu_affinity")}
     expected_workers = int(summary["perf/worker_count"])
     expected_processes = expected_workers if summary["perf/environment_slots"] > 1 or backend == "centralized" else 0
-    affinity_verified = None
-    if parent is not None:
-        if len(worker_masks) != expected_processes or any(value != parent for value in worker_masks.values()):
-            raise RuntimeError(f"{destination}: workers did not inherit the parent affinity")
-        affinity_verified = True
-    elif worker_masks:
+    if len(worker_masks) != expected_processes or any(value != parent for value in worker_masks.values()):
         raise RuntimeError(f"{destination}: workers did not inherit the parent affinity")
     worker_pids = {value for key, value in summary.items()
                    if key.startswith("perf/workers/") and key.endswith("/pid")}
-    if worker_pids and len(worker_pids) != expected_processes:
+    if len(worker_pids) != expected_processes:
         raise RuntimeError(f"{destination}: worker process count did not match the configured layout")
     boundaries = {stage: sum(value for key, value in summary.items()
                             if key.startswith("perf/boundaries/") and key.endswith(f"/{stage}_seconds"))
@@ -205,7 +172,6 @@ def report_run(destination, target, mask, allowed, *, backend="process", collect
                                 "rollout_device_transfer", "gae", "optimization")}
     report = dict(run=str(destination), decisions=actual, budget_overshoot=actual - target,
                           collection_batches=summary.get("perf/collection_batches"), actual_batch_frames=batch,
-                          batch_frames_measured="perf/last_collection_batch_frames" in summary,
                           decisions_per_second=summary["perf/environment_steps_per_second"],
                           steady_decisions_per_second=summary.get("perf/steady_environment_steps_per_second"),
                           learner_samples_per_second=summary["perf/learner_samples_per_second"],
@@ -213,9 +179,9 @@ def report_run(destination, target, mask, allowed, *, backend="process", collect
                           physics_steps=summary["physics_steps"], completed_episodes=summary["completed_episodes"],
                           learner_samples=summary["agent_steps"], optimizer_steps=summary["optimizer_steps"],
                           backend=backend, collection_device=collection_device, learner_device=learner_device,
-                          cpu_affinity=parent, worker_affinity_verified=affinity_verified,
+                          cpu_affinity=parent, worker_affinity_verified=True,
                           expected_worker_processes=expected_processes,
-                          actual_worker_processes=len(worker_pids) if worker_pids else (0 if not expected_processes else None),
+                          actual_worker_processes=len(worker_pids),
                           source_commit=snapshot["provenance"].get("git", {}).get("commit"),
                           source_dirty=snapshot["provenance"].get("git", {}).get("dirty"),
                           worker_startup_seconds=summary.get("perf/boundaries/initialization/worker_startup_seconds"),
@@ -247,24 +213,18 @@ def parse_layout(value):
 
 
 def matrix_candidates(args, masks):
-    if args.matrix == "devices":
-        return [(args.workers, args.envs_per_worker, args.frames_per_batch, name, None, "centralized", device)
-                for name, device in (("one_gpu", "cuda:0"), ("two_gpu", "cuda:1"))]
+    config = args.config
+    if args.matrix in {"inference", "devices"}:
+        return [(args.workers, args.envs_per_worker, args.frames_per_batch, name, None, backend, parse_device(device))
+                for name, (backend, device) in config[args.matrix].items()]
     if args.matrix == "compilation":
         return [(args.workers, args.envs_per_worker, args.frames_per_batch, name, None,
-                 args.collection_backend, args.collection_device) for name in ("eager", "actor", "critic", "both")]
-    if args.matrix == "final":
-        layouts = args.layout or ([(4, 2, 1024), (8, 1, 1024), (8, 2, 1024), (8, 4, 1024),
-                                  (16, 2, 1024), (8, 2, 512), (8, 2, 2048), (8, 4, 2048)]
-                                 if args.algorithm == "ppo" else
-                                 [(4, 2, 1024), (8, 2, 1024), (8, 4, 1024)])
+                 args.collection_backend, args.collection_device) for name in config["compilation"]]
+    if args.matrix == "layouts":
+        layouts = args.layout or [parse_layout(item) for item in config["algorithms"][args.algorithm]["layouts"]]
         return [(workers, envs, size, "inherited", None, "process", "cpu")
                 for workers, envs, size in dict.fromkeys(layouts)]
-    if args.matrix == "inference":
-        return [(args.workers, args.envs_per_worker, args.frames_per_batch, name, None, backend, device)
-                for name, backend, device in (("grouped_cpu", "process", "cpu"),
-                    ("central_cpu", "centralized", "cpu"), ("central_cuda", "centralized", "cuda"))]
-    frames = (512, 1024, 2048) if args.matrix == "batches" else (args.frames_per_batch,)
+    frames = config["batches"] if args.matrix == "batches" else (args.frames_per_batch,)
     return [(args.workers, args.envs_per_worker, size, name, mask, "process", "cpu")
             for size in frames for name, mask in masks.items()]
 
@@ -277,44 +237,37 @@ def parse_device(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--matrix", choices=("final", "batches", "affinity", "inference", "compilation", "devices"), required=True)
+    parser.add_argument("--matrix", choices=("layouts", "batches", "affinity", "inference", "compilation", "devices"), required=True)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--algorithm", choices=("ppo", "mappo"), default="ppo")
-    parser.add_argument("--workers", type=int, default=8,
-                        help="Workers for fixed-layout matrices; use --layout for final")
-    parser.add_argument("--envs-per-worker", type=int, default=2,
-                        help="Envs per worker for fixed-layout matrices; use --layout for final")
-    parser.add_argument("--frames-per-batch", type=int, default=1024, help="Fixed for affinity/inference/compilation/devices matrices")
+    for key in ("workers", "envs-per-worker", "frames-per-batch", "total-steps", "repetitions",
+                "torch-threads", "compile-warmup-updates", "seed"):
+        parser.add_argument(f"--{key}", type=int)
     parser.add_argument("--layout", type=parse_layout, action="append",
-                        help="Select a final-matrix shortlist; repeat for multiple WORKERSxENVSxFRAMES layouts")
-    parser.add_argument("--source-root", type=Path, default=PROJECT_ROOT,
-                        help="Training checkout, e.g. a baseline worktree; the same runner drives both revisions")
-    parser.add_argument("--total-steps", type=int, default=262144)
-    parser.add_argument("--repetitions", type=int, default=3)
-    parser.add_argument("--torch-threads", type=int, default=1)
+                        help="Repeat for multiple WORKERSxENVSxFRAMES layouts")
     parser.add_argument("--learner-device", type=parse_device, default="cuda")
     parser.add_argument("--collection-backend", choices=("process", "centralized"), default="process",
                         help="Backend for compilation experiments")
     parser.add_argument("--collection-device", type=parse_device, default="cpu",
                         help="Inference device for compilation experiments")
     parser.add_argument("--compile-mode", choices=("default", "max-autotune-no-cudagraphs"), default="default")
-    parser.add_argument("--compile-warmup-updates", type=int, default=3,
-                        help="Warmup updates for all four compilation candidates; included in the decision budget")
     parser.add_argument("--placement-cpus", type=int, default=None,
                         help="Physical cores for socket/spread; default is one thread budget per process")
-    parser.add_argument("--output-root", type=Path, default=PROJECT_ROOT / "outputs" / "hpc_final")
+    parser.add_argument("--output-root", type=Path, default=PROJECT_ROOT / "outputs" / "collection")
     parser.add_argument("--dry-run", action="store_true", help="Print commands without running or creating files")
     parser.add_argument("--profile", action="store_true",
                         help="Enable detailed inference/transfer timing; use separate runs for throughput")
     args = parser.parse_args()
+    args.config = json.loads(args.config.read_text())
+    for key, value in args.config["defaults"].items():
+        if getattr(args, key) is None:
+            setattr(args, key, value)
     if args.matrix == "devices":
         if args.learner_device not in {"cuda", "cuda:0"}:
             parser.error("--matrix devices requires --learner-device cuda:0")
         args.learner_device = "cuda:0"
-    args.source_root = args.source_root.expanduser().resolve()
-    if not (args.source_root / "run.py").is_file():
-        parser.error("--source-root must contain run.py")
-    if args.layout and args.matrix != "final":
-        parser.error("--layout is only supported with --matrix final")
+    if args.layout and args.matrix != "layouts":
+        parser.error("--layout is only supported with --matrix layouts")
     if min(args.workers, args.envs_per_worker, args.frames_per_batch, args.total_steps,
            args.repetitions, args.torch_threads, args.compile_warmup_updates) < 1:
         parser.error("Counts and budgets must be positive")
@@ -325,12 +278,26 @@ def main():
         if shutil.which("taskset") is None:
             parser.error("Affinity experiments require taskset")
         try:
-            minimum = (args.workers + 1) * args.torch_threads
+            minimum = required_cpus(args.workers, args.envs_per_worker, 0, threads=args.torch_threads)
             count = minimum if args.placement_cpus is None else args.placement_cpus
             masks = placement_masks(placement, count, minimum)
         except ValueError as exc:
             parser.error(str(exc))
-    candidates = matrix_candidates(args, masks)
+    try:
+        candidates = matrix_candidates(args, masks)
+    except (ValueError, argparse.ArgumentTypeError) as exc:
+        parser.error(str(exc))
+    if not candidates:
+        parser.error("The selected matrix has no candidates")
+    for workers, envs, frames, name, mask, backend, _ in candidates:
+        if args.matrix == "compilation" and name not in {"eager", "actor", "critic", "both"}:
+            parser.error(f"Unknown compilation setting {name}")
+        if backend not in {"process", "centralized"} or type(frames) is not int or frames < 1:
+            parser.error(f"Invalid collection settings for {name}")
+        needed = required_cpus(workers, envs, 0, threads=args.torch_threads, centralized=backend == "centralized")
+        allowed = mask or placement["cpu_affinity"]
+        if allowed and needed > len(allowed) and not args.dry_run:
+            parser.error(f"{workers}x{envs} requires {needed} CPUs, allocation has {len(allowed)}")
     for repeat in range(1, args.repetitions + 1):
         # Rotate order to reduce bias from node load/warm caches between repetitions.
         offset = (repeat - 1) % len(candidates)
@@ -345,7 +312,7 @@ def main():
                 continue
             if destination.exists():
                 parser.error(f"Output already exists: {destination}; use another --output-root")
-            run_training(command, destination, args.profile, args.source_root)
+            run_training(command, destination, args.profile)
             report_run(destination, args.total_steps, mask, placement["cpu_affinity"],
                        backend=backend, collection_device=device, learner_device=args.learner_device,
                        compilation=compilation, compile_mode=args.compile_mode)
