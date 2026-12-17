@@ -7,9 +7,9 @@ from pathlib import Path
 import yaml
 
 from application.configuration import validate_experiment_scenario
-from core.map_selection import SPECIALISTS
+from core.map_selection import manifest_rows, specialist_names, specialist_rows, split_maps
 from core.provenance import source_revision
-from unified_v2.state import REPO, digest, planned, read, sha, subset, write
+from unified_v2.state import REPO, digest, planned, read, subset, write
 
 METHODS = [
     dict(distribution='categorical'),
@@ -42,11 +42,12 @@ def matrix(spec):
 
     add('P0', 'train', 'backbone')
     add('pin', 'pin', 'pin', ['P0'])
+    specialists = specialist_names(spec['specialists'])
     for prefix, family in [('L', 'lora'), ('F', 'full')]:
-        for i, skill in enumerate(SPECIALISTS, 1):
+        for i, skill in enumerate(specialists, 1):
             add(f'{prefix}{i}', 'train', family, ['pin'], skill=skill)
     add('P5', 'train', 'generalized', ['pin'])
-    add('bank', 'bank', 'bank', ['pin', *[f'L{i}' for i in range(1, 6)]])
+    add('bank', 'bank', 'bank', ['pin', *(name for name, job in jobs.items() if job['family'] == 'lora')])
     h = spec['hierarchy']
     for i, selector in enumerate(['geometry', 'preview_geometry'], 1):
         for k in h['fixed']:
@@ -87,16 +88,16 @@ def check_maps(c, checkout=REPO):
     maps = c['maps']
     env = c['environment']
     root = Path(env['map_dir'])
-    if (
-        root.resolve() != (checkout / 'maps_generated').resolve()
-        or sha(root / 'manifest.json') != maps['manifest_sha256']
-    ):
-        raise ValueError('Changed generated map manifest')
-    rows = read(root / 'manifest.json')['accepted']
-    for key, split, count in [('train', 'train', 40), ('selection', 'validation', 8)]:
-        paths = [r['map'] for r in rows if r['split'] == split]
-        if len(paths) != count or paths != maps[key] or any(not (root / p).is_file() for p in paths):
-            raise ValueError(f'Invalid {split} split')
+    if (not root.is_absolute() or root.resolve() != (checkout / maps['dataset_root']).resolve()
+            or not root.resolve().is_relative_to(checkout.resolve()) or not maps.get('manifest_sha256')):
+        raise ValueError('Changed generated map manifest or root')
+    rows = manifest_rows(root, maps)
+    for key, paths in split_maps(rows).items():
+        if key == 'final_test' and key not in maps:
+            continue
+        if not paths or paths != maps[key]:
+            raise ValueError(f'Invalid {key} split')
+    return rows
 
 
 def scenario(plan, job):
@@ -126,16 +127,14 @@ def scenario(plan, job):
             'cl/budget_exhausted',
         ]
     if name == 'P0':
-        maps.update(train=['circle_map'], selection=['circle_map'], root=str(REPO / 'maps'))
+        backbone = spec['backbone']
+        bundles = list(backbone['bundles'])
+        maps = c['maps'] = dict(train=bundles, selection=bundles, root=str(REPO / backbone['root']),
+                                cycle=maps['cycle'], pick=maps['pick'])
         env.update(map_dir=maps['root'], epoch_shuffle=False)
     if skill := job.get('skill'):
         run += '-' + skill
-        for key, n in [('train', 4), ('selection', 1)]:
-            maps[key] = [
-                m for m in maps[key] if f'{key if key == "train" else "validation"}_specialist_{skill}_' in m
-            ]
-            if len(maps[key]) != n:
-                raise ValueError(f'Invalid specialist maps for {skill}')
+        maps.update(deepcopy(plan['specialist_maps'][skill]))
     if 'pin' in job['depends']:
         c['phase2'] = dict(id=name, family=job.get('skill'), source_sha256=None)
         a = c['adaptation']
@@ -259,7 +258,7 @@ def validate(c):
             not cl['gate']['strict']
             or cl['gate']['cap'] is not None
             or cl['rehearsal'] != (0.2 if name in ('P10', 'P12') else 0.0)
-            or len(cl['tasks']) != 40
+            or len(cl['tasks']) != len(c['maps']['train'])
             or {t['bundle'] for t in cl['tasks']} != set(c['maps']['train'])
             or c['environment']['epoch_shuffle']
         )
@@ -308,8 +307,29 @@ def build(root, spec, preset):
     }
     # Stage A may have been launched in another worktree. Keep the original
     # preset intact and require the identical generated map manifest here.
-    base['environment']['map_dir'] = base['maps']['root'] = str(REPO / 'maps_generated')
-    check_maps(base)
+    spec = deepcopy(spec)
+    dataset_root = Path(spec['dataset_root'])
+    if dataset_root.is_absolute() or '..' in dataset_root.parts or not dataset_root.parts:
+        raise ValueError('dataset_root must be a directory relative to the execution checkout')
+    backbone = spec['backbone']
+    if not backbone['bundles'] or not isinstance(backbone['bundles'], list):
+        raise ValueError('Missing backbone map bundles')
+    from utils.map_loader import resolve_bundle_yaml
+    for bundle in backbone['bundles']:
+        resolve_bundle_yaml(REPO / backbone['root'], bundle)
+    base['maps']['dataset_root'] = spec['dataset_root']
+    base['environment']['map_dir'] = base['maps']['root'] = str(REPO / spec['dataset_root'])
+    rows = check_maps(base)
+    spec['benchmark']['dataset_root'] = spec['dataset_root']
+    spec['benchmark']['test_count'] = len(split_maps(rows)['final_test'])
+    if 'dataset' in original:
+        spec['curriculum'] = deepcopy(original['dataset']['curriculum'])
+    specialist_maps = {}
+    for skill in specialist_names(spec['specialists']):
+        splits = split_maps(specialist_rows(rows, skill))
+        if not splits['train'] or not splits['selection']:
+            raise ValueError(f'Missing training or validation maps for specialist {skill}')
+        specialist_maps[skill] = {key: splits[key] for key in ('train', 'selection')}
     base['maps'].pop('final_test', None)
     base['training_defaults']['device'] = base['execution']['params']['device'] = 'cpu'
     e = base['experiment']
@@ -323,6 +343,7 @@ def build(root, spec, preset):
         git=source_revision(REPO),
         code=source_code_sha256(),
         base=base,
+        specialist_maps=specialist_maps,
         hierarchy=hierarchy,
         network=reference['network'],
         lora=settings(REPO / 'configs/adaptation/ppo_lora.yaml')['lora'],
@@ -364,11 +385,11 @@ def build(root, spec, preset):
             job['configuration_hash'] = c['_launch']['configuration_hash']
         else:
             job['configuration_hash'] = digest([job, preset['sha256'], b])
-    for i in range(1, 6):
+    for i, skill in enumerate(spec['specialists'], 1):
         pair = [scenario(plan, jobs[p + str(i)]) for p in 'LF']
         for key in ('environment', 'maps', 'evaluation', 'reward'):
             if pair[0][key] != pair[1][key] or spec['budgets']['lora'] != spec['budgets']['full']:
-                raise ValueError(f'Unmatched specialist pair {i}')
+                raise ValueError(f'Unmatched specialist pair {skill}')
     return plan
 
 

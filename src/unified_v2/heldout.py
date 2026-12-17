@@ -1,4 +1,4 @@
-"""Optional locked, evaluation-only extension of the 118-job V2 graph."""
+"""Optional locked, evaluation-only extension of the V2 graph."""
 
 from collections import Counter, defaultdict
 import json
@@ -9,16 +9,18 @@ from utils.artifacts import evaluation_rows
 from unified_v2.state import REPO, digest, install_extension, join_extension, load, locked, read, sha, write
 
 FILE = 'heldout-v1.json'
-SPLITS = {'test': 12, 'original': 8}
-FEATURES = ['straight', 'sweeper', 'hairpin', 'chicane', 's_curve']
+SPLITS = ('test', 'original')
 
 
 def protocol(base):
     from hierarchical.benchmark import enumerate_trials
     from utils.characteristics import load_characteristics
 
+    from marl_race.analysis.statistics import F110_MAPS
+
     groups = {}
-    for split, count in SPLITS.items():
+    for split in SPLITS:
+        count = len(F110_MAPS) if split == 'original' else base['test_count']
         cfg = dict(
             base,
             splits=[split],
@@ -27,7 +29,7 @@ def protocol(base):
             lateral_m=[0.0],
             heading_rad=[0.0],
             lap_start_m=[0.0],
-            features=FEATURES,
+            features=base['heldout_features'],
         )
         laps = list(enumerate_trials(dict(cfg, modes=['lap'], speeds_m_s=[2.0])))
         if len(laps) != count or len({t['map'] for t in laps}) != count:
@@ -44,8 +46,11 @@ def protocol(base):
 
 
 def matrix(jobs, identity):
+    from unified_v2.baselines import IDS
+
     sources = [j for j in jobs.values() if j['kind'] in ('train', 'selector')]
-    if len(sources) != 61 or len(jobs) != 118:
+    if (not {'bank', 'comparison', *IDS} <= jobs.keys()
+            or any('eval-' + j['id'] not in jobs for j in sources if j['kind'] == 'train')):
         raise ValueError('Expected the complete V2 baseline graph')
     result = {}
     for split in SPLITS:

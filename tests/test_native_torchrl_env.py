@@ -82,7 +82,7 @@ def test_all_output_fields_own_storage_across_steps_resets_and_sibling_writes(de
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
     env = NativeRaceTorchRLEnv(team_task({}), reward_mode="team_shared",
-                              device=device, environment_id=17, batch_reports=True)
+                              device=device, environment_id=17)
     try:
         initial = env.reset(seed=3)
         first = env.step(zero_policy(initial))["next"]

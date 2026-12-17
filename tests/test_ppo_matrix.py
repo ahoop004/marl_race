@@ -1,6 +1,5 @@
 """Focused profiling preflight and submission safeguards; no Slurm jobs or GPUs."""
 import csv
-from copy import deepcopy
 import importlib.util
 import json
 import os
@@ -181,16 +180,6 @@ def test_local_pipeline_stage_requires_handoff_and_reuses_driver_state(tmp_path,
     pipeline.run_local(value, ["mappo"], "cpu")
     assert len(captured) == 1
 
-    legacy = deepcopy(value)
-    legacy.update(schema_version=1, walltime="24:00:00", max_restarts=3)
-    legacy["stages"]["mappo"].update(nodes=2, cpus_per_node=24, gpus_per_node=2)
-    with pytest.raises(ValueError, match="original fixed Slurm layout"):
-        pipeline.run_local(legacy, ["mappo"], "cpu")
-    with pytest.raises(ValueError, match="original fixed Slurm layout"):
-        pipeline.submission_command(legacy, "mappo", options={"--nodes": "1"})
-    pipeline.stage_environment(legacy, "mappo")
-    legacy_exports = capsys.readouterr().out
-    assert "RAY_TUNE_FIXED_NODES=2" in legacy_exports and "RAY_TUNE_FIXED_GPUS_PER_NODE=2" in legacy_exports
     pipeline.stage_environment(value, "mappo")
     assert "RAY_TUNE_FIXED_NODES=''" in capsys.readouterr().out
 

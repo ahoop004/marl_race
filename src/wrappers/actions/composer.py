@@ -98,7 +98,8 @@ class ActionComposer:
     def contract_from_config(constraints: Dict, decision_dt: float | None = None) -> Dict:
         mode = constraints.get("speed_control", "direct")
         if mode == "direct":
-            return {"speed_control": "direct"}
+            return {"speed_control": mode, "units": ["rad", "m/s"],
+                    "prevent_reverse": bool(constraints.get("prevent_reverse", True))}
         wheel = mode in {"wheel_speed", "wheel_acceleration"}
         if wheel and constraints.get("speed_index", 1) != 1:
             raise ValueError("Wheel command must use speed_index 1")

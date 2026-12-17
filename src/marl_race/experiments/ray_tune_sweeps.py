@@ -12,6 +12,8 @@ import yaml
 from marl_race.experiments.ray_tune_sources import (NETWORKS, ADAPTATIONS, configuration_digest, read_sources, verify_source, inspect_model)
 from utils.artifacts import file_sha256, json_digest as digest
 
+ABLATION_GROUPS = {"observation", "action", "state", "chassis"}
+PRESET_GROUPS = {"network", "adaptation"} | ABLATION_GROUPS
 COLLECTOR_SEARCH_PATHS = {"experiment.parallel_envs", "experiment.envs_per_worker"}
 
 
@@ -126,7 +128,7 @@ def read_spec(path, repo):
         positive(search.get("num_samples"), "search.num_samples")
     # Fail before importing Ray or connecting to the cluster.
     for path, domain in search["parameters"].items():
-        if (not isinstance(path, str) or not (path in {"network", "adaptation", "hierarchical.interval"} | COLLECTOR_SEARCH_PATHS or re.fullmatch(r"(?:algorithm|network|adaptation\.lora)\.[A-Za-z_][A-Za-z0-9_.]*", path))
+        if (not isinstance(path, str) or not (path in PRESET_GROUPS | {"hierarchical.interval"} | COLLECTOR_SEARCH_PATHS or re.fullmatch(r"(?:algorithm|network|adaptation\.lora)\.[A-Za-z_][A-Za-z0-9_.]*", path))
                 or path in {"algorithm.name", "algorithm.backend", "algorithm.params.progress_unit", "algorithm.params.update_version"}):
             raise ValueError(f"Unsupported search path: {path!r}")
         domain_description(domain, search["method"], spec["allow_duplicates"])
@@ -135,8 +137,11 @@ def read_spec(path, repo):
                 raise ValueError(f"{path} requires positive integer choices or an integer range")
             for value in domain.get("values", [domain.get("low")]):
                 positive(value, path)
-        if path in {"network", "adaptation"}:
-            allowed = NETWORKS if path == "network" else ADAPTATIONS
+        if path in PRESET_GROUPS:
+            if path in ABLATION_GROUPS:
+                allowed = {p.stem for p in (repo / "configs" / path).glob("*.yaml")}
+            else:
+                allowed = NETWORKS if path == "network" else ADAPTATIONS
             if domain["type"] != "choice" or any(not isinstance(v, str) or v not in allowed for v in domain.get("values", [])):
                 raise ValueError(f"Unknown {path} preset; select choice values from {sorted(allowed)}")
     if "source_manifest" in spec:
@@ -280,6 +285,10 @@ def uses_model_groups(spec):
 
 
 def sampled_value(config, path, entry):
+    if path in ABLATION_GROUPS:
+        # Reconstructed frozen YAML no longer has a Hydra defaults list.
+        choices = config.get("_configuration", {}).get("choices", {})
+        return choices.get(path, entry.get("input_presets", {}).get(path))
     if path == "network":
         return entry.get("network_preset", config.get("_configuration", {}).get("choices", {}).get("network"))
     if path == "adaptation":
@@ -530,13 +539,15 @@ def preflight(settings, command_builder, repo):
     missing = set()
     for entry in [*probes, *settings["trial_plan"]]:
         entry.pop("source", None)
-        baseline = resolve({**entry, "parameters": {k: v for k, v in entry["parameters"].items() if k in {"network", "adaptation"}}})
+        baseline = resolve({**entry, "parameters": {k: v for k, v in entry["parameters"].items() if k in PRESET_GROUPS}})
         for path, value in entry["parameters"].items():
-            if path not in {"network", "adaptation"}:
+            if path not in PRESET_GROUPS:
                 validate_value(path, value, select_path(baseline, path))
         config = resolve(entry)
         preset = config["_configuration"]["choices"].get("network")
         entry.update(network_preset=preset, adaptation=config["adaptation"]["mode"])
+        if varied := ABLATION_GROUPS.intersection(entry["parameters"]):
+            entry["input_presets"] = {k: config["_configuration"]["choices"][k] for k in varied}
         if entry["adaptation"] != "scratch":
             key = (preset, entry.get("pretraining_seed"))
             if benchmark_source:
@@ -559,9 +570,9 @@ def preflight(settings, command_builder, repo):
         config = resolve(entry)
         if config["algorithm"]["name"] != settings["mode"]:
             raise ValueError("Scenario algorithm differs from sweep algorithm")
-        baseline = resolve({**entry, "parameters": {k: v for k, v in entry["parameters"].items() if k in {"network", "adaptation"}}})
+        baseline = resolve({**entry, "parameters": {k: v for k, v in entry["parameters"].items() if k in PRESET_GROUPS}})
         for path, value in entry["parameters"].items():
-            if path not in {"network", "adaptation"}:
+            if path not in PRESET_GROUPS:
                 validate_value(path, value, select_path(baseline, path))
             if sampled_value(config, path, entry) != value:
                 raise ValueError(f"Sampled value was not applied: {path}")
@@ -597,8 +608,7 @@ def preflight(settings, command_builder, repo):
             for key in ("n_steps", "frames_per_batch", "batch_size", "n_epochs"):
                 if actual.get(key) != config["algorithm"]["params"][key]:
                     raise ValueError(f"algorithm.params.{key} is shadowed in the learner configuration")
-        # Architectures/arms may vary; observation, reward, maps and opponents
-        # must stay controlled. Training seeds are replicated independently.
+        # Cache by the complete model inputs before excluding declared ablations from comparison.
         common = {"environment": config["environment"], "maps": config["maps"],
                   "agents": {aid: {k: v for k, v in agent.items() if k != "params"}
                              for aid, agent in config["agents"].items()}, "total_steps": config["experiment"]["total_steps"]}
@@ -606,6 +616,19 @@ def preflight(settings, command_builder, repo):
         if model_key not in model_cache:
             source_kwargs = {"benchmark_source": entry["benchmark_source"]} if entry.get("benchmark_source") else {}
             model_cache[model_key] = inspect_model(config, entry.get("source"), **source_kwargs)
+        if varied := ABLATION_GROUPS.intersection(entry["parameters"]):
+            common = deepcopy(common)
+            if "chassis" in varied:
+                for key in ("m", "I", "lf", "lr", "h", "length", "width"):
+                    common["environment"]["vehicle_params"].pop(key)
+            if "state" in varied:
+                common["environment"].pop("critic_state")
+            for agent in common["agents"].values():
+                if agent["trainable"]:
+                    if "observation" in varied:
+                        agent.pop("observation")
+                    if "action" in varied:
+                        agent.pop("action_constraints")
         return config, protocols, common, model_cache[model_key]
 
     for entry in probes:

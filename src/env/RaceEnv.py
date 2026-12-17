@@ -318,12 +318,12 @@ class RaceEnv:
         # Keeping the centerline block fixed-size preserves a stable critic
         # input shape across maps, including environments where the values are
         # unavailable and therefore represented by zeros.
-        lifecycle_dims = 5  # active, finished, crashed, truncated, completed laps
-        self._central_state_dim = self.n_agents * (
-            len(self._central_state_keys)
-            + lifecycle_dims
-            + len(_CENTERLINE_GLOBAL_STATE_KEYS)
-        )
+        self.central_state_blocks = {
+            "physical": self.n_agents * len(self._central_state_keys),
+            "lifecycle": self.n_agents * 5,  # active, finished, crashed, truncated, completed laps
+            "centerline": self.n_agents * len(_CENTERLINE_GLOBAL_STATE_KEYS),
+        }
+        self._central_state_dim = sum(self.central_state_blocks.values())
         self.possible_agents = list(cfg.get("physical_agent_ids") or [f"car_{i}" for i in range(self.n_agents)])
         if (len(self.possible_agents) != self.n_agents or len(set(self.possible_agents)) != self.n_agents
                 or any(not isinstance(aid, str) or not aid for aid in self.possible_agents)):

@@ -9,7 +9,6 @@ import torch
 
 from agents.common.checkpoints import read_checkpoint
 from application.phase2 import validate_p0
-from core.map_selection import SPECIALISTS
 from unified_v2.plan import scenario
 from unified_v2.state import read, sha, write
 
@@ -162,7 +161,7 @@ def publish(plan, jobs, bank):
     root = Path(plan['root'])
     target = root / ('bank' if bank else 'pin')
     skills = []
-    for i, family in enumerate(['base', *SPECIALISTS] if bank else ['base']):
+    for i, family in enumerate(['base', *plan['spec']['specialists']] if bank else ['base']):
         code = f'L{i}' if i else 'P0'
         job = jobs[code]
         result = job['result']

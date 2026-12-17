@@ -145,8 +145,8 @@ def _distribution_metrics(agent, data, key, distribution, policy):
     old_log_prob = data[key('raw_log_prob')]
     valid = agent.actor.valid_action(actions) & old_log_prob.isfinite().all()
     composition = not distribution.categorical and (policy is None or policy.composition)
-    entropy = policy is None or policy.legacy or 'routing_entropy' in policy.groups
-    duration = distribution.durations and (policy is None or policy.legacy or 'duration' in policy.groups)
+    entropy = policy is None or 'routing_entropy' in policy.groups
+    duration = distribution.durations and (policy is None or 'duration' in policy.groups)
     if not (composition or entropy or duration):
         if not valid:
             raise ValueError('Invalid composition action or nonfinite rollout likelihood')

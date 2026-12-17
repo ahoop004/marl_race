@@ -32,21 +32,6 @@ def resolve_checkpoint_path(value: str, *, operation="evaluation", base_dir=None
     return path
 
 
-def normalize_resume_budget(budget, saved_config):
-    """Correct the unused episode field in older async step-based runs."""
-    from training.evaluation_config import resolve_evaluation_protocol
-
-    experiment = saved_config["experiment"]
-    if (not isinstance(budget, dict) or not budget.get("n_episodes")
-            or budget.get("total_steps") is None or budget["total_steps"] != experiment.get("total_steps")
-            or not experiment.get("async_evaluation") or not (saved_config.get("evaluation") or {}).get("enabled")
-            or saved_config.get("phase2") or saved_config.get("pipeline")):
-        return budget
-    if budget["n_episodes"] == resolve_evaluation_protocol(saved_config, "selection")["episodes"]:
-        return {**budget, "n_episodes": 0}
-    return budget
-
-
 def validate_resume_experiment(metadata, scenario):
     """Recovery must retain task, reward, opponent and evaluation protocols."""
     from core.provenance import behavior_contracts, collect_map_protocols
@@ -58,44 +43,17 @@ def validate_resume_experiment(metadata, scenario):
         raise ValueError("Recovery requires the same Phase 2 experiment, family and P0 hash")
     if not stored:
         raise ValueError("Application resume requires a fully resolved experiment configuration")
-    # Legacy snapshots predate behavior versioning. Check every recorded
-    # contract before restoring any model, optimizer or logging state.
-    if "behavior_contracts" in metadata["provenance"]:
-        recorded = metadata["provenance"]["behavior_contracts"]
-        if not isinstance(recorded, dict):
-            raise ValueError("Invalid checkpoint behavior_contracts")
-        for key, expected_version in behavior_contracts(scenario).items():
-            if recorded.get(key) != expected_version:
-                raise ValueError(
-                    f"Incompatible behavior_contracts.{key} (checkpoint={recorded.get(key)!r}, "
-                    f"current={expected_version!r}). Use transfer for a new experiment."
-                )
+    recorded = metadata["provenance"].get("behavior_contracts")
+    if not isinstance(recorded, dict):
+        raise ValueError("Recovery requires checkpoint behavior_contracts. Use transfer for older weights.")
+    validate_checkpoint_compatibility(recorded, behavior_contracts(scenario))
     saved_reward = metadata["provenance"].get("high_level_reward")
     if saved_reward != high_level_reward_contract(scenario.get("hierarchical", {})):
         raise ValueError("Recovery requires the same high_level_reward regularization costs and convention")
-    # The original schema implied empty kwargs. Add only these unambiguous
-    # defaults; learner recovery separately validates the optimization contract.
-    if "algorithm" in stored:
-        stored["algorithm"].setdefault("optimizer_kwargs", {})
-        stored["algorithm"]["params"].setdefault("lr_scheduler_kwargs", {})
-        if stored["algorithm"]["name"] == "mappo":
-            stored["algorithm"]["params"].setdefault("lr_schedule", "constant")
-            stored["algorithm"]["params"].setdefault("learning_rate_end", None)
     if bool(stored.get("continual")) != bool(scenario.get("continual")):
         raise ValueError("Recovery must retain continual-learning mode; use transfer for a new experiment")
     fields = ("algorithm", "network", "environment", "agents", "controllers", "maps", "evaluation", "mappo", "continual")
     expected = {key: deepcopy(scenario[key]) for key in fields if key in scenario}
-    saved_evaluation = stored.get("evaluation", {})
-    current_evaluation = expected.get("evaluation", {})
-    if (isinstance(saved_evaluation, dict) and isinstance(current_evaluation, dict)
-            and saved_evaluation.get("final_test") is not None
-            and current_evaluation.get("final_test") is not None
-            and saved_evaluation["final_test"] != current_evaluation["final_test"]):
-        from training.evaluation_config import resolve_evaluation_protocol
-
-        # Legacy composition checkpoints used per-map evaluation implicitly.
-        saved_evaluation["final_test"] = resolve_evaluation_protocol(stored, "final")
-        current_evaluation["final_test"] = resolve_evaluation_protocol(scenario, "final")
     if scenario.get("continual"):
         # This execution limit may change after a task-boundary pilot; the
         # ordered task protocol and every learning parameter remain immutable.
@@ -111,14 +69,7 @@ def validate_resume_experiment(metadata, scenario):
         validate_checkpoint_compatibility(stored["experiment"], {
             k: scenario["experiment"][k] for k in ("parallel_envs", "envs_per_worker", "collection_backend")})
     current_maps = collect_map_protocols(scenario["environment"])
-    stored_provenance = metadata["provenance"]
-    # Older provenance only recorded YAML. Retain those checks without making
-    # additive geometry metadata invalidate otherwise compatible recovery.
-    if stored_provenance.get("version") in (None, "1.0"):
-        for name, details in stored_provenance.get("map_protocols", {}).items():
-            if "assets" not in details and name in current_maps:
-                current_maps[name].pop("assets", None)
-    validate_checkpoint_compatibility(stored_provenance, {"map_protocols": current_maps})
+    validate_checkpoint_compatibility(metadata["provenance"], {"map_protocols": current_maps})
 
 
 if __name__ == "__main__":

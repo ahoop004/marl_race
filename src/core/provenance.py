@@ -44,11 +44,20 @@ def learner_parameter_counts(policy):
 
 
 def physics_contract(environment: Mapping[str, Any]) -> dict | None:
-    """Strict nonlinear physics identity; legacy dynamics have no nonlinear contract."""
+    """Record the selected dynamics, physical commands and decision timing."""
     params = environment.get("vehicle_params", environment.get("params", {})) or {}
-    if params.get("model", "legacy_st") == "legacy_st":
+    if not params:
         return None
     from physics.dynamic_models import validate_vehicle_params
+    if params.get("model", "legacy_st") == "legacy_st":
+        return {
+            "version": 1,
+            "vehicle_params": validate_vehicle_params({"model": "legacy_st", "model_version": 1, **params}),
+            "state_layout": ["x", "y", "delta", "speed", "psi", "r", "slip_angle"],
+            "action_units": ["rad", "m/s"],
+            "timestep": float(environment.get("timestep", .01)),
+            "action_repeat": int(environment.get("action_repeat", 1)),
+        }
     from env.friction import validate_friction_protocol
     friction = validate_friction_protocol(environment.get("friction"), nonlinear=True)
     return {

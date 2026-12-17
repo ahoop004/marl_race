@@ -1,5 +1,6 @@
 # @package _global_
 defaults:
+- /action: wheel_acceleration
 - /observation: solo
 - /reward: solo_completion
 - _self_
@@ -23,10 +24,9 @@ environment:
     enabled: true
     terminate: false
   terminate_on_collision: true
-  random_spawn:
+  spawn:
     enabled: true
     allow_reuse: true
-  spawn:
     policy: centerline_relative
     centerline:
       mode: random
@@ -46,9 +46,4 @@ agents:
     observation: ${observation}
     reward: ${reward}
     params: {}
-    action_constraints:
-      speed_control: wheel_acceleration
-      max_wheel_acceleration: 100.0
-      max_wheel_deceleration: 100.0
-      prevent_reverse: true
-      speed_index: 1
+    action_constraints: ${action.constraints}

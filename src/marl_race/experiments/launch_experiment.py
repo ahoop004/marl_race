@@ -128,20 +128,12 @@ def source_code_sha256():
 
 
 def validate_revision(data, *, allow_code_change=False):
-    """Retired wrappers and renamed scenarios do not change frozen training code."""
+    """Require a frozen source hash before considering a code-change override."""
     expected = data.get("source_code_sha256")
-    if expected and expected == source_code_sha256():
+    if not expected:
+        raise ValueError("Recovery requires a launch manifest with source_code_sha256. Use the original checkout.")
+    if expected == source_code_sha256():
         return
-    # Older clean manifests can still prove equivalence against their Git revision.
-    if not expected and data.get("git_commit") and data.get("git_dirty") is False and not data.get("legacy_import"):
-        if (REPO / ".git").exists():
-            diff = subprocess.run(["git", "diff", "--quiet", data["git_commit"], "--", "src", "run.py"], cwd=REPO)
-            untracked = subprocess.check_output(
-                ["git", "ls-files", "--others", "--exclude-standard", "--", "src", "run.py"], cwd=REPO, text=True)
-            if diff.returncode == 0 and not untracked.strip():
-                return
-        elif source_revision(REPO)["commit"] == data["git_commit"]:
-            return
     message = ("Training source changed or revision compatibility cannot be proven "
                f"(original commit={data.get('git_commit')}, dirty={data.get('git_dirty')}). "
                "Restore the original training code, or audit compatibility and explicitly use --allow-code-change. "
@@ -230,29 +222,10 @@ def prepare_manifest(args, cpu_count):
         else:
             existing = set(p.name for p in root.iterdir()) - {".launch.lock", ".allocation.lock", "source.pt"}
             if args.resume:
-                # Import old launch roots only if every item has an original snapshot.
-                # Never reconstruct missing historical settings from today's scenario.
-                validate_revision({}, allow_code_change=getattr(args, "allow_code_change", False))
-                if args.scenario is None:
-                    raise ValueError("Legacy root has no manifest; specify its original --scenario to identify work items")
-                scenario = args.scenario
-                if (Path(scenario).name == "ppo_generated_lora_20k.yaml"
-                        and not (REPO / scenario).exists()):
-                    scenario = "scenarios/ppo_lora_families.yaml"
-                template = compose_configuration(scenario)
-                configs = {}
-                for name in work_items(template):
-                    frozen = root / name / "launch_config.yaml"
-                    if not frozen.is_file():
-                        raise ValueError(f"Legacy recovery missing {frozen}; cannot reconstruct historical settings")
-                    configs[name] = yaml.safe_load(frozen.read_text())
-                source = str(root / "source.pt") if (root / "source.pt").exists() else None
-                legacy = True
-            else:
-                if existing:
-                    raise ValueError(f"{root}: existing experiment data without a manifest; use --resume or a new root")
-                configs, source = prepare_configs(args, cpu_count)
-                legacy = False
+                raise ValueError(f"Recovery requires {manifest}. Use the original checkout for older runs.")
+            if existing:
+                raise ValueError(f"{root}: existing experiment data without a manifest; use a new root")
+            configs, source = prepare_configs(args, cpu_count)
             source_record = None
             if source:
                 original = Path(source)
@@ -272,8 +245,8 @@ def prepare_manifest(args, cpu_count):
                     raise ValueError("Phase 2 snapshot differs from the pinned source")
             revision = source_revision(REPO)
             data = dict(version=1, allocation=os.environ.get("SLURM_JOB_ID"), root=str(root),
-                        git_commit=None if legacy else revision["commit"], git_dirty=None if legacy else revision["dirty"],
-                        source_code_sha256=None if legacy else source_code_sha256(), legacy_import=legacy,
+                        git_commit=revision["commit"], git_dirty=revision["dirty"],
+                        source_code_sha256=source_code_sha256(),
                         source=source_record, items=configs)
             atomic_yaml(manifest, data)
         validate_revision(data, allow_code_change=getattr(args, "allow_code_change", False))

@@ -43,13 +43,11 @@ def test_explicit_action_ownership_does_not_require_a_supported_learner():
         validate_experiment_scenario(scenario)
 
 
-def test_legacy_scenarios_resolve_the_same_action_owners():
+def test_agent_ownership_must_be_explicit():
     scenario = load_and_expand_scenario(str(SCENARIOS / "mappo_2v2_completion_scratch.yaml"))
-    expected = resolve_agent_roles(scenario["agents"])
-    for config in scenario["agents"].values():
-        config.pop("trainable", None)
-    assert resolve_agent_roles(scenario["agents"]) == expected
-    validate_experiment_scenario(scenario)
+    del scenario["agents"]["car_0"]["trainable"]
+    with pytest.raises(ScenarioError, match="trainable"):
+        validate_scenario(scenario)
 
 
 def test_cli_parameter_overrides_preserve_action_ownership_and_cpu_threads():
@@ -57,7 +55,6 @@ def test_cli_parameter_overrides_preserve_action_ownership_and_cpu_threads():
 
     scenario = load_and_expand_scenario(str(SCENARIOS / "ppo_lap_completion_pretrain.yaml"),
                                        overrides=["++agents.car_0.params.n_steps=7"])
-    scenario["agents"]["car_0"].pop("trainable", None)
     args = SimpleNamespace(
         seed=None, episodes=None, wandb=False, no_wandb=False,
         render=False, no_render=False, torch_threads=2,
@@ -215,7 +212,7 @@ def test_null_evaluation_horizons_inherit_training_and_final_overrides_are_expli
     assert final["target_laps"] == 3 and final["max_steps"] == 50
 
 
-def test_network_configuration_is_separate_and_legacy_params_remain_defaults():
+def test_network_configuration_sets_actor_and_critic_dimensions():
     from agents.common.networks import build_actor, build_critic, resolve_network_config
     from training.algorithms import resolve_training_params
 
@@ -227,7 +224,5 @@ def test_network_configuration_is_separate_and_legacy_params_remain_defaults():
     assert config == scenario["network"]
     assert build_actor(3, 2, config).net[0].out_features == 8
     assert build_critic(3, config).net[0].out_features == 16
-    legacy = resolve_network_config({"hidden_dims": [4], "vf_hidden_dims": [6]}, default_hidden_dims=[64, 64])
-    assert legacy["actor_hidden_dims"] == [4] and legacy["critic_hidden_dims"] == [6]
     with pytest.raises(ValueError, match="Unsupported network architecture"):
         resolve_network_config({"network": {"architecture": "cnn"}}, default_hidden_dims=[64, 64])

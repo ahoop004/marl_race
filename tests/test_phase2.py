@@ -3,13 +3,14 @@ from copy import deepcopy
 
 import pytest
 
-from core.map_selection import SPECIALISTS, unified_maps
+from core.map_selection import unified_maps
 from core.scenario import load_and_expand_scenario
 from training.transfer import transfer_metrics
 
 
 def test_specialists():
-    for i, family in enumerate(SPECIALISTS, 1):
+    names = load_and_expand_scenario("scenarios/ppo_p1.yaml")["dataset"]["specialists"]
+    for i, family in enumerate(names, 1):
         lora, full = [load_and_expand_scenario(f"scenarios/ppo_{prefix}{i}.yaml") for prefix in "lf"]
         for key in ("maps", "environment", "algorithm", "network", "checkpoint", "evaluation", "reward"):
             assert lora[key] == full[key]

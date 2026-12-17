@@ -5,12 +5,9 @@ from pathlib import Path
 from typing import Any, Dict, Mapping
 import re
 
-import numpy as np
-
 from core.map_selection import relative_yaml_name
 from core.spawn_config import normalize_spawn_config
 from env.RaceEnv import RaceEnv
-from env.spawn import load_spawn_points_from_map
 from utils.map_loader import MapLoader
 
 
@@ -35,25 +32,13 @@ def build_env_kwargs(
     agent_configs: Mapping[str, Any],
     seed: Any = None,
 ) -> Dict[str, Any]:
-    """Translate scenario env config into Env constructor kwargs.
-
-    Handles both the new nested ``environment.spawn:`` block and legacy flat
-    spawn keys via :func:`normalize_spawn_config`.  All other env config keys
-    are read directly from *env_config*.
-    """
-    # Merge normalized spawn keys over the raw env config so passthrough logic
-    # below picks up canonical flat keys regardless of which YAML form was used.
-    spawn_norm = normalize_spawn_config(env_config)
-    # Build a shallow merged view: spawn_norm overrides env_config for spawn keys.
-    effective_config: Dict[str, Any] = dict(env_config)
-    effective_config.update(spawn_norm)
-
-    physical_ids = effective_config.get("physical_agent_ids")
+    """Translate scenario environment settings into RaceEnv arguments."""
+    physical_ids = env_config.get("physical_agent_ids")
     if physical_ids is not None and (not isinstance(physical_ids, list)
             or not physical_ids or len(set(physical_ids)) != len(physical_ids)
             or set(physical_ids) != set(agent_configs)):
         raise ValueError("physical_agent_ids must name every configured vehicle exactly once")
-    num_agents = len(physical_ids) if physical_ids is not None else derive_num_agents(effective_config, agent_configs)
+    num_agents = len(physical_ids) if physical_ids is not None else derive_num_agents(env_config, agent_configs)
     env_seed = env_config.get("seed", seed)
     env_kwargs: Dict[str, Any] = {
         "map": env_config["map"],
@@ -108,13 +93,6 @@ def build_env_kwargs(
         "walls_csv",
         "track_threshold",
         "track_inverted",
-        "spawn_policy",
-        "spawn_centerline",
-        "spawn_offsets",
-        "spawn_target",
-        "spawn_ego",
-        "random_spawn",
-        "random_spawn_allow_reuse",
         "controlled_agents",
         "trainable_agents",
         "fixed_policy_agents",
@@ -130,9 +108,10 @@ def build_env_kwargs(
         "rendering",        # nested render config: vehicle_colors, hud, etc.
     ]
     for key in passthrough_keys:
-        if key in effective_config and key not in env_kwargs:
-            env_kwargs[key] = effective_config[key]
+        if key in env_config and key not in env_kwargs:
+            env_kwargs[key] = env_config[key]
 
+    env_kwargs.update(normalize_spawn_config(env_config))
     return env_kwargs
 
 
@@ -243,16 +222,6 @@ def create_environment(
             env_kwargs["map_yaml"] = env_kwargs["map"]
         else:
             env_kwargs["map"] = str(map_data.yaml_path)
-
-    # Resolve spawn_points / start_poses using the normalized config so that
-    # the nested spawn.points form is also handled.
-    spawn_norm = normalize_spawn_config(env_config)
-    if "spawn_points" in spawn_norm:
-        spawn_names = spawn_norm["spawn_points"]
-        map_path = env_config["map"]
-        env_kwargs["start_poses"] = load_spawn_points_from_map(map_path, spawn_names)
-    elif "start_poses" in spawn_norm and "start_poses" not in env_kwargs:
-        env_kwargs["start_poses"] = np.array(spawn_norm["start_poses"], dtype=np.float64)
 
     env = RaceEnv(**env_kwargs)
     if map_data is not None and map_data.centerline is not None:

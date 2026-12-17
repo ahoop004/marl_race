@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from typing import Any, Optional
 
-from application.checkpoints import normalize_resume_budget, resolve_checkpoint_path, validate_resume_experiment
+from application.checkpoints import resolve_checkpoint_path, validate_resume_experiment
 from agents.common.checkpoints import read_checkpoint
 from core.task_builder import create_race_task
 from core.run_id import resolve_run_id, set_run_id_env
@@ -98,8 +98,6 @@ def _resolve_sources(scenario, args, trainable_ids, collection, total_steps, tra
                 raise ValueError("Unified recovery requires a saved training budget")
         if "budget" in training:
             from utils.torch_io import validate_checkpoint_compatibility
-            training["budget"] = normalize_resume_budget(
-                training["budget"], resume_payload["metadata"]["configuration"])
             if (unified and not scenario.get("continual") and total_steps > training["budget"]["total_steps"]
                     and scenario["training_defaults"]["lr_schedule"] == "constant"):
                 training["budget"]["total_steps"] = total_steps

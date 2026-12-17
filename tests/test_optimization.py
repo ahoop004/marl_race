@@ -13,9 +13,7 @@ from torchrl.objectives.utils import distance_loss
 
 from agents.common.checkpoints import optimization_contract, read_checkpoint
 from agents.common.optimization import OPTIMIZERS
-from application.checkpoints import validate_resume_experiment
 from application.configuration import validate_experiment_scenario
-from core.provenance import collect_map_protocols
 from core.scenario import ScenarioError, load_and_expand_scenario
 from loggers.wandb_logger import WandbLogger
 from training.algorithms import resolve_training_params
@@ -288,30 +286,6 @@ def test_resume_rejects_changed_optimization_before_loading_models(tmp_path, cha
 
 
 @pytest.mark.slow
-def test_legacy_contract_and_application_configuration_resume_unambiguously(tmp_path):
-    original, _ = trainer(Stop(False), lr_schedule="linear", learning_rate_end=1e-4)
-    original.hooks.append(CheckpointHook(original.agent, tmp_path, save_every_steps=4))
-    original.train(total_steps=9)
-    payload = read_checkpoint(tmp_path / "latest.pt")
-    payload["training"].pop("scheduler")
-    for key in ("optimizer_name", "optimizer_kwargs", "scheduler_kwargs", "scheduler_clock", "loss", "critic_loss"):
-        payload["training"]["optimization_contract"].pop(key)
-    current = agent(lr_schedule="linear", learning_rate_end=1e-4)
-    current.resume_training(payload)
-    assert current.optimizer.param_groups[0]["lr"] == original.agent.optimizer.param_groups[0]["lr"]
-    incompatible = agent(lr_schedule="cosine", learning_rate_end=1e-4)
-    with pytest.raises(ValueError, match="optimization_contract"):
-        incompatible.resume_training(payload)
-    scenario = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml")
-    old = deepcopy(scenario)
-    old["algorithm"].pop("optimizer_kwargs")
-    old["algorithm"]["params"].pop("lr_scheduler_kwargs")
-    old["training_defaults"].pop("lr_scheduler_kwargs")
-    metadata = {"configuration": old, "provenance": {"map_protocols": collect_map_protocols(scenario["environment"])}}
-    validate_resume_experiment(metadata, scenario)
-
-
-@pytest.mark.slow
 def test_resume_rejects_training_budget_changes_and_partial_contracts(tmp_path):
     original, _ = trainer(Stop(False), lr_schedule="step", lr_scheduler_kwargs={"step_size": 2})
     original.hooks.append(CheckpointHook(original.agent, tmp_path, save_every_steps=4))
@@ -326,7 +300,7 @@ def test_resume_rejects_training_budget_changes_and_partial_contracts(tmp_path):
     recovered.restore_training_state(state)
     with pytest.raises(ValueError, match="total_steps"):
         recovered.train(total_steps=10)
-    for field, message in (("scheduler", "scheduler recovery"), ("optimizer_name", "incomplete optimization_contract")):
+    for field, message in (("scheduler", "scheduler recovery"), ("optimizer_name", "optimization_contract")):
         broken = deepcopy(payload)
         if field == "scheduler":
             broken["training"].pop(field)

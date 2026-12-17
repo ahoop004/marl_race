@@ -113,6 +113,12 @@ def validate_scenario(scenario: Dict[str, Any]) -> None:
         if isinstance(target_laps, bool) or not isinstance(target_laps, int) or target_laps <= 0:
             raise ScenarioError("'environment.target_laps' must be a positive integer.")
 
+    if "critic_state" in environment:
+        blocks = environment["critic_state"]
+        if (not isinstance(blocks, list) or not blocks
+                or any(key not in ("physical", "lifecycle", "centerline") for key in blocks)
+                or len(set(blocks)) != len(blocks)):
+            raise ScenarioError("critic_state must list unique physical, lifecycle or centerline blocks")
     agents = scenario["agents"]
     from env.friction import validate_friction_protocol
     try:
@@ -156,11 +162,11 @@ def validate_scenario(scenario: Dict[str, Any]) -> None:
             raise ScenarioError("action_adapter is supported only for nonlinear fixed controllers")
         if agent_id in policy_ids and nonlinear != (action_mode in {"wheel_speed", "wheel_acceleration"}):
             raise ScenarioError("combined_slip_st requires wheel_speed or wheel_acceleration actions; legacy uses vehicle-speed actions")
-        if nonlinear and agent_id in policy_ids:
+        if agent_id in policy_ids:
             from wrappers.actions.composer import ActionComposer
             constraints = agent_cfg.get("action_constraints", {})
             if constraints.get("speed_index", 1) != 1:
-                raise ScenarioError("Wheel command must use speed_index 1")
+                raise ScenarioError("Speed commands must use speed_index 1")
             try:
                 ActionComposer.contract_from_config(constraints,
                     float(environment.get("timestep", .01)) * int(environment.get("action_repeat", 1)))

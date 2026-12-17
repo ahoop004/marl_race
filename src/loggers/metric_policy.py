@@ -19,8 +19,7 @@ class TrainingLogPolicy:
         settings = scenario.get("logging", {})
         if not isinstance(settings, dict):
             raise ValueError("logging must be a mapping")
-        # Frozen configurations predating profiles retain their original outputs.
-        profile = settings.get("profile", "detailed")
+        profile = settings.get("profile", "standard")
         if profile not in ("off", "minimal", "standard", "detailed", "debug"):
             raise ValueError("logging.profile must be off, minimal, standard, detailed or debug")
         self.every_updates = settings.get("every_updates", 1)
@@ -37,9 +36,8 @@ class TrainingLogPolicy:
                 raise ValueError(f"{path}.{name} must be boolean or null")
             return self.enabled and (default if value is None else value)
 
-        self.legacy = legacy = "profile" not in settings
         self.episodes = option("episodes", profile in ("detailed", "debug") or settings.get("csv_exports", False))
-        self.physics = option("physics_episodes", self.debug or legacy)
+        self.physics = option("physics_episodes", self.debug)
         wandb = scenario.get("wandb", {})
         dashboard = wandb.get("logging") or {}
         custom = dashboard.get("metrics") or {}
@@ -57,10 +55,10 @@ class TrainingLogPolicy:
             not rules or any(key.startswith(("episode/hierarchical/", "episode/composition/",
                                            "episode/duration/", "episode/regularization/", "episode/*"))
                              and value for key, value in rules.items())))
-        self.aggregate = self.enabled and not (self.minimal or legacy)
+        self.aggregate = self.enabled and not self.minimal
         experiment = scenario.get("experiment", {})
         profiling = experiment.get("measure_stages") or experiment.get("measure_collector_startup", False)
-        self.telemetry = option("telemetry", legacy or self.debug or profiling)
+        self.telemetry = option("telemetry", self.debug or profiling)
         self.pipeline = bool(scenario.get("pipeline"))
         self.episode_update_metrics = settings.get("episode_update_metrics", False)
         overrides = settings.get("groups", {})
@@ -94,7 +92,7 @@ class TrainingLogPolicy:
             if key.startswith(("train/duration/", "train/optimizer_entropy/", "train/distribution_entropy")):
                 name = key.rsplit("/", 1)[-1]
                 group = "duration" if "duration" in name or "/joint/" in key else "routing_entropy"
-                return self.legacy or group in self.groups
+                return group in self.groups
             return self.learner_metrics or key in self._progress
         return {key: value for key, value in metrics.items()
                 if include(key) and (value is None or isinstance(value, (str, int, float, bool)))}

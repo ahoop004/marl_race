@@ -1,10 +1,9 @@
 """Deterministic F5 sweeps, including endpoint-free adversarial motion."""
-from pathlib import Path
 
 import numpy as np
 import pytest
-import yaml
 
+from core.configuration import compose_vehicle
 from physics.collision_models import (
     collision, get_vertices, trace_state, swept_contact, swept_map_contact, map_motion_trace,
 )
@@ -16,13 +15,12 @@ from support.map_lidar import write_map
 from support.swept_collision import actions_for, finish_env, linear_trace, make_sim
 
 
-ROOT = Path(__file__).resolve().parents[1]
 EXTENTS = np.array([.29, .29, .155, .155])
 
 
 @pytest.fixture(params=["default", "combined_slip"], ids=["legacy_st", "combined_slip_st"])
 def params(request):
-    return yaml.safe_load((ROOT / "configs/vehicle" / f"{request.param}.yaml").read_text())
+    return compose_vehicle(request.param)
 
 
 @pytest.mark.parametrize("a0,a1,b0,b1", [
@@ -172,7 +170,7 @@ def test_multiple_contacts_recheck_stopped_vehicle_and_use_deterministic_primary
 
 
 def test_nonlinear_contact_uses_exact_actuator_time_and_consistent_full_state(tmp_path):
-    params = yaml.safe_load((ROOT / "configs/vehicle/combined_slip.yaml").read_text())
+    params = compose_vehicle("combined_slip")
     pixels = np.full((120, 120), 255, dtype=np.uint8)
     pixels[:, 50] = 0
     sim = make_sim(tmp_path, params, [(2., 3., 0.)], [(20., 0.)], pixels)
@@ -198,7 +196,7 @@ def test_nonlinear_contact_uses_exact_actuator_time_and_consistent_full_state(tm
 
 
 def test_recording_dense_trace_preserves_unconstrained_dynamics_bit_for_bit():
-    params = yaml.safe_load((ROOT / "configs/vehicle/combined_slip.yaml").read_text())
+    params = compose_vehicle("combined_slip")
     config = {k: v for k, v in params.items() if k not in {"length", "width", "wheel_actuators"}}
     reference = CombinedSlipVehicle(config, params["wheel_actuators"])
     recorded = CombinedSlipVehicle(config, params["wheel_actuators"])
@@ -234,7 +232,7 @@ def test_close_parallel_motion_remains_collision_free(tmp_path, params):
 
 
 def test_nonlinear_rotating_vehicle_hits_wall_with_clear_endpoints(tmp_path):
-    params = yaml.safe_load((ROOT / "configs/vehicle/combined_slip.yaml").read_text())
+    params = compose_vehicle("combined_slip")
     pixels = np.full((120, 120), 255, dtype=np.uint8)
     pixels[:, 50] = 0
     sim = make_sim(tmp_path, params, [(2.25, 3., np.pi / 2)], [(0., 0.)], pixels)

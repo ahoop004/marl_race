@@ -371,7 +371,6 @@ class OnPolicyTrainer(TrainingProfile):
         ll_prefix = (ll_durations.reshape(self.total_envs, steps).cumsum(dim=1).tolist()
                      if getattr(self.agent, "hierarchical", None) else None)
         profiles = batch.get("worker_profile")
-        legacy_events = batch.get(("next", "race_events"), None)
         durations = []
         samples = (profiling_sample_indices(self.total_envs, self.profiling_detail_samples)
                    if self.measure_stages else ())
@@ -392,12 +391,7 @@ class OnPolicyTrainer(TrainingProfile):
                 if not valid_environments[environment]:
                     raise RuntimeError(f"Unexpected environment ID in worker {worker}, slot {local}")
             with detail("sampled_event_reconstruction") if detail else nullcontext():
-                if "race_events" in packet:
-                    events = dict(packet["race_events"].get(environment + self.environment_offset, ()))
-                else:
-                    location = (worker, local) if self.envs_per_worker > 1 else worker
-                    events = {index: value for index, value in enumerate(legacy_events[location].tolist())
-                              if value}
+                events = dict(packet["race_events"].get(environment + self.environment_offset, ()))
             # Only reporting and episode boundaries require Python work. Prefix
             # sums preserve the exact counters visible to each hook, including
             # fixed-only decisions and rows without any reporting events.
@@ -431,7 +425,7 @@ class OnPolicyTrainer(TrainingProfile):
                             race = metrics.get("race_record")
                             start_policy = self._worker_policy_starts.pop(key)
                             if (race is not None and "exposure" in packet
-                                    and (self.reports.logging is None or self.reports.logging.legacy)):
+                                    and self.reports.logging is None):
                                 facts = race["agents"][self.focal_id]
                                 if self.scenario.get("logging", {}).get("episode_update_metrics"):
                                     facts = dict(facts, decisions=race["environment_decisions"])
@@ -541,7 +535,7 @@ class OnPolicyTrainer(TrainingProfile):
                     for packet in self.distributed.gather(local) if self.distributed else (local,):
                         totals.update(packet)
                     local.clear()
-                    if self.reports.logging is None or self.reports.logging.legacy:
+                    if self.reports.logging is None:
                         stats = (summarize(totals, self.task.bank.manifest, self.task.action_contract.layers)
                                  if getattr(self.task, "hierarchical", False) else summarize(totals))
                         updated.update({"train/routing/" + key: value for key, value in stats.items()})
@@ -554,7 +548,7 @@ class OnPolicyTrainer(TrainingProfile):
                         raise RuntimeError("Incomplete unified worker recovery or exposure accounting")
                     from training.race_reporting import unified_metrics
                     policy = self.reports.logging
-                    if policy is None or policy.legacy or policy.aggregate:
+                    if policy is None or policy.aggregate:
                         updated.update(unified_metrics(self.scenario["maps"]["train"], self.exposure, self.finished_races))
                     self.finished_races.clear()
                 self._updates += 1

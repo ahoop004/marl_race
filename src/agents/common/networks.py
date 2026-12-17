@@ -179,6 +179,8 @@ def project_network_config(network):
 
 def resolve_network_config(params, *, default_hidden_dims):
     """Produce one canonical spec, retaining the exact legacy MLP representation."""
+    if "pi_hidden_dims" in params or "vf_hidden_dims" in params:
+        raise ValueError("Use network.actor_hidden_dims and network.critic_hidden_dims")
     network = project_network_config(params.get("network", {}))
     if "spec_version" in network:
         if (type(network["spec_version"]) is not int or network["spec_version"] != 1
@@ -201,9 +203,9 @@ def resolve_network_config(params, *, default_hidden_dims):
         make_activation(activation)
         encoder = resolve_encoder_config(network.get("encoder", "identity"))
         specs = {}
-        for role, legacy in (("actor", "pi_hidden_dims"), ("critic", "vf_hidden_dims")):
-            dims = _hidden_dims(network.get(f"{role}_hidden_dims", params.get(legacy,
-                params.get("hidden_dims", default_hidden_dims))), f"network.{role}_hidden_dims")
+        for role in ("actor", "critic"):
+            key = f"{role}_hidden_dims"
+            dims = _hidden_dims(network.get(key, params.get("hidden_dims", default_hidden_dims)), f"network.{key}")
             specs[role] = _resolve_model_spec(network.get(role, {}), architecture=architecture,
                 encoder=encoder, hidden_dims=dims, activation=activation, role=role)
     if params.get("lora") is not None:

@@ -236,6 +236,7 @@ class _WorkerReports:
                  agent_options, transitions, focal_id, profiling=None, collection_device="cpu",
                  logging_policy=None):
         self.env = env
+        self.pending_events = []
         self.batch_events = []
         self.batch_start = 0
         self.requires_transition_record = transitions
@@ -278,24 +279,24 @@ class _WorkerReports:
         metadata.update(environment_id=self.env.environment_id,
                         environment_episode=self.env.environment_episode,
                         episode=self.reports.episode, worker_id=self.worker_id)
-        self.env.report_events.append(("on_episode_start", (metadata,)))
+        self.pending_events.append(("on_episode_start", (metadata,)))
 
     def on_step(self, record):
         record.info.update(environment_id=self.env.environment_id,
                            environment_episode=self.env.environment_episode,
                            worker_id=self.worker_id)
-        self.env.report_events.append(("on_step", (record,)))
+        self.pending_events.append(("on_step", (record,)))
 
     def on_episode_end(self, *args):
-        self.env.report_events.append(("on_episode_end", args))
+        self.pending_events.append(("on_episode_end", args))
 
     def decision(self, result):
         self.reports.decision(result)
         self.reports.dispatch({}, parent=False)
-        if self.env.batch_reports and self.env.report_events:
+        if self.pending_events:
             index = self.trainer._agent_steps - self.batch_start - 1 if getattr(self.env.task, "hierarchical", False) else self.trainer._environment_steps - self.batch_start - 1
-            self.batch_events.append((index, self.env.report_events))
-            self.env.report_events = []
+            self.batch_events.append((index, self.pending_events))
+            self.pending_events = []
 
 
 @dataclass
@@ -374,7 +375,7 @@ class RaceEnvFactory:
         env = cls.from_scenario(
             scenario, scenario_dir=self.scenario_dir, environment_id=environment_id,
             reward_mode=self.agent_options["reward_mode"],
-            team_reward_reduction=self.agent_options["team_reward_reduction"], batch_reports=True)
+            team_reward_reduction=self.agent_options["team_reward_reduction"])
         try:
             reports = _WorkerReports(
                 env, algorithm=self.algorithm, run_id=self.run_id, worker=environment_id,
@@ -435,7 +436,7 @@ class RecoverableRaceEnv(NativeRaceTorchRLEnv):
             if getattr(self.task, "training_counts", None) is not None:
                 self.task.training_counts.clear()
             if self.action_count:
-                self.report_events.clear()
+                self.reporter.pending_events.clear()
             output = self._output(self.snapshot)
         return output
 

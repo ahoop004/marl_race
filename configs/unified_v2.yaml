@@ -2,6 +2,10 @@ id: ppo-unified-v2
 root: outputs/ppo-unified-v2
 project: marl-f110-unified-v2
 seed: 42
+dataset_root: maps_generated
+backbone: {root: maps, bundles: [circle_map]}
+# Ordered by adapter ID, with the backbone at index zero.
+specialists: [straight, sweeper, hairpin, chicane, s_curve]
 include: ['*']  # ID or family globs, automatically include dependencies
 budgets: {backbone: 18432000, generalized: 12288000, lora: 6144000, full: 6144000,
           fixed: 12288000, adaptive: 12288000, expanded: 12288000}
@@ -16,6 +20,7 @@ evaluation:
   milestones: {default: 6144000, lora: 1228800, full: 1228800}
   gates: {backbone: 0.95, lora: 0.95}
 benchmark:
+  heldout_features: [straight, sweeper, hairpin, chicane, s_curve]
   modes: [lap, segment]
   splits: [validation]
   domains: [specialist, composite]

@@ -201,7 +201,7 @@ def test_update_metrics_and_training_rate(tmp_path):
 
 def test_explicit_stage_a_export(tmp_path, monkeypatch):
     from agents.common import checkpoints
-    import pipeline
+    from unified_v2.cli import main
     from unified_v2.plan import export, generate, settings
     from unified_v2.state import digest, read
 
@@ -264,7 +264,7 @@ def test_explicit_stage_a_export(tmp_path, monkeypatch):
     frozen = generate(root, settings())
     monkeypatch.setenv("MARL_V2_RUNTIME", "1")
     monkeypatch.setattr(sys, "argv", ["pipeline.py", "validate", "--root", str(root)])
-    pipeline.main()
+    main()
     assert read(root / "manifest.json")["paused"]
     assert frozen["base"]["reward"] == c["reward"]
     assert frozen["base"]["environment"]["map_dir"] != c["environment"]["map_dir"]

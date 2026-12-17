@@ -96,7 +96,7 @@ if [[ -n "${PIPELINE_ROOT:-}" ]]; then
   flock -n 8 || { echo "Pipeline stage already active" >&2; exit 2; }
   pipeline_exports="$(pipeline_action environment)"
   eval "$pipeline_exports"
-  if [[ "${PIPELINE_STAGE_COMPLETE:-0}" == 1 && "${PIPELINE_LEGACY_LAYOUT:-0}" == 0 ]]; then exit 0; fi
+  if [[ "${PIPELINE_STAGE_COMPLETE:-0}" == 1 ]]; then exit 0; fi
   if [[ "$PIPELINE_STAGE" == team || "$PIPELINE_STAGE" == solo ]]; then
     export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYGLET_HEADLESS=true
     start_allocation "$PIPELINE_ROOT/evaluations/$PIPELINE_STAGE/attempts/${SLURM_JOB_ID}_r${SLURM_RESTART_COUNT:-0}"
@@ -270,7 +270,6 @@ if [[ "$NODE_COUNT" != "${RAY_TUNE_FIXED_NODES:-$NODE_COUNT}" ||
   echo "Discovered allocation differs from the fixed workload layout; see $allocation" >&2
   exit 2
 fi
-if [[ "${PIPELINE_STAGE_COMPLETE:-0}" == 1 ]]; then exit 0; fi
 export RAY_EXPECTED_NODES="$NODE_COUNT" RAY_EXPECTED_GPUS="$(( NODE_COUNT * GPUS_PER_NODE ))"
 export RAY_EXPECTED_CPUS_PER_NODE="$CPUS_PER_NODE" RAY_EXPECTED_GPUS_PER_NODE="$GPUS_PER_NODE"
 echo "Git=$revision job=$SLURM_JOB_ID partition=${SLURM_JOB_PARTITION:-unknown} account=${SLURM_JOB_ACCOUNT:-unknown} qos=${SLURM_JOB_QOS:-${SBATCH_QOS:-unknown}}"

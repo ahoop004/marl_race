@@ -1,0 +1,26 @@
+# Eight short CPU trials to verify the experiment setup. Use longer runs and multiple seeds for comparisons.
+name: MAPPO observation, critic state and action ablations
+experiment_id: mappo-ablations-cpu
+algorithm: mappo
+scenario: scenarios/mappo_serial_profile.yaml
+total_steps: 8
+seeds: [42]
+sweep_seed: 2026
+search:
+  method: grid
+  parameters:
+    observation: {type: choice, values: [team, solo]}
+    state: {type: choice, values: [full, no_centerline]}
+    action: {type: choice, values: [wheel_acceleration, wheel_speed]}
+fixed_overrides:
+  - experiment.parallel_envs=1
+  - experiment.envs_per_worker=1
+  - environment.max_steps=4
+  - algorithm.params.n_steps=4
+  - algorithm.params.frames_per_batch=4
+  - algorithm.params.n_epochs=1
+  - algorithm.params.batch_size=4
+max_concurrent_trials: 1
+resources_per_trial: {cpu: 2, gpu: 0}
+evaluation: {seed: 10042, episodes: 1, every_steps: 4, max_steps: 4}
+wandb: {mode: disabled, group: mappo-ablations-cpu}

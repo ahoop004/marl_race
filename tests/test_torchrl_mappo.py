@@ -265,7 +265,7 @@ def test_ppo_transfer_extends_inputs_keeps_fresh_critic_and_updates(actor_mode, 
                                     "_observation_contract": contracts[0]})
     path = tmp_path / "ppo.pt"
     source.save_checkpoint(path)
-    options = params(hidden_dims=[8], vf_hidden_dims=[6],
+    options = params(network={"actor_hidden_dims": [8], "critic_hidden_dims": [6]},
                      actor_mode="shared" if actor_mode == "lora" else actor_mode,
                      _observation_contract=contracts[1],
                      pretrained_actor_observation_extension="frenet_neighbors")

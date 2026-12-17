@@ -40,8 +40,8 @@ def load_pipeline(root):
     value = json.loads((root / "pipeline.json").read_text())
     if value["digest"] != digest({k: v for k, v in value.items() if k != "digest"}):
         raise ValueError("Frozen pipeline manifest was modified")
-    if value["schema_version"] not in {1, 2}:
-        raise ValueError("Unsupported pipeline manifest version")
+    if value.get("schema_version") != 2:
+        raise ValueError("Expected PPO-to-MAPPO pipeline schema 2. Use the original checkout for earlier plans.")
     if value["root"] != str(root) or value["git_sha"] != current_revision():
         raise ValueError("Pipeline path/Git revision differs; use the original clean checkout")
     for stage in value["stages"].values():
@@ -229,10 +229,6 @@ def evaluate_stage(value, stage, device):
     from application.evaluate import run_evaluation
     from loggers.console import ConsoleLogger
     root = Path(value["root"])
-    if value["schema_version"] == 1:
-        if device != "auto":
-            raise ValueError("Historical pipeline manifests require their original CUDA evaluation layout")
-        device = "cuda"
     if stage == "solo":
         # Revalidate team receipts before allowing the next dependent stage.
         verify_evaluations(value, "team")
@@ -489,24 +485,19 @@ def stage_details(value, stage):
 
 def stage_environment(value, stage):
     complete, env = stage_details(value, stage)
-    legacy = value["schema_version"] == 1
-    restarts = value["max_restarts"] if legacy else int(os.getenv("PIPELINE_MAX_RESTARTS", "20"))
+    restarts = int(os.getenv("PIPELINE_MAX_RESTARTS", "20"))
     if restarts < 0:
         raise ValueError("PIPELINE_MAX_RESTARTS must be nonnegative")
     env["PIPELINE_MAX_RESTARTS"] = restarts
     if stage in TEMPLATES:
-        info = value["stages"][stage]
-        for key in ("nodes", "cpus_per_node", "gpus_per_node"):
-            env[f"RAY_TUNE_FIXED_{key.upper()}"] = info[key] if legacy else ""
-        env["PIPELINE_LEGACY_LAYOUT"] = int(legacy)
+        for key in ("NODES", "CPUS_PER_NODE", "GPUS_PER_NODE"):
+            env[f"RAY_TUNE_FIXED_{key}"] = ""
     record_status(Path(value["root"]), stage, "completed" if complete else "running")
     for key, item in env.items():
         print(f"export {key}={shlex.quote(str(item))}")
 
 
 def run_local(value, stages, device):
-    if value["schema_version"] == 1:
-        raise ValueError("Historical pipeline manifests require their original fixed Slurm layout")
     root = Path(value["root"])
     for stage in stages:
         with exclusive(root / f".{stage}_allocation.lock") as lease:
@@ -546,21 +537,12 @@ def run_local(value, stages, device):
 
 
 def submission_command(value, stage, dependency=None, *, options=(), walltime=None, max_restarts=None, device="auto"):
-    if value["schema_version"] == 1:
-        if options or walltime is not None or max_restarts is not None:
-            raise ValueError("Historical pipeline manifests require their original fixed Slurm layout")
-        info = value["stages"].get(stage, {"nodes": 1, "gpus_per_node": 1, "cpus_per_node": 4})
-        defaults = {"--partition": "gpu", "--account": "q1wang", "--qos": "normal", "--nodes": info["nodes"],
-                    "--cpus-per-task": info["cpus_per_node"], "--gres": f"gpu:{info['gpus_per_node']}",
-                    "--time": value["walltime"]}
-        max_restarts = value["max_restarts"]
-    else:
-        resources = (read_spec(value["stages"][stage]["spec"], REPO)["resources_per_trial"]
-                     if stage in TEMPLATES else {"cpu": 4, "gpu": 0})
-        defaults = {"--nodes": 1, "--cpus-per-task": resources["cpu"], "--time": walltime or "24:00:00"}
-        if resources["gpu"] and not any(key in options for key in ("--gres", "--gpus", "--gpus-per-node", "--gpus-per-task")):
-            defaults["--gres"] = f"gpu:{resources['gpu']}"
-        defaults.update(options)
+    resources = (read_spec(value["stages"][stage]["spec"], REPO)["resources_per_trial"]
+                 if stage in TEMPLATES else {"cpu": 4, "gpu": 0})
+    defaults = {"--nodes": 1, "--cpus-per-task": resources["cpu"], "--time": walltime or "24:00:00"}
+    if resources["gpu"] and not any(key in options for key in ("--gres", "--gpus", "--gpus-per-node", "--gpus-per-task")):
+        defaults["--gres"] = f"gpu:{resources['gpu']}"
+    defaults.update(options)
     exports = (f"ALL,PIPELINE_ROOT={value['root']},PIPELINE_STAGE={stage},"
                f"PIPELINE_MAX_RESTARTS={20 if max_restarts is None else max_restarts},PIPELINE_EVAL_DEVICE={device}")
     command = ["sbatch", "--parsable", "--hold", "--ntasks-per-node=1",

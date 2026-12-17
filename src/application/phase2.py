@@ -38,7 +38,7 @@ def validate_p0(checkpoint, *, expected=None):
         k: v for k, v in expected["environment"].items() if k not in ("map_dir", "render")})
     validate_checkpoint_compatibility(config["training_defaults"], expected["algorithm"]["params"])
     validate_checkpoint_compatibility(provenance, dict(behavior_contracts=behavior_contracts(expected),
-        map_split=dict(train=["circle_map"], eval=["circle_map"])))
+        map_split=dict(train=expected["maps"]["train"], eval=expected["maps"]["selection"])))
     task = create_race_task(expected, scenario_dir=directory)
     try:
         params = learner_params(expected, task.spec, "ppo")

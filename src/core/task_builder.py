@@ -59,6 +59,7 @@ def create_race_task(scenario, *, scenario_dir=None, mode="train", render_mode=N
         task = RaceTask(
             env, policy_agents=ids, fixed_controllers=controllers, obs_composers=obs,
             reward_composers=rewards, action_composers=actions, action_repeat=repeat,
+            critic_state=config.get("critic_state"),
         )
         task.diagnostics = scenario.get("diagnostics", {})
         if hierarchy.get("enabled", False):

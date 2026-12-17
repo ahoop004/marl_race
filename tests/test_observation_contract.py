@@ -27,6 +27,10 @@ def test_composer_retains_ownership_and_survives_worker_serialization():
                               "width": np.array([2., 3.], dtype=np.float32)}}
     observation = composer.wrap(raw, info)
     expected = observation.copy()
+    for features, values in (("ego", expected[:10]), ("preview", expected[10:])):
+        partial = ObservationComposer([FrenetVehicleTrackComponent(
+            points=2, wheel_radius=.05, features=features)])
+        np.testing.assert_array_equal(partial.wrap(raw, info), values, strict=True)
     restored = pickle.loads(pickle.dumps(composer))
     np.testing.assert_array_equal(restored.wrap(raw, info), expected, strict=True)
     raw["velocity"].fill(9)

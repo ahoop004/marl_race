@@ -32,9 +32,10 @@ def digest(value):
     return sha256(_json(value, sort_keys=True).encode()).hexdigest()[:20]
 
 
-def inventory():
-    for r in json.loads((ROOT/'maps_generated/manifest.json').read_text())['accepted']:
-        yield r['slot_id'], r['generation_mode'], r['split'], ROOT/'maps_generated'/r['map']
+def inventory(dataset_root='maps_generated'):
+    root = ROOT / dataset_root
+    for r in json.loads((root/'manifest.json').read_text())['accepted']:
+        yield r['slot_id'], r['generation_mode'], r['split'], root/r['map']
     for name in sorted(F110_MAPS):
         yield name, 'f110', 'original', ROOT/'maps'/name/(name+'.yaml')
 
@@ -42,7 +43,7 @@ def inventory():
 def enumerate_trials(cfg):
     explicit = set(cfg.get('maps', []))
     found = set()
-    for name, domain, split, path in inventory():
+    for name, domain, split, path in inventory(cfg.get('dataset_root', 'maps_generated')):
         matches = explicit.intersection((name, path.stem, str(path.relative_to(ROOT)), str(path)))
         if explicit and not matches:
             continue

@@ -200,9 +200,9 @@ def validate_training_scenario(scenario):
             raise ScenarioError("Attacker/defender roles are unsupported for completion experiments")
 
         explicit = agent_cfg.get("trainable")
-        if explicit is not None and not isinstance(explicit, bool):
+        if not isinstance(explicit, bool):
             raise ScenarioError(f"Agent '{agent_id}' trainable must be a boolean.")
-        if explicit is not None and explicit != (algo in POLICY_ALGORITHMS):
+        if explicit != (algo in POLICY_ALGORITHMS):
             raise ScenarioError(
                 f"Agent '{agent_id}': algorithm '{algo}' does not support trainable={explicit}. "
                 "PPO/MAPPO are trainable; fixed opponents use a fixed controller."

@@ -1,7 +1,6 @@
 """Focused F3/F4/F6 tests on small, deterministic occupancy maps."""
 import gc
 import os
-from pathlib import Path
 import weakref
 
 import numpy as np
@@ -9,15 +8,13 @@ import pytest
 import yaml
 from PIL import Image
 
+from core.configuration import compose_vehicle
 from env.map_schedule import MapScheduler
 from physics.laser_models import ScanSimulator2D, distance_transform, get_dt, trace_ray, xy_2_rc
 from physics.simulation import ENV_COLLISION_IDX, Simulator
 from utils.map_loader import MapLoader, load_map_yaml, resolve_bundle_yaml
 from wrappers.observations.ego import LidarComponent
 from support.map_lidar import load_map, write_map
-
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_bundle_lookup_and_safe_parser_fallback(tmp_path, monkeypatch):
@@ -287,7 +284,7 @@ def test_policy_range_normalization_and_invalid_readings(normalized):
 
 @pytest.mark.parametrize("model", ["default", "combined_slip"])
 def test_outside_map_stationary_contact_and_shared_scanner(tmp_path, model):
-    params = yaml.safe_load((ROOT / "configs/vehicle" / f"{model}.yaml").read_text())
+    params = compose_vehicle(model)
     path = write_map(tmp_path, np.full((20, 20), 255))
     loader = MapLoader()
     sim = Simulator(params, num_agents=2, seed=42, num_beams=17, lidar_dist=.07)
@@ -315,7 +312,7 @@ def test_outside_map_stationary_contact_and_shared_scanner(tmp_path, model):
 def test_nonlinear_ttc_projects_both_body_velocities_at_any_heading(heading, angle, velocity):
     from support.vehicle_geometry import make_car
 
-    params = yaml.safe_load((ROOT / "configs/vehicle/combined_slip.yaml").read_text())
+    params = compose_vehicle("combined_slip")
     car, _ = make_car(params, offset=.07)
     car._physics.reset(pose=(1., 2., heading), velocity=velocity)
     car._sync_physics_view()

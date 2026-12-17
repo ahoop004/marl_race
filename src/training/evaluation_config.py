@@ -85,12 +85,6 @@ def resolve_evaluation_protocol(scenario: Dict[str, Any], protocol: str) -> Dict
         per_map = final.get("per_map")
         if "per_map" in final and type(per_map) is not bool:
             raise ScenarioError("evaluation.final_test.per_map must be boolean")
-        if per_map is None:
-            # Older frozen composition scenarios already used episodes per map.
-            hierarchy = scenario.get("hierarchical", {})
-            if hierarchy.get("enabled", False):
-                from hierarchical.composition import composition_spec
-                per_map = not composition_spec(hierarchy.get("composition", {})).categorical
         if per_map:
             bundles = final.get("map_bundles", map_lists.get("final_test", []))
             if not bundles or len(set(bundles)) != len(bundles):

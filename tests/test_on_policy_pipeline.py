@@ -186,9 +186,8 @@ def test_collection_devices_sync_batches_and_checkpoint_loading(
 
 
 @pytest.mark.parametrize("envs_per_worker", [1, 2])
-@pytest.mark.parametrize("transport", ["transition", "batch"])
 @pytest.mark.parametrize("detail_samples", [None, 0, 2])
-def test_process_reporting_keeps_prefix_counters_and_policy_starts(envs_per_worker, transport, detail_samples, monkeypatch):
+def test_process_reporting_keeps_prefix_counters_and_policy_starts(envs_per_worker, detail_samples, monkeypatch):
     training, _ = trainer(Capture(False))
     training.parallel_envs, training.envs_per_worker = 2, envs_per_worker
     training.total_envs = 2 * envs_per_worker
@@ -210,6 +209,7 @@ def test_process_reporting_keeps_prefix_counters_and_policy_starts(envs_per_work
         (method, args, training._environment_steps, training._physics_steps, training._agent_steps,
          training._pending_learning_steps, training.mpc_environment_decisions[phase])))
     streams = []
+    packet = {"collection_seconds": 1., "race_events": {0: []}}
     for environment in range(2 * envs_per_worker):
         rows = []
         for index, (physics, samples) in enumerate(zip([2, 1, 3, 2, 4], [2, 1, 2, 0, 0])):
@@ -221,22 +221,17 @@ def test_process_reporting_keeps_prefix_counters_and_policy_starts(envs_per_work
                     events = [("on_episode_end", (index, 7., {}, {"race_record": {}}))]
                 elif index == 2:
                     events = [("on_episode_start", ({"episode": 8},)), ("on_step", ("next",))]
+            if events:
+                packet["race_events"][environment].append((index, events))
             rows.append(TensorDict({
                 "environment_id": torch.tensor([environment]),
                 "environment_episode": torch.tensor([int(environment == 0 and index >= 2)]),
                 "next": TensorDict({"decision_physics_steps": torch.tensor([physics]),
                                     "agent_steps": torch.tensor([samples]),
-                                    "policy_version": torch.tensor([2]),
-                                    "race_events": NonTensorData(events)}, []),
+                                    "policy_version": torch.tensor([2])}, []),
             }, []))
         streams.append(torch.stack(rows))
     batch = torch.stack(streams).reshape((2, envs_per_worker, 5) if envs_per_worker > 1 else (2, 5))
-    packet = {"collection_seconds": 1.}
-    if transport == "batch":
-        packet["race_events"] = {environment: [(index, events) for index, events in enumerate(
-            stream.get(("next", "race_events")).tolist()) if events]
-            for environment, stream in enumerate(streams)}
-        batch = batch.exclude(("next", "race_events"))
     batch["worker_profile"] = NonTensorData(packet, batch_size=batch.batch_size)
     # The root version belongs to the observation, not the collected action.
     batch["policy_version"] = torch.full((*batch.batch_size, 1), -1)
@@ -330,21 +325,17 @@ def test_worker_batch_reports_preserve_reset_order_and_packet_lifetime(monkeypat
     retirements = {1: (("car_0",), False, ("car_0",), ()),
                    3: (("car_1",), False, ("car_1",), ()),
                    5: ((), True, (), ("car_2", "car_3"))}
-    envs = [NativeRaceTorchRLEnv(team_task(retirements), reward_mode="team_shared",
-                               environment_id=0, batch_reports=buffered) for buffered in (False, True)]
-    reporters = []
+    env = NativeRaceTorchRLEnv(team_task(retirements), reward_mode="team_shared", environment_id=0)
     profiling = dict(measure_stages=True, measure_mpc=True, measure_hybrid=True) if profiled else None
     monkeypatch.setattr(OnPolicyTrainer, "__init__", lambda *args, **kwargs: pytest.fail("worker built trainer"))
-    for env in envs:
-        reports = collection._WorkerReports(
-            env, algorithm="mappo", run_id="reports", worker=0, workers=2, episode_offset=0,
-            agent_options=dict(reward_mode="team_shared", team_reward_reduction="mean",
-                               team_return_mode="joint", critic_mode="shared_team"),
-            transitions=True, focal_id="car_0", profiling=profiling if env.batch_reports else None)
-        reports.worker_id = 0
-        env.on_reset, env.on_physics_step, env.on_decision = reports.reports.reset, reports.reports.physics, reports.decision
-        reporters.append(reports)
-    monkeypatch.setattr(collection, "_worker_reports", {0: reporters[1]})
+    reports = collection._WorkerReports(
+        env, algorithm="mappo", run_id="reports", worker=0, workers=2, episode_offset=0,
+        agent_options=dict(reward_mode="team_shared", team_reward_reduction="mean",
+                           team_return_mode="joint", critic_mode="shared_team"),
+        transitions=True, focal_id="car_0", profiling=profiling)
+    reports.worker_id = 0
+    env.on_reset, env.on_physics_step, env.on_decision = reports.reports.reset, reports.reports.physics, reports.decision
+    monkeypatch.setattr(collection, "_worker_reports", {0: reports})
     monkeypatch.setattr(collection, "_collection_wall", 0.)
     monkeypatch.setattr(collection, "_collection_cpu", 0.)
 
@@ -354,45 +345,41 @@ def test_worker_batch_reports_preserve_reset_order_and_packet_lifetime(monkeypat
 
     packets, expected = [], []
     try:
-        assert "race_events" in envs[0].observation_spec and "race_events" not in envs[1].observation_spec
-        current = [env.reset(seed=17) for env in envs]
+        assert "race_events" not in env.observation_spec
+        current = env.reset(seed=17)
         for frames in (4, 1, 4, 1, 2):
             collection.pre_collect_profile()
-            legacy = []
-            for index in range(frames):
-                for slot, env in enumerate(envs):
-                    transition = env.step(zero_policy(current[slot]))
-                    if slot == 0 and transition["next", "race_events"]:
-                        legacy.append((index, transition["next", "race_events"]))
-                    current[slot] = env.reset() if env.snapshot.episode_done else step_mdp(transition)
+            for _ in range(frames):
+                transition = env.step(zero_policy(current))
+                current = env.reset() if env.snapshot.episode_done else step_mdp(transition)
             batch = TensorDict({}, [frames])
             collection.post_collect_profile(batch)
             packet = batch[0]["worker_profile"]
             if profiled:
-                profile = reporters[1].profiler
+                profile = reports.profiler
                 assert not hasattr(profile, "agent")
                 assert packet["stage_calls"]["steady"]["environment_adapter"] == frames
                 assert not any(profile.stage_calls.values()) and not any(profile.stage_seconds.values())
                 assert not profile.mpc_totals and not profile.hybrid_totals
                 assert profile.mpc_environment_decisions == profile.hybrid_environment_decisions == {
-                    "steady": reporters[1].trainer._environment_steps}
-            np.testing.assert_equal(comparable(legacy), comparable(packet["race_events"][0]))
-            expected.append(comparable(legacy))
+                    "steady": reports.trainer._environment_steps}
+            expected.append(comparable(packet["race_events"][0]))
             packets.append(packet)
         # Later collection and resets must leave earlier attached events intact.
         for packet, rows in zip(packets, expected):
             np.testing.assert_equal(comparable(packet["race_events"][0]), rows)
         assert packets[-1]["process"]["environment_steps"] == 12
         assert packets[-1]["process"]["completed_episodes"] == 2
-        assert reporters[0].trainer._agent_steps == reporters[1].trainer._agent_steps
+        lifecycle = [method for packet in packets for _, events in packet["race_events"][0]
+                     for method, _ in events if method != "on_step"]
+        assert lifecycle == ["on_episode_start", "on_episode_end"] * 2 + ["on_episode_start"]
         for packet in packets:
             for _, events in packet["race_events"][0]:
                 for method, args in events:
                     if method == "on_episode_end":
                         assert "episode/completion_index" not in args[3]
     finally:
-        for env in envs:
-            env.close()
+        env.close()
 
 
 @pytest.mark.slow

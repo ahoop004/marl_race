@@ -25,7 +25,7 @@ def test_historical_reproduction_configuration_tasks_and_lr_horizon():
     from training.selection import create_selection_evaluator
     from loggers.metric_policy import MetricPolicy
     from application.checkpoints import validate_resume_experiment
-    from core.provenance import collect_map_protocols
+    from core.provenance import behavior_contracts, collect_map_protocols
     from support.ppo import agent
 
     config = load_and_expand_scenario(REPRODUCTION, overrides=["reward=solo_completion_historical"])
@@ -96,7 +96,7 @@ def test_historical_reproduction_configuration_tasks_and_lr_horizon():
     assert policy.accepts("episode/environment_steps") and policy.accepts("train/approx_kl")
     assert not policy.accepts("train/last_checked_kl")
     metadata = {"configuration": config, "provenance": {
-        "map_protocols": collect_map_protocols(config["environment"])}}
+        "behavior_contracts": behavior_contracts(config), "map_protocols": collect_map_protocols(config["environment"])}}
     for limit in (None, 16384000):
         override = "null" if limit is None else str(limit)
         resumed = load_and_expand_scenario(REPRODUCTION, overrides=[f"experiment.stop_after_steps={override}"])
@@ -179,16 +179,36 @@ def test_current_presets_preserve_effective_configuration_when_frozen(path, tmp_
     assert config["_configuration"]["source"] == str(source_path(path))
 
 
-def test_group_choices_select_algorithms_tasks_and_networks_independently():
+@pytest.mark.parametrize("observation,state,action,vehicle,chassis", [
+    ("team", "full", "wheel_acceleration", "combined_slip", "f1tenth"),
+    ("solo", "no_centerline", "wheel_speed", "combined_slip", "compact"),
+    ("lidar_ego", "physical", "acceleration", "default", "compact"),
+    ("lidar_preview", "full", "direct", "default", "f1tenth"),
+])
+def test_group_choices_select_algorithms_tasks_and_networks_independently(
+        observation, state, action, vehicle, chassis):
     config = load_and_expand_scenario(PRETRAIN, overrides=[
         "algorithm=mappo", "scenario=cooperative_2v2_completion",
+        f"observation={observation}", f"state={state}", f"action={action}",
+        f"vehicle={vehicle}", f"chassis={chassis}", "environment.friction=null",
+        *(["observation.observation.frenet_vehicle_track.wheel_speed_source=rolling_estimate"]
+          if vehicle == "default" and observation == "lidar_ego" else []),
         "execution=mappo", "evaluation=team_completion", "maps=team_completion",
         "network.actor_hidden_dims=[32,16]", "network.critic_hidden_dims=[64]",
         "network.actor.parameter_sharing=shared", "network.activation=relu",
     ])
     validate_experiment_scenario(config)
     assert config["_configuration"]["choices"]["algorithm"] == "mappo"
-    assert config["_configuration"]["choices"]["observation"] == "team"
+    assert config["_configuration"]["choices"]["observation"] == observation
+    assert config["_configuration"]["choices"]["chassis"] == chassis
+    expected = yaml.safe_load((PROJECT_ROOT / "configs/chassis" / f"{chassis}.yaml").read_text())
+    params = config["environment"]["vehicle_params"]
+    assert {k: params[k] for k in expected} == expected
+    assert ("centerline" in config["environment"]["critic_state"]) == (state == "full")
+    for agent in config["agents"].values():
+        if agent["trainable"]:
+            assert agent["action_constraints"]["speed_control"] == action
+            assert ("frenet_neighbors" in agent["observation"]["observation"]) == (observation == "team")
     assert [a["algorithm"] for a in config["agents"].values()] == ["mappo", "mappo", "hybrid_pp_ftg", "hybrid_pp_ftg"]
     assert config["mappo"]["actor_mode"] == "shared"
     params = resolve_training_params(config["agents"]["car_0"], config)

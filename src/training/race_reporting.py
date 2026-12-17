@@ -39,7 +39,7 @@ class RaceTrainingReports:
     def bind_task(self, task):
         self.task = task
         self.ids = list(task.possible_agents)
-        if self.logging is not None and not self.logging.legacy:
+        if self.logging is not None:
             if getattr(task, "hierarchical", False):
                 task.training_details = self.hierarchy_details
                 task.training_groups = self.logging.routing
@@ -57,7 +57,7 @@ class RaceTrainingReports:
         self.geometry_counts = (None if getattr(self.task, "hierarchical", False)
                                 else getattr(self.task, "training_counts", None))
         if self.geometry_counts is not None:
-            profiled = self.logging is not None and not self.logging.legacy
+            profiled = self.logging is not None
             self.track = for_environment(self.task.env) if profiled or self.task.diagnostics.get("characteristics") else None
         self.episode = self.next_episode
         self.next_episode += self.episode_stride

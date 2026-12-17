@@ -91,8 +91,12 @@ def derive_environment_feature_requirements(
         if observation_keys & _CENTERLINE_OBSERVATIONS or reward_keys & _CENTERLINE_REWARDS:
             centerline.add(agent_id)
         if "frenet_vehicle_track" in observation_keys:
-            vehicle_state.add(agent_id)
-            preview.add(agent_id)
+            frenet = observation.get("observation", observation)["frenet_vehicle_track"]
+            features = frenet.get("features", "both")
+            if features != "preview":
+                vehicle_state.add(agent_id)
+            if features != "ego":
+                preview.add(agent_id)
         if "frenet_neighbors" in observation_keys:
             neighbors.add(agent_id)
 

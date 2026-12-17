@@ -40,7 +40,7 @@ class SpawnManager:
     Parameters
     ----------
     cfg:
-        Merged environment config (post :func:`~core.spawn_config.normalize_spawn_config`).
+        Environment constructor arguments.
     map_data:
         Preloaded map data object, or ``None``.  Used to extract initial spawn
         points; refreshed via :meth:`update_map_data` when maps cycle.
@@ -82,15 +82,9 @@ class SpawnManager:
         self._spawn_target_cfg: Mapping[str, Any] = cfg.get("spawn_target", {}) or {}
         self._spawn_ego_cfg: Mapping[str, Any] = cfg.get("spawn_ego", {}) or {}
 
-        # Random-spawn config (legacy flat or normalized nested)
-        random_spawn_raw = cfg.get("random_spawn") or cfg.get("spawn_random")
-        allow_reuse = False
-        if isinstance(random_spawn_raw, Mapping):
-            self._random_spawn_requested: bool = bool(random_spawn_raw.get("enabled", True))
-            allow_reuse = bool(random_spawn_raw.get("allow_reuse", False))
-        else:
-            self._random_spawn_requested = bool(random_spawn_raw)
-            allow_reuse = bool(cfg.get("random_spawn_allow_reuse", False))
+        random_spawn = cfg.get("random_spawn", {})
+        self._random_spawn_requested = random_spawn.get("enabled", bool(random_spawn))
+        allow_reuse = random_spawn.get("allow_reuse", False)
         self._random_spawn_allow_reuse: bool = allow_reuse
 
         # Spawn points from initial map data

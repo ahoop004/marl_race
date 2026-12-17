@@ -1,5 +1,7 @@
 # @package _global_
 defaults:
+- /action: wheel_acceleration
+- /state: full
 - /observation: team
 - /reward: team_completion
 - _self_
@@ -20,7 +22,7 @@ environment:
     car_3: opponents
   target_laps: 1
   max_steps: 8000
-  random_spawn:
+  spawn:
     enabled: true
     allow_reuse: false
   lap_counting:
@@ -38,12 +40,7 @@ agents:
     observation: ${observation}
     reward: ${reward}
     params: {}
-    action_constraints:
-      speed_control: wheel_acceleration
-      max_wheel_acceleration: 100.0
-      max_wheel_deceleration: 100.0
-      prevent_reverse: true
-      speed_index: 1
+    action_constraints: ${action.constraints}
   car_1:
     algorithm: ${algorithm.name}
     trainable: true
@@ -52,23 +49,18 @@ agents:
     observation: ${observation}
     reward: ${reward}
     params: {}
-    action_constraints:
-      speed_control: wheel_acceleration
-      max_wheel_acceleration: 100.0
-      max_wheel_deceleration: 100.0
-      prevent_reverse: true
-      speed_index: 1
+    action_constraints: ${action.constraints}
   car_2:
     algorithm: ${controllers.name}
     trainable: false
     role: opponent
     target_id: car_0
     params: ${controllers.params}
-    action_adapter: rolling_speed_to_wheel_v1
+    action_adapter: ${action.fixed_adapter}
   car_3:
     algorithm: ${controllers.name}
     trainable: false
     role: opponent
     target_id: car_1
     params: ${controllers.params}
-    action_adapter: rolling_speed_to_wheel_v1
+    action_adapter: ${action.fixed_adapter}

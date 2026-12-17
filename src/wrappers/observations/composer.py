@@ -106,13 +106,15 @@ class ObservationComposer:
             vehicle = env_config.get("vehicle_params", {})
             nonlinear = vehicle.get("model") == "combined_slip_st"
             source = frenet_cfg.get("wheel_speed_source", "rolling_estimate")
-            if nonlinear != (source == "simulated_v1"):
+            features = frenet_cfg.get("features", "both")
+            if features != "preview" and nonlinear != (source == "simulated_v1"):
                 raise ValueError("combined_slip_st requires simulated_v1 wheel observations; legacy requires rolling_estimate")
             radius = float(frenet_cfg.get("wheel_radius", 0.05))
-            if nonlinear and radius != float(vehicle["wheel_actuators"]["wheel_radius"]):
+            if features != "preview" and nonlinear and radius != float(vehicle["wheel_actuators"]["wheel_radius"]):
                 raise ValueError("Observation wheel_radius must match physical wheel_radius")
             components.append(
                 FrenetVehicleTrackComponent(
+                    features=features,
                     points=int(frenet_cfg.get("points", 20)),
                     wheel_radius=float(frenet_cfg.get("wheel_radius", 0.05)),
                     maxima=frenet_cfg.get("maxima", {}),
@@ -138,10 +140,9 @@ class ObservationComposer:
             raise ValueError("ObservationComposer: no components enabled in obs config.")
 
         composer = cls(components)
-        if env_config.get("vehicle_params", {}).get("model") == "combined_slip_st":
-            composer.contract = {"version": 1, "observation": deepcopy(obs),
-                                 "lidar_beams": n_beams, "lidar_range": lidar_range,
-                                 "track_preview": deepcopy(env_config.get("track_preview", {}))}
+        composer.contract = {"version": 1, "observation": deepcopy(obs),
+                             "lidar_beams": n_beams, "lidar_range": lidar_range,
+                             "track_preview": deepcopy(env_config.get("track_preview", {}))}
         return composer
 
     @classmethod

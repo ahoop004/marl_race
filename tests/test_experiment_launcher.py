@@ -136,41 +136,14 @@ def test_freezing_recovery_completion_and_source_identity(tmp_path, monkeypatch)
         launch.prepare_manifest(args, 32)
 
 
-def test_older_manifest_revision_guard_and_legacy_import(tmp_path, monkeypatch):
-    # Exercise real Git checks against a clean fixture independent of worktree edits.
-    checkout = tmp_path / "checkout"
-    launch.subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", str(launch.REPO), str(checkout)],
-                          check=True)
-    launch.subprocess.run(["git", "restore", "--source=HEAD", "--staged", "--worktree", "--", "src", "run.py"],
-                          cwd=checkout, check=True)
-    commit = launch.subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
-    with monkeypatch.context() as fixture:
-        fixture.setattr(launch, "REPO", checkout)
-        record = dict(git_commit=commit, git_dirty=False)
-        launch.validate_revision(record)
-        for incompatible in ({}, {**record, "git_dirty": True}, {**record, "legacy_import": True}):
-            with pytest.raises(ValueError, match="allow-code-change"):
-                launch.validate_revision(incompatible)
-        (checkout / "run.py").write_text("# different training source\n")
-        with pytest.raises(ValueError, match="allow-code-change"):
-            launch.validate_revision(record)
-    # Importing snapshots must not label today's source as the original revision.
-    args = arguments(tmp_path, resume=True, scenario="scenarios/ppo_generated_lora_20k.yaml")
-    with pytest.raises(ValueError, match="revision compatibility cannot be proven"):
+def test_resume_requires_frozen_manifest_and_source_hash(tmp_path):
+    args = arguments(tmp_path, resume=True)
+    args.allow_code_change = True
+    with pytest.raises(ValueError, match="launch_manifest.yaml"):
         launch.prepare_manifest(args, 16)
     assert not (tmp_path / "launch_manifest.yaml").exists()
-    config = {"adaptation": {"checkpoint": None}, "wandb": {"id": "original-id"}}
-    out = tmp_path / "train"
-    out.mkdir()
-    (out / "launch_config.yaml").write_text(yaml.safe_dump(config))
-    def legacy_template(path):
-        assert path == "scenarios/ppo_lora_families.yaml"
-        return {}
-    monkeypatch.setattr(launch, "compose_configuration", legacy_template)
-    args.allow_code_change = True
-    data = launch.prepare_manifest(args, 16)
-    assert data["git_commit"] is data["git_dirty"] is data["source_code_sha256"] is None
-    assert data["items"]["train"] == config
+    with pytest.raises(ValueError, match="source_code_sha256"):
+        launch.validate_revision({}, allow_code_change=True)
 
 
 def test_training_source_identity_includes_uncommitted_files(tmp_path, monkeypatch):

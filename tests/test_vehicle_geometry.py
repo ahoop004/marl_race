@@ -1,10 +1,9 @@
 """Targeted F0–F2 checks; analytic walls avoid maps, noise and long rollouts."""
-from pathlib import Path
 
 import numpy as np
 import pytest
-import yaml
 
+from core.configuration import compose_vehicle
 from physics.collision_models import VehicleGeometry, collision, get_vertices
 from physics.laser_models import check_ttc_jit, get_range
 from physics.simulation import ENV_COLLISION_IDX, Simulator
@@ -12,12 +11,9 @@ from physics.vehicle import RaceCar
 from support.vehicle_geometry import WallScanner, make_car
 
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
 @pytest.fixture(params=["default", "combined_slip"], ids=["legacy_st", "combined_slip_st"])
 def params(request):
-    return yaml.safe_load((ROOT / "configs/vehicle" / f"{request.param}.yaml").read_text())
+    return compose_vehicle(request.param)
 
 
 def rotation(heading):

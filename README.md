@@ -29,9 +29,101 @@ From the repository root in a Python 3.12+ environment, run
 builds of the same release. The HPC container uses its own lockfile.
 
 Import `Simulator` and `Integrator` from `physics`. The simulator module is
-`physics.simulation`. The old spelling `physics.simulaton` still exports
-`Simulator` and `ENV_COLLISION_IDX`. Import lower-level helpers directly from
+`physics.simulation`. Import lower-level helpers directly from
 their defining modules, such as `physics.collision_models`.
+
+## Scenario settings
+
+Set `trainable: true` for each learner and `trainable: false` for each fixed
+controller, including replacement opponents. Use `network.actor_hidden_dims`
+and `network.critic_hidden_dims` for separate layer widths.
+
+Keep starting conditions under `environment.spawn`. For example, this team
+configuration samples named points without assigning the same point twice.
+
+```yaml
+environment:
+  spawn:
+    enabled: true
+    allow_reuse: false
+```
+
+For centerline starts, see [the solo preset](configs/scenario/solo_lap_completion.yaml).
+Use `spawn.points` for named positions or `spawn.start_poses` for coordinates.
+A final evaluation runs the configured episode count across all maps by
+default. Set `evaluation.final_test.per_map=true` to run that count on each map.
+
+## Observation, state and action ablations
+
+Use one Hydra override per variable. This example removes neighbor observations
+from the MAPPO actors, removes centerline features from the critic and commands
+wheel speed directly. Drop any override to retain that scenario default.
+
+```bash
+python3 run.py --scenario scenarios/mappo_2v2_completion_scratch.yaml \
+  --set observation=solo --set state=no_centerline --set action=wheel_speed \
+  --resolve-config
+```
+
+- **Actor observations** — `lidar` has 108 inputs, `vehicle_track` has 50,
+  `solo` combines both (158) and `team` adds neighbors for 2v2 (192).
+  To isolate the two parts of `vehicle_track`, use `lidar_ego` (118) or
+  `lidar_preview` (148). Ego includes heading error and lateral offset along
+  with vehicle and control state. Preview contains upcoming curvature and
+  width. To keep neighbors, select `observation=team` and add
+  `--set ++observation.observation.frenet_vehicle_track.features=ego` or
+  change `ego` to `preview`. The CNN needs LiDAR and at least one Frenet
+  block. For LoRA transfer, match the source actor's driving inputs and actions.
+- **MAPPO critic state** — `full` includes physical, lifecycle and centerline
+  features (68 values for four cars). Use `no_lifecycle` or `no_centerline`
+  for 48 values, or `physical` for 28. These settings leave rewards, masks,
+  actor observations and simulation unchanged. PPO uses a local critic.
+- **Actions** — Steering remains an angle. With `vehicle=combined_slip`,
+  use `action=wheel_acceleration` to change the wheel speed target at up to
+  100 rad/s² or `action=wheel_speed` to set it directly in rad/s.
+  With `vehicle=default` (legacy single-track), use `action=direct` for a
+  speed target in m/s or `action=acceleration` to change it at up to 9.51 m/s².
+  Set `environment.friction=null` for this model and use `observation=lidar`
+  or set `observation.observation.frenet_vehicle_track.wheel_speed_source=rolling_estimate`
+  for observations with vehicle features.
+
+### Compare dynamics on the same chassis
+
+| Chassis | Mass | Length × width | Default for |
+|---|---|---|---|
+| `f1tenth` | 3.47 kg | 0.50 × 0.27 m | `vehicle=combined_slip` |
+| `compact` | 3.74 kg | 0.32 × 0.225 m | `vehicle=default` |
+
+Both chassis also specify yaw inertia, axle distances and center-of-mass
+height. Pin `chassis` when switching dynamics. For example, resolve both
+models with the same footprint, LiDAR inputs, nominal grip and seed.
+
+```bash
+python3 run.py --scenario scenarios/ppo_serial_profile.yaml --resolve-config \
+  --set chassis=f1tenth --set observation=lidar --set environment.friction=null \
+  --set experiment.seed=42 --set vehicle=combined_slip --set action=wheel_speed
+python3 run.py --scenario scenarios/ppo_serial_profile.yaml --resolve-config \
+  --set chassis=f1tenth --set observation=lidar --set environment.friction=null \
+  --set experiment.seed=42 --set vehicle=default --set action=direct
+```
+
+Steering limits, actuators and tire forces still depend on the dynamics.
+For a matched open-loop comparison, send the same steering angle within
+both limits and convert the target speed in m/s to wheel rad/s by dividing
+by `wheel_actuators.wheel_radius`. Identical normalized actions can produce
+different targets. Older legacy checkpoints may lack required physics metadata.
+
+Use `compose_vehicle("combined_slip", chassis="compact")` from
+`core.configuration` for standalone simulation. Vehicle YAML files now
+require Hydra composition. Ray grids can also vary `chassis` as a choice
+alongside `observation`, `state` and `action`.
+
+With Ray installed, validate the [eight-trial CPU grid](scripts/sweeps/mappo_ablations_cpu.yaml)
+before training. Its eight steps per trial and single seed only check execution.
+
+```bash
+python3 scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/mappo_ablations_cpu.yaml --preflight-only
+```
 
 ## Local PPO and MAPPO
 
@@ -69,8 +161,11 @@ Use `--resume RUN_DIR` to continue from `latest.pt` with the same budget and
 behavior versions. Map LiDAR v4 interpolates beam directions across the full
 circle. Hybrid traffic braking v2 scales the extra clearance buffer at low
 relative speeds. To reuse weights from an earlier behavior version, start a
-new transfer run with a separate output directory. Legacy checkpoints without
-behavior metadata retain their existing compatibility checks.
+new transfer run with a separate output directory. Recovery requires matching scenario settings,
+behavior versions, map asset hashes, budget, optimizer contract and scheduler
+state. To resume a run that saved flat spawn fields or older recovery metadata,
+use its original checkout. Revision `641a6d4` is the last revision before
+this configuration cleanup. Keep the run's original artifacts intact.
 
 For checkpoint evaluation,
 pass `--eval --eval-protocol final --checkpoint RUN_DIR` with the training
@@ -136,8 +231,8 @@ writes a final partial interval. An abrupt stop can lose buffered metrics.
 Set `logging.episodes`, `logging.physics_episodes` or `logging.telemetry`
 to `true` or `false` to override an enabled profile. Use `null` for its default.
 Explicit W&B episode metrics can request episode details independently of
-local files. Set `logging.episodes=false` to suppress both. Frozen configurations
-without a profile keep the legacy defaults. The configuration snapshot, run
+local files. Set `logging.episodes=false` to suppress both. Omitting the profile
+selects `standard`. The configuration snapshot, run
 summary, evaluation schedule and recovery checkpoints remain available with
 logging off.
 
@@ -453,23 +548,23 @@ Parallel collection can finish a few additional episodes in its final batch.
 Submit from the repository on the HPC login node:
 
 ```bash
-sbatch --chdir="$PWD" scripts/hpc/ppo_circle_pretrain_20k.sbatch
+RUN_DIR="$PWD/outputs/circle_20k" sbatch --export=ALL --chdir="$PWD" scripts/hpc/ppo_circle_pretrain_20k.sbatch
 ```
 
 The job uses the existing reserved partition, QoS, node, and container environment
 from the other PPO launchers. Override Slurm resources at submission if required
-by the cluster. Checkpoints and logs are saved in
-`pretrained_models/circle_ppo_seed42_20k/`. On successful completion, the selected
+by the cluster. Checkpoints and logs are saved in `RUN_DIR`. On successful completion, the selected
 `best.pt` is atomically copied to `pretrained_models/mlp_base_ppo_seed42_best.pt`.
-The run's `final.pt` and resumable `latest.pt` remain in its directory.
-The archived race and physics episode logs are available in Git at commit
-`d7f5484`. To restore the historical logs for a resumed run, use
-`git restore --source=d7f5484 -- pretrained_models/circle_ppo_seed42_20k/{race_metrics,physics_episodes}.jsonl`.
+The run's `final.pt` and `latest.pt` remain in its directory.
+The bundled circle checkpoint records LiDAR v2 and a modified checkout at
+`b172dcd`. Its weights are available for transfer. A current LiDAR v4 run
+requires a fresh `RUN_DIR` for training.
+The archived race and physics episode logs remain available at `d7f5484`.
 
 To recover the same run after a walltime limit or interruption:
 
 ```bash
-RESUME=1 sbatch --export=ALL --chdir="$PWD" scripts/hpc/ppo_circle_pretrain_20k.sbatch
+RUN_DIR="$PWD/outputs/circle_20k" RESUME=1 sbatch --export=ALL --chdir="$PWD" scripts/hpc/ppo_circle_pretrain_20k.sbatch
 ```
 
 `REPO_DIR`, `ENV_PATH`, `CRUN`, and `RUN_DIR` may be overridden in the submission
@@ -634,15 +729,57 @@ The launcher assigns work items in rank order and freezes every resolved
 configuration, source hash, and W&B identity in `launch_manifest.yaml`.
 `RESUME=1` reuses the original root and resumes unfinished items from
 `latest.pt`, or from the frozen source if an item has no checkpoint.
-Ensure the allocation fits each frozen collector. Roots created before the
-manifest format need the original scenario and each item’s `launch_config.yaml`.
-If the training revision cannot be verified, review compatibility before using
-`--allow-code-change`.
+Ensure the allocation fits each frozen collector. Recovery requires the
+original manifest and its `source_code_sha256`. Review any source changes
+before using `--allow-code-change`. Use the original checkout for older
+manifest-free runs. The separate PPO-to-MAPPO launcher reads schema 2
+of `pipeline.json`.
 
 Inspect the local assignment with
 `python scripts/launch_experiment.py --scenario scenarios/ppo_lora_families.yaml --root /tmp/example --plan`.
 `--prepare-only` freezes a real run root without training. Pass repeatable
 `--set` flags after the batch script name to override settings on a fresh run.
+
+## Datasets and specialist banks
+
+Use `maps=manifest` to read `manifest.json` from `maps.root` in manifest order.
+For example, inspect the existing straight specialist without copying map paths.
+
+```bash
+python3 run.py --scenario scenarios/ppo_l1.yaml --resolve-config \
+  --set maps=manifest --set maps.family=straight
+```
+
+Omit `maps.family` for the full dataset. Each accepted row needs a unique
+`slot_id`, a map file under the dataset root, a `split` (train, validation or
+test), and a `generation_mode`. Specialist rows use `target_family`. The
+resolved configuration records the map paths, dataset ID and manifest SHA-256.
+
+For Unified PPO, copy [the dataset preset](configs/dataset/generated.yaml)
+under `configs/dataset/` and choose it with `--set dataset=<name>`. Set
+`maps.root` to the new dataset directory. Match the split counts to the
+manifest. For curricula, list families in teaching order including `null`
+for composite maps. The [shared circle preset](configs/dataset/circle.yaml)
+explicitly allows training and validation on the same map.
+
+### Unified V2
+
+For a new plan, edit a copy of [the study preset](configs/unified_v2.yaml)
+and pass it with `--config`. Set `dataset_root` relative to the checkout.
+Its manifest must match the exported Stage A preset. Set `backbone` separately
+to select P0 training and validation maps. For a smaller bank, change the
+ordered list in the study preset, for example
+
+```yaml
+specialists: [straight, hairpin, chicane]
+```
+
+This creates paired LoRA and full fine-tuning jobs for each family. The bank
+waits for the pinned P0 and all three LoRA jobs. Adapter IDs follow list order,
+starting at one. Each family needs training and validation maps, and the
+evaluation episode budget must divide evenly across its validation maps.
+Keep `benchmark.heldout_features` fixed to compare different banks on the
+same maneuvers. Generate a fresh plan when changing dataset or bank membership.
 
 ## Solo PPO adaptation on generated maps
 

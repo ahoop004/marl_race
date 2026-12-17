@@ -42,11 +42,10 @@ def solo_scenario(scenario, agent_id, *, max_steps=None):
     cfg.pop("target_id", None)
     cfg["reward"] = copy.deepcopy(baseline["agents"]["car_0"]["reward"])
     env = result["environment"]
-    for key in ("spawn", "random_spawn", "episode_termination", "terminal_agents", "lap_counting"):
+    for key in ("spawn", "episode_termination", "terminal_agents", "lap_counting"):
         env[key] = copy.deepcopy(baseline["environment"][key])
     env["spawn"]["target"] = {"enabled": False}
-    for key in ("spawn_points", "start_poses", "spawn_policy", "spawn_centerline", "spawn_offsets",
-                "spawn_target", "spawn_ego", "controlled_agents", "trainable_agents", "fixed_policy_agents"):
+    for key in ("controlled_agents", "trainable_agents", "fixed_policy_agents"):
         env.pop(key, None)
     horizon = 16000 if max_steps is None else max_steps
     env.update(physical_agent_ids=[agent_id], agent_teams={agent_id: "learners"},

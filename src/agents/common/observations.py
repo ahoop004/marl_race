@@ -4,6 +4,8 @@ from copy import deepcopy
 
 import numpy as np
 
+from wrappers.observations.track import frenet_width
+
 
 def observation_layout(contract):
     """Return the driving prefix contract, prefix width, and full input width."""
@@ -14,7 +16,9 @@ def observation_layout(contract):
     unknown = set(obs) - {"lidar", "frenet_vehicle_track", "frenet_neighbors"}
     if unknown or not all(obs.get(k, {}).get("enabled") for k in ("lidar", "frenet_vehicle_track")):
         raise ValueError("Actor transfer requires the LiDAR/Frenet driving layout")
-    driving = int(common["lidar_beams"]) + 10 + 2 * int(obs["frenet_vehicle_track"].get("points", 20))
+    frenet = obs["frenet_vehicle_track"]
+    driving = int(common["lidar_beams"]) + frenet_width(
+        frenet.get("features", "both"), int(frenet.get("points", 20)))
     neighbors = obs.pop("frenet_neighbors", {})
     extra = 0
     if neighbors.get("enabled"):

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import yaml
 
+from core.configuration import compose_vehicle
 from physics.profiling import SerialPhysicsProfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +58,7 @@ def test_matched_replay_and_detail_preserve_full_outputs(map_id):
 @pytest.mark.parametrize("finish_x", [2.05, 2.3])
 def test_finish_root_counts_preserve_finish_collision_chronology(tmp_path, finish_x):
     from support.swept_collision import finish_env
-    params = yaml.safe_load((ROOT / "configs/vehicle/combined_slip.yaml").read_text())
+    params = compose_vehicle("combined_slip")
     results = []
     for enabled in (False, True):
         env = finish_env(tmp_path, params, finish_x=finish_x)

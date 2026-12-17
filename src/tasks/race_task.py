@@ -75,6 +75,7 @@ class RaceTask:
         self, env: Any, *, policy_agents: Sequence[str], fixed_controllers: Mapping,
         obs_composers: Mapping, reward_composers: Mapping, action_composers: Mapping,
         action_repeat: int = 1, team_reward_agent_id: Optional[str] = None,
+        critic_state: Optional[Sequence[str]] = None,
     ) -> None:
         self.env = env
         self.physical_agents = tuple(env.possible_agents)
@@ -101,6 +102,17 @@ class RaceTask:
                 team_reward_agent_id = self.possible_agents[0]
         if team_reward_agent_id is not None and team_reward_agent_id not in policy_set:
             raise ValueError("Team reward composer must belong to a policy agent")
+        # Slice only the critic input. Rewards and race reports retain the full snapshot.
+        self.critic_state_indices = None
+        self._state_suffix = ""
+        if critic_state is not None and list(critic_state) != list(env.central_state_blocks):
+            offsets = {}
+            start = 0
+            for name, size in env.central_state_blocks.items():
+                offsets[name] = np.arange(start, start + size)
+                start += size
+            self.critic_state_indices = np.concatenate([offsets[key] for key in critic_state])
+            self._state_suffix = ":" + ",".join(critic_state)
         self.action_repeat = action_repeat
         self.fixed_controllers = dict(fixed_controllers)
         self.obs_composers = dict(obs_composers)
@@ -141,7 +153,9 @@ class RaceTask:
         return SpaceSpec((composer.obs_dim,), -np.inf, np.inf)
 
     def state_space(self) -> SpaceSpec:
-        return SpaceSpec(self.env.get_global_state().vector.shape, -np.inf, np.inf)
+        shape = (self.env.get_global_state().vector.shape if self.critic_state_indices is None
+                 else self.critic_state_indices.shape)
+        return SpaceSpec(shape, -np.inf, np.inf)
 
     @property
     def spec(self) -> TaskSpec:
@@ -153,7 +167,7 @@ class RaceTask:
             {aid: _detach(self.obs_composers[aid].contract) for aid in ids},
             {aid: self.env.action_spaces[aid].low.copy() for aid in ids},
             {aid: self.env.action_spaces[aid].high.copy() for aid in ids},
-            len(state.vector), state.metadata.get("vector_contract_version", "legacy_unspecified"),
+            self.state_space().shape[0], state.metadata.get("vector_contract_version", "legacy_unspecified") + self._state_suffix,
         )
 
     @property

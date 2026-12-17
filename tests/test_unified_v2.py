@@ -4,39 +4,52 @@ from pathlib import Path
 
 import pytest
 
-from unified_v2.plan import digest, scenario
+from unified_v2.plan import check_maps, digest, scenario
 from unified_v2.state import subset
 from support.unified_v2 import bank, plan
 
 
 def test_matrix(plan):
     jobs = plan['jobs']
+    hierarchy = plan['spec']['hierarchy']
+    rows = check_maps(plan['base'])
+    heldout = {row['map'] for row in rows if row['split'] == 'test'}
     runs = [j for j in jobs.values() if j['kind'] == 'train']
-    assert len(runs) == 48 and sum(j['budget'] for j in runs) == 534528000
-    assert sum(j['kind'] == 'selector' for j in jobs.values()) == 8
-    assert sum(j['kind'] == 'evaluate' for j in jobs.values()) == 48
-    assert subset(jobs, ['bank']) == {'bank', 'pin', 'P0', 'L1', 'L2', 'L3', 'L4', 'L5'}
+    lora = [j['id'] for j in runs if j['family'] == 'lora']
+    assert jobs['bank']['depends'] == ['pin', *lora]
+    assert [jobs[j]['skill'] for j in lora] == plan['spec']['specialists']
+    assert all(j['budget'] == plan['spec']['budgets'][j['family']] for j in runs)
+    assert sum(j['kind'] == 'selector' for j in jobs.values()) == 2 * len(hierarchy['fixed'])
+    assert sum(j['kind'] == 'evaluate' for j in jobs.values()) == len(runs)
+    assert subset(jobs, ['bank']) == {'bank', 'pin', 'P0', *lora}
     assert len({j['configuration_hash'] for j in jobs.values()}) == len(jobs)
     for j in runs:
         c = scenario(plan, j)
         p = c['training_defaults']
         assert c['reward'] == c['agents']['car_0']['reward'] == plan['base']['reward']
         assert p['gamma'] == 0.999
-        assert not any('test_' in m for m in c['maps']['available'])
+        assert heldout.isdisjoint(c['maps']['available'])
+        if 'skill' in j:
+            for key, split in [('train', 'train'), ('selection', 'validation')]:
+                assert c['maps'][key] == [
+                    r['map'] for r in rows if r['split'] == split and r['generation_mode'] == 'specialist'
+                    and r['target_family'] == j['skill']
+                ]
         assert not c['evaluation']['no_progress']['timeout_s']
         if 'method' in j:
             assert c['adaptation']['mode'] == 'scratch'
-            assert 'log_std_init' not in p and p['frames_per_batch'] == 64
-            assert len(c['maps']['train']) == 40 and len(c['maps']['selection']) == 8
+            assert 'log_std_init' not in p and p['frames_per_batch'] == hierarchy['envs']
+            assert c['maps']['train'] == plan['base']['maps']['train']
+            assert c['maps']['selection'] == plan['base']['maps']['selection']
             if j['id'].startswith('D'):
-                assert j['choices'] == [5, 10, 15, 20]
+                assert j['choices'] == hierarchy['adaptive']
             elif j['id'].startswith('E'):
-                assert j['choices'] == list(range(1, 21))
+                assert j['choices'] == hierarchy['expanded']
             else:
-                assert j['k'] in (5, 10, 15, 20)
+                assert j['k'] in hierarchy['fixed']
         else:
-            assert c['pipeline']['slots'] == 192
-    for i, skill in enumerate(['straight', 'sweeper', 'hairpin', 'chicane', 's_curve'], 1):
+            assert c['pipeline']['slots'] == plan['ll_slots']
+    for i, skill in enumerate(plan['spec']['specialists'], 1):
         assert jobs[f'L{i}']['skill'] == jobs[f'F{i}']['skill'] == skill
 
 

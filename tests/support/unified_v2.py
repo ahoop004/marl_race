@@ -35,7 +35,7 @@ def bank(plan):
 
     torch.set_num_threads(1)
     skills = []
-    for i in range(6):
+    for i in range(len(plan['spec']['specialists']) + 1):
         name = f'L{i}' if i else 'P0'
         c = scenario(plan, plan['jobs'][name])
         task = create_race_task(c)

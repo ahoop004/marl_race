@@ -40,10 +40,16 @@ def build(plan):
     from unified_v2.plan import scenario, validate, check_maps
     from unified_v2.policy import source_hash, execution_repo
 
-    check_maps(plan['base'], execution_repo(plan))
+    rows = check_maps(plan['base'], execution_repo(plan))
     cl = compose_configuration('scenarios/ppo_p9.yaml')['continual']
+    if 'curriculum' in plan['spec']:
+        from core.map_selection import order_curriculum
+        cl.pop('fingerprint')
+        curriculum = plan['spec']['curriculum']
+        cl['order'] = curriculum['order']
+        order_curriculum(cl, curriculum, Path(plan['base']['maps']['root']), rows)
     if (
-        len(cl['tasks']) != 40
+        len(cl['tasks']) != len(plan['base']['maps']['train'])
         or {t['bundle'] for t in cl['tasks']} != set(plan['base']['maps']['train'])
         or not cl['gate']['strict']
         or cl['gate']['cap'] is not None

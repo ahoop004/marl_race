@@ -18,8 +18,8 @@ from support.checkpoints import modular_lora_pair, modular_transfer_pair
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("total_steps,legacy", [(None, False), (8, False), (8, True)])
-def test_async_selection_preserves_training_budget(tmp_path, monkeypatch, total_steps, legacy):
+@pytest.mark.parametrize("total_steps", [None, 8])
+def test_async_selection_preserves_training_budget(tmp_path, monkeypatch, total_steps):
     from types import SimpleNamespace
     from application.train import run_training
     from core.agent_roles import resolve_agent_roles
@@ -50,11 +50,6 @@ def test_async_selection_preserves_training_budget(tmp_path, monkeypatch, total_
         state = run()
         assert state["progress"]["environment_steps"] == 4
         assert state["budget"] == {"total_steps": 8, "n_episodes": 0}
-        if legacy:
-            path = tmp_path / "latest.pt"
-            payload = safe_load(path)
-            payload["training"]["budget"]["n_episodes"] = scenario["evaluation"]["episodes"]
-            atomic_save(payload, path)
         del experiment["stop_after_steps"]
         scenario["checkpoint"]["resume"] = str(tmp_path)
     state = run()
@@ -63,21 +58,6 @@ def test_async_selection_preserves_training_budget(tmp_path, monkeypatch, total_
     assert summary["completed_episodes"] == (4 if total_steps else 3)
     assert summary["environment_steps"] == (total_steps or 6)
     assert read_checkpoint(tmp_path / "best.pt")["metadata"]["selection"]["episodes"] == 2
-
-
-def test_only_legacy_async_step_budgets_discard_selection_count():
-    from application.checkpoints import normalize_resume_budget
-    config = {"experiment": {"async_evaluation": True, "total_steps": 32}, "environment": {},
-              "evaluation": {"enabled": True, "episodes": 2}}
-    saved = {"total_steps": 32, "n_episodes": 2}
-    assert normalize_resume_budget(saved, config) == {"total_steps": 32, "n_episodes": 0}
-    assert normalize_resume_budget(dict(saved, total_steps=None), config)["n_episodes"] == 2
-    assert normalize_resume_budget(dict(saved, total_steps=33), config)["n_episodes"] == 2
-    assert normalize_resume_budget(dict(saved, n_episodes=7), config)["n_episodes"] == 7
-    assert normalize_resume_budget(saved, dict(config, phase2={"id": "F1"})) == saved
-    assert normalize_resume_budget(saved, dict(config, pipeline={"experiment": "P0"})) == saved
-    config["experiment"]["async_evaluation"] = False
-    assert normalize_resume_budget(saved, config) == saved
 
 
 def test_checkpoint_directories_select_files_by_operation(tmp_path, monkeypatch):
@@ -289,12 +269,12 @@ def test_historical_and_arbitrary_object_checkpoints_have_no_loading_fallback(tm
 
 @pytest.mark.parametrize("asset", ["yaml", "image", "centerline", "walls"])
 def test_application_recovery_rejects_changed_map_yaml_hashes(asset):
-    from core.provenance import collect_map_protocols
+    from core.provenance import behavior_contracts, collect_map_protocols
     from core.scenario import load_and_expand_scenario
 
     scenario = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml")
     metadata = {"configuration": scenario, "provenance": {
-        "map_protocols": collect_map_protocols(scenario["environment"])}}
+        "behavior_contracts": behavior_contracts(scenario), "map_protocols": collect_map_protocols(scenario["environment"])}}
     validate_resume_experiment(metadata, scenario)
     first = next(iter(metadata["provenance"]["map_protocols"].values()))
     if asset == "yaml":
@@ -305,31 +285,14 @@ def test_application_recovery_rejects_changed_map_yaml_hashes(asset):
         validate_resume_experiment(metadata, scenario)
 
 
-def test_old_provenance_recovers_with_its_existing_yaml_checks():
-    from core.provenance import collect_map_protocols
-    from core.scenario import load_and_expand_scenario
-    scenario = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml")
-    maps = collect_map_protocols(scenario["environment"])
-    for details in maps.values():
-        details.pop("assets")
-    validate_resume_experiment({"configuration": scenario, "provenance": {
-        "version": "1.0", "map_protocols": maps}}, scenario)
-
-
-def test_application_recovery_accepts_equivalent_legacy_composition_final_protocol():
-    from core.provenance import collect_map_protocols
+def test_application_recovery_requires_matching_final_protocol():
+    from core.provenance import behavior_contracts, collect_map_protocols
     from core.scenario import load_and_expand_scenario
 
     scenario = load_and_expand_scenario("scenarios/ppo_hierarchical_composition.yaml")
-    legacy = deepcopy(scenario)
-    del legacy["evaluation"]["final_test"]["per_map"]
-    metadata = {"configuration": legacy, "provenance": {
+    metadata = {"configuration": scenario, "provenance": {
+        "behavior_contracts": behavior_contracts(scenario),
         "map_protocols": collect_map_protocols(scenario["environment"])}}
-
-    validate_resume_experiment(metadata, scenario)
-    assert "per_map" not in legacy["evaluation"]["final_test"]
-    assert scenario["evaluation"]["final_test"]["per_map"] is True
-
     changed = deepcopy(scenario)
     changed["evaluation"]["final_test"]["per_map"] = False
     with pytest.raises(ValueError, match=r"evaluation\.final_test"):
@@ -1005,7 +968,7 @@ def test_resume_rejects_changed_lidar_behavior():
     validate_resume_experiment(metadata, scenario)
     contracts["map_lidar"] -= 1
     contracts.pop("hybrid_traffic_braking")  # v3 predates the low-speed fix.
-    with pytest.raises(ValueError, match="behavior_contracts.map_lidar"):
+    with pytest.raises(ValueError, match="map_lidar"):
         validate_resume_experiment(metadata, scenario)
 
 

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 from agents.common.checkpoints import read_checkpoint
 from application.phase2 import pinned_source, validate_p0
-from core.map_selection import SPECIALISTS, unified_maps
+from core.map_selection import specialist_names, unified_maps
 from hierarchical.bank import AdapterBank, ResidualBank
 from training.selection import verify_selected_checkpoint
 
@@ -44,8 +44,10 @@ def pin(root, source):
 
 
 def parity(bank):
-    if [entry["name"] for entry in bank["skills"]] != ["base", *SPECIALISTS]:
-        raise ValueError("Expected P0 and the five ordered Phase 2 specialists")
+    names = [entry["name"] for entry in bank["skills"]]
+    if not names or names[0] != "base":
+        raise ValueError("The first skill must be the P0 backbone")
+    specialist_names(names[1:])
     actors, residual = AdapterBank(bank), ResidualBank(bank)
     obs = torch.randn(len(bank["skills"]), actors.obs_dim, generator=torch.Generator().manual_seed(42))
     one_hot = torch.eye(len(obs))
@@ -65,7 +67,9 @@ def assemble(root):
     base = pinned_source(root)["_identity"]
     skills = [dict(id=0, name="base", checkpoint=base["path"], sha256=base["sha256"])]
     records = []
-    for i, family in enumerate(SPECIALISTS, 1):
+    first = yaml.safe_load((root / "L1/train/launch_config.yaml").read_text())
+    specialists = specialist_names(first["dataset"]["specialists"])
+    for i, family in enumerate(specialists, 1):
         code = f"L{i}"
         out = root / code / "train"
         config = yaml.safe_load((out / "launch_config.yaml").read_text())
@@ -81,6 +85,8 @@ def assemble(root):
                 or final["configuration"]["phase2"] != config["phase2"]
                 or final["provenance"]["run_id"] != config["_launch"]["run_id"]):
             raise ValueError(f"{code}: invalid final checkpoint")
+        if config["dataset"] != first["dataset"] or config["maps"]["manifest_sha256"] != first["maps"]["manifest_sha256"]:
+            raise ValueError(f"{code}: inconsistent specialist dataset")
         unified_maps(config)
         verify_selected_checkpoint(out, config)
         best = read_checkpoint(out / "best.pt")

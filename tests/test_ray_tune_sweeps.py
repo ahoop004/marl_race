@@ -600,7 +600,7 @@ def test_architecture_specific_searches_use_separate_validated_spaces(tmp_path, 
 
 def test_example_counts_and_preflight_only_leave_existing_experiments_untouched(tmp_path, tune, monkeypatch, capsys):
     for filename, count in [("ppo_architectures.yaml", 12), ("mappo_architecture_adaptation.yaml", 36),
-                            ("architectures_cpu_smoke.yaml", 4)]:
+                            ("architectures_cpu_smoke.yaml", 4), ("mappo_ablations_cpu.yaml", 8)]:
         spec = sweeps.read_spec(adapter.REPO / "scripts/sweeps" / filename, adapter.REPO)
         assert len(sweeps.generate_plan(spec, tune)) == count
     cfg = architecture_settings(tmp_path, tune, parameters={"network": choice(["mlp_small"])})

@@ -5,8 +5,8 @@ from abc import ABCMeta
 
 import numpy as np
 import torch
-from tensordict import NonTensorData, TensorDict, TensorDictBase
-from torchrl.data import Bounded, Categorical, Composite, MultiCategorical, NonTensor, Unbounded
+from tensordict import TensorDict, TensorDictBase
+from torchrl.data import Bounded, Categorical, Composite, MultiCategorical, Unbounded
 from torchrl.data.tensor_specs import BoundedContinuous
 from torchrl.envs import EnvBase
 
@@ -184,8 +184,7 @@ class NativeRaceTorchRLEnv(EnvBase):
             raise
 
     def __init__(self, task: RaceTaskProtocol, *, reward_mode="individual",
-                 team_reward_reduction="mean", device="cpu", environment_id=None,
-                 batch_reports=False):
+                 team_reward_reduction="mean", device="cpu", environment_id=None):
         super().__init__(device=device, batch_size=(), run_type_checks=True)
         self.task = task
         self.agent_ids = tuple(task.possible_agents)
@@ -213,10 +212,9 @@ class NativeRaceTorchRLEnv(EnvBase):
         self.on_decision = None
         self.profile_call = None
         self._pending_seed = None
+        self.critic_state_indices = getattr(task, "critic_state_indices", None)
         self.environment_id = environment_id
-        self.batch_reports = batch_reports
         self.environment_episode = -1
-        self.report_events = []
         n, p = len(self.agent_ids), len(self.physical_agent_ids)
         self._observations = np.zeros((n, max(width[0] for width in widths)), dtype=np.float32)
         self._terminated = np.zeros((n, 1), dtype=bool)
@@ -276,10 +274,6 @@ class NativeRaceTorchRLEnv(EnvBase):
         if environment_id is not None:
             self.observation_spec["environment_id"] = count((1,))
             self.observation_spec["environment_episode"] = count((1,))
-        if environment_id is not None and not batch_reports:
-            # Direct consumers retain the per-transition reporting contract;
-            # process collectors attach buffered reports once per worker batch.
-            self.observation_spec["race_events"] = NonTensor(shape=(), example_data=[])
         self.reward_spec = Composite(
             agents=Composite(reward=real((n, 1)), individual_reward=real((n, 1)),
                              shape=(n,), device=self.device),
@@ -362,9 +356,6 @@ class NativeRaceTorchRLEnv(EnvBase):
         output = self._output(result.after, result)
         if self.on_decision is not None:
             self.on_decision(result)
-        if self.environment_id is not None and not self.batch_reports:
-            output["race_events"] = NonTensorData(self.report_events)
-            self.report_events = []
         if self.hierarchical:
             output["steps_to_next_obs"] = self._tensor([self.task.last_duration], torch.int64)
         return output
@@ -433,6 +424,8 @@ class NativeRaceTorchRLEnv(EnvBase):
         decision_steps, physics_steps, decision_physics_steps, agent_steps = count_tensors[:4]
 
         state = snapshot.global_state.vector
+        if self.critic_state_indices is not None:
+            state = state[self.critic_state_indices]
         state_end = state.size
         obs_end = state_end + self._observations.size
         real_values = np.empty(obs_end + 1 + (2 * n + 2 if result is not None else 0), dtype=np.float32)
@@ -500,8 +493,6 @@ class NativeRaceTorchRLEnv(EnvBase):
             values["team_reward"], values["shared_bonus"] = bonus_tensor.unbind(0)
         if self.environment_id is not None:
             values["environment_id"], values["environment_episode"] = count_tensors[4:]
-        if self.environment_id is not None and not self.batch_reports:
-            values["race_events"] = NonTensorData([])
         return TensorDict(values, batch_size=(), device=self.device)
 
     def render(self):

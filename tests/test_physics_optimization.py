@@ -1,18 +1,16 @@
 """Small O1--O3 guards; comprehensive replays and timing remain separate."""
-from pathlib import Path
 
 import numpy as np
 import pytest
-import yaml
 
+from core.configuration import compose_vehicle
 from physics.dynamic_models import first_order_actuator_step, sample_wheel_actuators
 from physics.tire_models import MF61_KEYS, _mf61_contact_terms, mf61_tire_force
 from physics.vehicle import CombinedSlipVehicle
 
 
 def make_vehicle(*, historical=False):
-    config = yaml.safe_load((Path(__file__).resolve().parents[1]
-                             / "configs/vehicle/combined_slip.yaml").read_text())
+    config = compose_vehicle("combined_slip")
     wheels = config.pop("wheel_actuators")
     if historical:
         # Retain the original 1 ms reference trajectory and exact operation counts.
@@ -177,8 +175,7 @@ def test_state_detach_keeps_mutable_storage_independent_and_shared_aliases():
 def test_simulator_imports_share_one_class():
     from physics import Integrator, Simulator
     from physics.simulation import Simulator as Current
-    from physics.simulaton import Simulator as Legacy
     from physics.integration import Integrator as IntegrationMode
 
-    assert Legacy is Current is Simulator
+    assert Current is Simulator
     assert Integrator is IntegrationMode

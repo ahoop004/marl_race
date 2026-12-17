@@ -99,14 +99,15 @@ class CompositionSpec:
 
 
 def _gaussian(constraint, mean, std):
-    return CompositionSpec(5, 'gaussian_latent', constraint, 'shared_residual', 'latent_gaussian',
+    return CompositionSpec(0, 'gaussian_latent', constraint, 'shared_residual', 'latent_gaussian',
                            'composition_joint_latent_gaussian', 'latent_gaussian_v1', mean, std)
 
 
+# Continuous widths remain unresolved until the bank is known.
 _DISTRIBUTIONS = {
     'categorical': CompositionSpec(1, 'categorical', 'hard_selection', 'categorical_bank',
                                    'categorical_exact', 'categorical_skill_v1', 'categorical_exact_v1'),
-    'dirichlet': CompositionSpec(6, 'simplex', 'convex', 'shared_residual', 'dirichlet_differential',
+    'dirichlet': CompositionSpec(0, 'simplex', 'convex', 'shared_residual', 'dirichlet_differential',
                                  'composition_joint_dirichlet', 'dirichlet_differential_v1', .3),
     'logistic_normal': _gaussian('convex', 0., 1.),
     'positive_gaussian': _gaussian('independent_positive', -1., .5),
@@ -119,6 +120,10 @@ def composition_spec(config, *, layers=(), n_skills=None):
     if not isinstance(kind, str) or kind not in _DISTRIBUTIONS:
         raise ValueError(f'Unknown hierarchical action distribution: {kind!r}')
     spec = _DISTRIBUTIONS[kind]
+    if not spec.categorical and n_skills is not None:
+        if n_skills < 2:
+            raise ValueError('Composition requires a base and at least one specialist')
+        spec = replace(spec, action_dim=n_skills if spec.simplex else n_skills - 1)
     if not spec.categorical and config.get('backend') == 'action_mixture':
         spec = replace(spec, backend='action_mixture')
         if config.get('influence_every', 0) != 0:
@@ -145,6 +150,8 @@ def composition_spec(config, *, layers=(), n_skills=None):
 
 
 def hierarchical_action_spec(config, *, layers=(), n_skills=None):
+    if n_skills is None and config.get('bank', {}).get('skills'):
+        n_skills = len(config['bank']['skills'])
     spec = composition_spec(config.get('composition', {}), layers=layers, n_skills=n_skills)
     mode = config.get('duration_mode', 'fixed')
     if mode not in ('fixed', 'learned'):
@@ -357,8 +364,6 @@ class CompositionActor(nn.Module):
         if self.spec.layerwise:
             if not self.spec.layers:
                 raise ValueError('Layer-wise composition requires the frozen bank layer mapping')
-        elif n_skills != 6:
-            raise ValueError('Composition requires the base and five specialists')
         if self.spec.categorical:
             raise ValueError('Composition requires a continuous distribution')
         if config.get('coefficient_bound', 1.) != 1.:

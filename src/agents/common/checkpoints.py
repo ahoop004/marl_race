@@ -536,32 +536,6 @@ def optimization_contract(policy):
                if hasattr(policy, "reward_mode") else {})}
 
 
-def _resume_optimization_contract(state, algorithm):
-    """Interpret original v1 contracts as hardcoded Adam/L2, constant or linear.
-
-    Partially populated new contracts are rejected, rather than defaulted.
-    Transfer/model-only loading does not compare training optimization settings.
-    """
-    from agents.common.optimization import OBJECTIVES, resolve_optimizer
-
-    stored = state.get("optimization_contract")
-    if not isinstance(stored, dict):
-        raise ValueError("Checkpoint missing optimization_contract")
-    added = {"optimizer_name", "optimizer_kwargs", "scheduler_kwargs", "scheduler_clock", "loss", "critic_loss"}
-    present = added & stored.keys()
-    legacy = not present
-    if present and present != added:
-        raise ValueError("Checkpoint has an incomplete optimization_contract")
-    if legacy:
-        if stored.get("lr_schedule") not in {"constant", "linear"}:
-            raise ValueError("Legacy checkpoint schedule cannot be unambiguously interpreted")
-        name, kwargs = resolve_optimizer()
-        stored = {**stored, "optimizer_name": name, "optimizer_kwargs": kwargs,
-                  "scheduler_kwargs": {}, "scheduler_clock": "training_budget_progress",
-                  "loss": OBJECTIVES[algorithm], "critic_loss": "l2"}
-    return stored, legacy
-
-
 def resume_training(policy, path):
     from hierarchical import high_level_reward_contract
 
@@ -573,18 +547,16 @@ def resume_training(policy, path):
     if saved_reward != high_level_reward_contract(getattr(policy, "hierarchical", None) or {}):
         raise ValueError("Recovery requires the same high_level_reward regularization costs and convention")
     _validate_models(policy, checkpoint, critic=True)
-    contract, legacy = _resume_optimization_contract(state, policy.algorithm)
-    validate_checkpoint_compatibility({"optimization_contract": contract}, {
-        "optimization_contract": optimization_contract(policy)})
+    validate_checkpoint_compatibility(state, {"optimization_contract": optimization_contract(policy)})
     validate_checkpoint_compatibility(checkpoint["metadata"]["versions"], policy_metadata(policy)["versions"])
     if policy.optimizer is None:
         raise ValueError("Training resume requires a training learner")
     required = {"optimizer", "schedule_progress", "progress", "budget", "rng", "hooks", "recovery_seed"}
     if not required <= state.keys():
         raise ValueError("Checkpoint missing required recovery state")
-    if not legacy and "scheduler" not in state:
+    if "scheduler" not in state:
         raise ValueError("Checkpoint missing required scheduler recovery state")
-    scheduler_state = state.get("scheduler")
+    scheduler_state = state["scheduler"]
     if policy.scheduler is not None:
         if not isinstance(scheduler_state, dict) or set(scheduler_state) != set(policy.scheduler.state_dict()):
             raise ValueError("Checkpoint missing or incompatible native scheduler state")

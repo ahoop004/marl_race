@@ -4,6 +4,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import math
+import hashlib
+import json
+from collections import Counter
 
 import numpy as np
 
@@ -213,64 +216,119 @@ def apply_map_split(
     return apply_map_bundle(env_config, chosen)
 
 
-SPECIALISTS = ("straight", "sweeper", "hairpin", "chicane", "s_curve")
+SPLITS = {"train": "train", "selection": "validation", "final_test": "test"}
+
+
+def specialist_names(names):
+    if (not isinstance(names, list) or not names
+            or any(not isinstance(n, str) or not n.strip() or n != n.strip() or n == "base" for n in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("Expected unique ordered specialist names excluding base")
+    return names
+
+
+def manifest_rows(root, maps):
+    """Validate the complete inventory before selecting any family or split."""
+    root = root.resolve()
+    raw = (root / "manifest.json").read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    manifest = json.loads(raw)
+    if (maps.get("manifest_sha256", sha) != sha
+            or maps.get("dataset_id", manifest["dataset_id"]) != manifest["dataset_id"]):
+        raise ValueError("Changed generated map manifest")
+    rows = manifest["accepted"]
+    paths, slots = set(), set()
+    for row in rows:
+        path = (root / row["map"]).resolve()
+        slot = row["slot_id"]
+        if (not slot or slot in slots or path in paths or not path.is_relative_to(root)
+                or not path.is_file() or row["split"] not in SPLITS.values()):
+            raise ValueError(f"Invalid generated dataset membership at {slot}")
+        paths.add(path)
+        slots.add(slot)
+    if not rows or manifest.get("complete") is False:
+        raise ValueError("Incomplete generated dataset")
+    maps["manifest_sha256"] = sha
+    maps["dataset_id"] = manifest["dataset_id"]
+    return rows
+
+
+def specialist_rows(rows, family):
+    return [r for r in rows if r["generation_mode"] == "specialist" and r["target_family"] == family]
+
+
+def split_maps(rows):
+    return {key: [r["map"] for r in rows if r["split"] == split] for key, split in SPLITS.items()}
+
+
+def populate_manifest_maps(maps):
+    from core.configuration import source_path
+    rows = manifest_rows(source_path(maps.root), maps)
+    if maps.family is not None:
+        rows = specialist_rows(rows, maps.family)
+    splits = split_maps(rows)
+    if not all(splits.values()):
+        raise ValueError("Manifest selection requires training, validation and test maps")
+    for key, paths in splits.items():
+        maps[key] = paths
+    maps.available = [row["map"] for row in rows]
+    del maps.from_manifest
 
 
 def unified_maps(config):
-    """Pin manifest membership and proposed geometry order at composition time."""
-    import hashlib
-    import json
-    from utils.characteristics import load_characteristics
-
-    maps, env = config["maps"], config["environment"]
+    """Pin manifest membership and measured curriculum order at composition time."""
+    maps, env, dataset = config["maps"], config["environment"], config["dataset"]
     phase = config.get("phase2")
+    if env["map_bundles_train"] != maps["train"] or env["map_bundles_eval"] != maps["selection"]:
+        raise ValueError("Environment splits differ from map preset")
+    if "shared_bundles" in dataset:
+        bundles = dataset["shared_bundles"]
+        if (not bundles or phase is not None or config.get("continual")
+                or any(maps[key] != bundles for key in (*SPLITS, "available"))):
+            raise ValueError("Shared dataset requires the configured bundles and no curriculum or transfer")
+        return
     family = None
     if phase is not None:
         code = phase.get("id", "")
-        expected = {f"{prefix}{i}": name for prefix in "LF" for i, name in enumerate(SPECIALISTS, 1)}
-        expected.update({f"P{i}": None for i in range(5, 9)})
+        names = specialist_names(dataset["specialists"])
+        expected = {f"{prefix}{i}": name for prefix in "LF" for i, name in enumerate(names, 1)}
+        expected.update(dict.fromkeys(dataset["generalized_runs"]))
         family = phase["family"]
         mode = "lora" if code.startswith("L") else "full_finetune"
         if (code not in expected or family != expected[code] or config["adaptation"]["mode"] != mode
-                or maps["train"] == ["circle_map"] or config["evaluation"].get("final_test") is not None):
+                or config["evaluation"].get("final_test") is not None):
             raise ValueError("Invalid Phase 2 identity, adaptation or map protocol")
         if family and (config.get("continual") or not env["epoch_shuffle"]
                        or env["map_pick"] != "round_robin" or env["map_cycle"] != "per_episode"):
             raise ValueError("Specialists require shuffled per-episode round robin")
-    if maps["train"] == ["circle_map"]:
-        if env["map_bundles_train"] != maps["train"] or env["map_bundles_eval"] != maps["train"]:
-            raise ValueError("Circle environment must use circle only")
-        if maps["selection"] != maps["train"] or config.get("continual"):
-            raise ValueError("Circle protocol requires circle validation and no curriculum")
-        return
     root = Path(env["map_dir"])
-    raw = (root / "manifest.json").read_bytes()
-    manifest = json.loads(raw)
-    rows = manifest["accepted"]
-    if len(set(r["map"] for r in rows)) != 60 or len(set(r["slot_id"] for r in rows)) != 60:
-        raise ValueError("Invalid generated dataset membership")
+    rows = manifest_rows(root, maps)
+    for split, counts in dataset["splits"].items():
+        if Counter(r["generation_mode"] for r in rows if r["split"] == split) != counts:
+            raise ValueError(f"Generated {split} counts disagree with dataset preset")
     if family:
-        rows = [r for r in rows if r["target_family"] == family and r["generation_mode"] == "specialist"]
-        if (len(rows) != 6 or [r["map"] for r in rows] != maps["available"] or env["map_bundles"] != maps["available"]
-                or any(not (root / r["map"]).is_file() for r in rows)):
-            raise ValueError("Specialist bundles differ from the manifest")
-    for key, split, counts in (("train", "train", (20, 20)), ("selection", "validation", (5, 3)),
-                               ("final_test", "test", (5, 7))):
-        subset = [r for r in rows if r["split"] == split]
-        if family:
-            counts = (4 if key == "train" else 1, 0)
-        if ([r["map"] for r in subset] != maps[key] or
-                tuple(sum(r["generation_mode"] == mode for r in subset)
-                      for mode in ("specialist", "composite")) != counts):
-            raise ValueError(f"Generated {split} maps disagree with manifest")
-    maps["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
-    maps["dataset_id"] = manifest["dataset_id"]
-    if env["map_bundles_train"] != maps["train"] or env["map_bundles_eval"] != maps["selection"]:
-        raise ValueError("Environment splits differ from manifest")
-    cl = config.get("continual")
-    if not cl:
-        return
-    families = ("straight", "sweeper", "hairpin", "s_curve", "chicane", None)
+        rows = specialist_rows(rows, family)
+    expected = split_maps(rows)
+    # Selection sweeps deliberately exclude held-out files from their active inventory.
+    inventories = [[r["map"] for r in rows]]
+    if not config["evaluation"].get("final_test"):
+        inventories.append(expected["train"] + expected["selection"])
+    if maps["available"] not in inventories or env["map_bundles"] != maps["available"]:
+        raise ValueError("Available bundles differ from the manifest")
+    for key, paths in expected.items():
+        if (paths != maps[key] or not paths
+                or family and len(paths) != dataset["specialist_counts"][SPLITS[key]]):
+            raise ValueError(f"Generated {SPLITS[key]} maps disagree with manifest")
+    if config.get("continual"):
+        order_curriculum(config["continual"], dataset["curriculum"], root, rows)
+
+
+def order_curriculum(cl, curriculum, root, rows):
+    from utils.characteristics import load_characteristics
+
+    families = curriculum["families"]
+    if len(set(families)) != len(families):
+        raise ValueError("Duplicate curriculum families")
     tasks = []
     for r in rows:
         if r["split"] != "train":
@@ -281,6 +339,6 @@ def unified_maps(config):
                           complexity=r["complexity"], severity=severity))
     tasks.sort(key=lambda t: (families.index(t["family"]), t["complexity"] or 0, t["severity"], t["name"]))
     digest = hashlib.sha256(json.dumps([cl["order"], tasks], sort_keys=True).encode()).hexdigest()
-    if cl["order"] != "geometry-v1" or cl.get("fingerprint", digest) != digest:
+    if cl["order"] != curriculum["order"] or cl.get("fingerprint", digest) != digest:
         raise ValueError("Changed curriculum order or measured geometry")
     cl.update(tasks=tasks, fingerprint=digest)

@@ -644,7 +644,7 @@ def test_adaptive_duration_joint_distribution_and_inference(monkeypatch):
 
     composition = {'distribution': 'logistic_normal'}
     hierarchy = {'duration_mode': 'learned', 'composition': composition}
-    spec = hierarchical_action_spec(hierarchy)
+    spec = hierarchical_action_spec(hierarchy, n_skills=6)
     assert spec.durations == (1, 5, 10, 20, 40)
     for choices in ([], [1, 1], [0, 5], [True, 5], [1, 2.5]):
         with pytest.raises(ValueError, match='unique positive integers'):
@@ -710,7 +710,7 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
     from adapters.native_torchrl import NativeRaceTorchRLEnv
     from agents.common.checkpoints import capture_rng, optimization_contract, RESUME_BOUNDARY
     from application.checkpoints import validate_resume_experiment
-    from core.provenance import collect_map_protocols
+    from core.provenance import behavior_contracts, collect_map_protocols
     from core.scenario import load_and_expand_scenario
     from core.task_builder import create_race_task
     from hierarchical.composition import CompositionExecution
@@ -822,7 +822,7 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
                  'schedule_progress': 0., 'progress': {}, 'budget': {}, 'rng': capture_rng(),
                  'hooks': {}, 'recovery_seed': 42}
         agent.save_checkpoint(path, training_state=state, configuration=scenario,
-                              provenance={'map_protocols': collect_map_protocols(scenario['environment'])})
+                              provenance={'behavior_contracts': behavior_contracts(scenario), 'map_protocols': collect_map_protocols(scenario['environment'])})
         checkpoint = read_checkpoint(path)
         contract = checkpoint['metadata']['structure']['hierarchy']
         assert contract['duration'] == task.duration_layout and 'interval' not in contract
@@ -1193,7 +1193,8 @@ def test_final_protocol_uses_expanded_seed_range_for_categorical_and_composition
     assert protocols[0]['episodes'] == 7
     assert protocols[0]['episodes_per_map'] == 1
     scenario['evaluation']['final_test'].pop('per_map')
-    assert resolve_evaluation_protocol(scenario, 'final') == protocols[1]
+    assert resolve_evaluation_protocol(scenario, 'final')['episodes'] == 1
+    scenario['evaluation']['final_test']['per_map'] = True
     scenario['evaluation']['final_test']['seed'] = 2**32 - 6
     with pytest.raises(ScenarioError, match='exceed the NumPy seed range'):
         resolve_evaluation_protocol(scenario, 'final')

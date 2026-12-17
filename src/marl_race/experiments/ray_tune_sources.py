@@ -135,6 +135,8 @@ def inspect_model(config, source=None, *, benchmark_source=None):
                     "encoder_type": model_spec(learner.network_config, "actor")["encoder"]["type"],
                     "actor_head": model_spec(learner.network_config, "actor")["architecture"],
                     "critic_head": model_spec(learner.network_config, "critic")["architecture"],
+                    **({"critic_state_dim": task.spec.state_dim, "critic_state_version": task.spec.state_version}
+                       if algorithm == "mappo" else {}),
                     "observation_dims": task.spec.observation_dims, "lidar_beams": config["environment"]["lidar_beams"],
                     "actor_sharing": config["network"]["actor"]["parameter_sharing"],
                     "lora": config["adaptation"]["lora"], "parameter_counts": counts}

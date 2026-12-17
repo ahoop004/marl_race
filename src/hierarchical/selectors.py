@@ -268,8 +268,8 @@ class CompositionSelector:
         self.spec = composition_spec(composition, layers=layers, n_skills=self.n_skills)
         if self.spec.layerwise and not self.spec.layers:
             raise ValueError('Layer-wise composition requires the frozen bank layer mapping')
-        if self.spec.categorical or (not self.spec.layerwise and self.n_skills != 6):
-            raise ValueError('Composition baselines require a continuous distribution and the base and five specialists')
+        if self.spec.categorical:
+            raise ValueError('Composition baselines require a continuous distribution')
         if composition.get('coefficient_bound', 1.) != 1.:
             raise ValueError('Composition coefficient bound must be 1.0')
         self.identity = {'method': kind, 'coefficient_constraint': self.spec.coefficient_constraint}

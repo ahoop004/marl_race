@@ -120,11 +120,14 @@ def measure(args, p2, p1):
 
 
 def accuracy(args, p2, p1):
-    import yaml
     from physics.vehicle import CombinedSlipVehicle
     from physics.dynamic_models import combined_slip_dynamics
     from physics.collision_models import trace_state
-    params = yaml.safe_load((args.source_root / 'configs/vehicle/combined_slip.yaml').read_text())
+    from hydra import compose, initialize_config_dir
+    from omegaconf import OmegaConf
+    with initialize_config_dir(config_dir=str(args.source_root / "configs"), version_base="1.3"):
+        vehicle = compose(config_name="vehicle/combined_slip")
+    params = OmegaConf.to_container(vehicle.environment.vehicle_params, resolve=True)
     params['max_integration_step'] = args.max_step
     config = {k:v for k,v in params.items() if k not in {'length','width','wheel_actuators'}}
     cases = {

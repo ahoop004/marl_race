@@ -70,10 +70,21 @@ class _FrozenBank(nn.Module):
                         raise ValueError(f"{entry['name']}: frozen base tensor differs: {name}")
                 family = entry.get("family", entry["name"])
                 split = metadata["provenance"].get("map_split", {})
-                if not split.get("train") or not all(f"train_specialist_{family}_" in p for p in split["train"]):
+                config = metadata["configuration"]
+                maps = config["maps"]
+                if "phase2" in config:
+                    matches = config["phase2"]["family"] == family
+                elif maps.get("family") and maps.get("manifest_sha256"):
+                    matches = maps["family"] == family
+                else:
+                    # Independent launches record the selected map preset in their work items.
+                    preset = config.get("_configuration", {}).get("choices", {}).get("maps")
+                    items = config.get("launch", {}).get("work_items", {})
+                    matches = f"maps={preset}" in items.get(family, [])
+                if not matches or not split.get("train") or split["train"] != maps["train"]:
                     raise ValueError(f"{entry['name']}: specialist training provenance does not match {family}")
-                if not metadata["selection"] or not split.get("eval") or not all(
-                        f"validation_specialist_{family}_" in p for p in split["eval"]):
+                if (not metadata["selection"] or not split.get("eval") or split["eval"] != maps["selection"]
+                        or not set(split["train"]).isdisjoint(split["eval"])):
                     raise ValueError(f"{entry['name']}: validation-selected specialist checkpoint required")
             params = {"network": metadata["network"], "device": device,
                       "_physics_contract": self.metadata["contracts"]["physics"],

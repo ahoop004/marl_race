@@ -27,6 +27,10 @@ def compose_configuration(path, overrides=None):
     config.pop("hydra")
     if "paths" in config:
         config.paths.project_root = str(PROJECT_ROOT)
+    if OmegaConf.is_dict(config.get("maps")) and config.maps.get("from_manifest"):
+        # Resolve membership before the environment interpolates the split lists.
+        from core.map_selection import populate_manifest_maps
+        populate_manifest_maps(config.maps)
     result = OmegaConf.to_container(config, resolve=True, throw_on_missing=True)
     if not isinstance(result, dict):
         raise ValueError("Configuration must be a mapping")
@@ -39,6 +43,13 @@ def compose_configuration(path, overrides=None):
         "hydra_version": hydra.__version__,
     }
     return materialize_configuration(result)
+
+
+def compose_vehicle(name, *, chassis=None):
+    """Resolve the same chassis and dynamics as a scenario for standalone physics."""
+    overrides = [] if chassis is None else [f"chassis={chassis}"]
+    config = compose_configuration(CONFIG_ROOT / "vehicle" / f"{name}.yaml", overrides)
+    return config["environment"]["vehicle_params"]
 
 
 def materialize_configuration(config):

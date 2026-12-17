@@ -88,7 +88,11 @@ def build_case(name, map_path, source_root, steps):
             return task.step(actions)
         return task.env.sim, task, reset, advance, config
     count = {"B1": 1, "B2": 2, "B3": 4, "B4": 2, "B5": 4}[name]
-    params = yaml.safe_load((ROOT / "configs/vehicle/combined_slip.yaml").read_text())
+    from hydra import compose, initialize_config_dir
+    from omegaconf import OmegaConf
+    with initialize_config_dir(config_dir=str(ROOT / "configs"), version_base="1.3"):
+        vehicle = compose(config_name="vehicle/combined_slip")
+    params = OmegaConf.to_container(vehicle.environment.vehicle_params, resolve=True)
     sim = Simulator(params, count, 42, time_step=.05, num_beams=108)
     sim.set_map(str(map_path), ".png")
     poses = np.array([[5., 5. + 2 * i, 0.] for i in range(count)])
@@ -102,7 +106,7 @@ def build_case(name, map_path, source_root, steps):
         sim.reseed(42)
         sim.reset(poses, velocities=velocities)
     def advance(index):
-        actions = np.column_stack((np.zeros(count), velocities / .05))
+        actions = np.column_stack((np.zeros(count), velocities / params["wheel_actuators"]["wheel_radius"]))
         if name in {"B1", "B2", "B3"}:
             actions[:, 0] = .04 * np.sin(index * .2)
         return sim.step(actions)

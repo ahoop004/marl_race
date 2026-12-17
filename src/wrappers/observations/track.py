@@ -35,6 +35,16 @@ _DEFAULT_MAXIMA = {
 }
 
 
+def frenet_width(features: str, points: int) -> int:
+    if features == "both":
+        return len(_STATE_KEYS) + 2 * points
+    if features == "ego":
+        return len(_STATE_KEYS)
+    if features == "preview":
+        return 2 * points
+    raise ValueError("frenet_vehicle_track.features must be both, ego or preview")
+
+
 class FrenetVehicleTrackComponent(ObservationComponent):
     """Observation ``[vx,vy,u,n,r,δ,δref,ωref_dot,ωref,ω,c[N],w[N]]``.
 
@@ -46,6 +56,7 @@ class FrenetVehicleTrackComponent(ObservationComponent):
         self,
         *,
         points: int,
+        features: str = "both",
         wheel_radius: float,
         maxima: Mapping[str, float] | None = None,
         clip: bool = False,
@@ -53,6 +64,8 @@ class FrenetVehicleTrackComponent(ObservationComponent):
         track_maxima: Mapping[str, float] | None = None,
     ) -> None:
         self.points = max(int(points), 1)
+        self.features = features
+        self._dim = frenet_width(features, self.points)
         self.wheel_radius = max(float(wheel_radius), 1e-6)
         if wheel_speed_source not in {"rolling_estimate", "simulated_v1"}:
             raise ValueError("wheel_speed_source must be rolling_estimate or simulated_v1")
@@ -75,12 +88,20 @@ class FrenetVehicleTrackComponent(ObservationComponent):
 
     @property
     def dim(self) -> int:
-        return 10 + 2 * self.points
+        return self._dim
 
     def compute_into(self, raw_obs: Dict, info: Dict, out: np.ndarray) -> None:
+        if self.features != "preview":
+            self._write_ego(raw_obs, info, out[:len(_STATE_KEYS)])
+        if self.features != "ego":
+            self._write_preview(info, out[-2 * self.points:])
+        np.nan_to_num(out, copy=False)
+        if self.clip:
+            np.clip(out, -1.0, 1.0, out=out)
+
+    def _write_ego(self, raw_obs: Dict, info: Dict, out: np.ndarray) -> None:
         velocity = _vector(raw_obs.get("velocity"), 2)
         centerline = info.get("centerline", {}) if isinstance(info, dict) else {}
-        preview = info.get("track_preview", {}) if isinstance(info, dict) else {}
         wheel_radius = self.wheel_radius
         if self.wheel_speed_source == "simulated_v1":
             # Missing wheel state is a contract error, never a no-slip fallback.
@@ -92,7 +113,7 @@ class FrenetVehicleTrackComponent(ObservationComponent):
             wheel = [_number(raw_obs.get("speed_reference_rate")) / wheel_radius,
                      _number(raw_obs.get("speed_reference")) / wheel_radius,
                      velocity[0] / wheel_radius]
-        out[:10] = (
+        out[:] = (
             velocity[0],
             velocity[1],
             _number(centerline.get("heading_error")),
@@ -102,8 +123,10 @@ class FrenetVehicleTrackComponent(ObservationComponent):
             _number(raw_obs.get("steering_reference")),
             *wheel,
         )
-        np.divide(out[:10], self._maxima, out=out[:10])
+        np.divide(out, self._maxima, out=out)
 
+    def _write_preview(self, info: Dict, out: np.ndarray) -> None:
+        preview = info.get("track_preview", {}) if isinstance(info, dict) else {}
         curvature = _vector(preview.get("curvature"), self.points)
         width = _vector(preview.get("width"), self.points)
         curvature_max = max(abs(_number(preview.get("curvature_max"), 1.0)), 1e-6)
@@ -111,11 +134,8 @@ class FrenetVehicleTrackComponent(ObservationComponent):
         if self.track_maxima is not None:
             curvature_max = self.track_maxima["curvature"]
             width_max = self.track_maxima["width"]
-        np.divide(curvature, curvature_max, out=out[10 : 10 + self.points])
-        np.divide(width, width_max, out=out[10 + self.points :])
-        np.nan_to_num(out, copy=False)
-        if self.clip:
-            np.clip(out, -1.0, 1.0, out=out)
+        np.divide(curvature, curvature_max, out=out[:self.points])
+        np.divide(width, width_max, out=out[self.points:])
 
 
 def _number(value: object, default: float = 0.0) -> float:
@@ -139,4 +159,4 @@ def _vector(value: object, size: int) -> np.ndarray:
     return result
 
 
-__all__ = ["FrenetVehicleTrackComponent"]
+__all__ = ["FrenetVehicleTrackComponent", "frenet_width"]

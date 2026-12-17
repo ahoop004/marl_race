@@ -41,11 +41,12 @@ def git(repo, *args):
 
 
 def execution_repo(plan):
-    # check_maps in the original plan requires exactly REPO/maps_generated.
     directory = Path(plan['base']['environment']['map_dir'])
-    if not directory.is_absolute() or directory.name != 'maps_generated':
+    relative = Path(plan['base'].get('maps', {}).get('dataset_root', 'maps_generated'))
+    if (not directory.is_absolute() or relative.is_absolute() or '..' in relative.parts
+            or not relative.parts or directory.parts[-len(relative.parts):] != relative.parts):
         raise ValueError('Cannot identify frozen execution checkout')
-    return directory.parent.resolve()
+    return directory.parents[len(relative.parts) - 1].resolve()
 
 
 def verify_sources(plan):
@@ -56,11 +57,12 @@ def verify_sources(plan):
         raise ValueError('Execution checkout differs from original pipeline revision')
     if source_hash(execution) != plan['code']:
         raise ValueError('Frozen execution source hash mismatch')
+    paths = (*SOURCE_PATHS, plan['base'].get('maps', {}).get('dataset_root', 'maps_generated'))
     for repo in {execution, REPO}:
-        if git(repo, 'status', '--porcelain', '--untracked-files=all', '--', *SOURCE_PATHS):
+        if git(repo, 'status', '--porcelain', '--untracked-files=all', '--', *paths):
             raise ValueError(f'Uncommitted source or configuration changes in {repo}')
     revision = git(REPO, 'rev-parse', 'HEAD')
-    changed = git(REPO, 'diff', '--no-renames', '--name-only', original, revision, '--', *SOURCE_PATHS)
+    changed = git(REPO, 'diff', '--no-renames', '--name-only', original, revision, '--', *paths)
     unexpected = set(changed.splitlines()) - OPERATIONAL_FILES
     if (
         unexpected == BASELINE_FILES

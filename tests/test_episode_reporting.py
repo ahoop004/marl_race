@@ -250,9 +250,9 @@ def test_metric_profiles_keep_new_default_axis_with_episode_values(config):
     assert MetricPolicy({"groups": {"train": False}}).filter(fields) == {}
 
 
-def test_logging_overrides_and_legacy_defaults():
-    legacy = TrainingLogPolicy({})
-    assert legacy.episodes and legacy.physics and legacy.telemetry and not legacy.aggregate
+def test_logging_overrides_and_standard_defaults():
+    default = TrainingLogPolicy({})
+    assert default.aggregate and not (default.episodes or default.physics or default.telemetry)
     scenario = {"logging": {"profile": "standard"},
                 "wandb": {"enabled": True, "logging": {"metrics": ["episode/reward"]}}}
     policy = TrainingLogPolicy(scenario)
