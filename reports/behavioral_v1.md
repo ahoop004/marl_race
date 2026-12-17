@@ -2,6 +2,16 @@
 
 Run from the repository root in Bash with the existing Wahab runtime and W&B environment. Use a shared filesystem for the entire experiment. Keep the checkout fixed through recovery. The commands assume the reservation advertises GPU type `l40s` and grants the `q1wang` QOS. Check these site settings first.
 
+## Shared 10 m preview
+
+P0, P1 and L1–L5 use `configs/preview/behavioral.yaml`. The 158 inputs include 20 curvature and 20 width values at 0.5, 1.0, …, 10.0 m from the continuous vehicle projection. The cached centerline, curvature and width retain the 0.3 m grid used for rolling initialization. The environment interpolates the two signals at observation time.
+
+On the 24 frozen P1 selection maps, the cached curvature arrays matched the original 0.3 m preprocessing exactly. For comparison, rebuilding the grid at 0.5 m changed the sampled curvature by a mean absolute 0.00355 m⁻¹. To measure sensitivity to grid choice, we sampled the same 20 forward offsets from every tenth original grid point and weighted each map equally.
+
+The checkpoint field `metadata.contracts.observations.car_0.contract.track_preview` stores `points=20`, `spacing=0.5` and `geometry_spacing=0.3` in metres for both spacings. Start a fresh P0 and P1 for this protocol. Keep earlier 6 m runs and pins in separate roots.
+
+For future G1 and H1 configurations, include `- /preview: behavioral` after the hierarchical defaults, or compose the existing hierarchical scenario with `+preview=behavioral`. This sets the geometric selector to the same 10 m horizon with zero speed anticipation and disables the extra high-level preview. Supply a bank trained with this observation contract. The historical default bank uses the old contract.
+
 ## Configuration and submission preview
 
 ```bash

@@ -1,0 +1,17 @@
+# @package _global_
+# Shared low-level observation for P0, P1, L1–L5 and future G1/H1.
+environment:
+  track_preview:
+    points: 20
+    spacing: 0.5
+    geometry_spacing: 0.3
+hierarchical:
+  preview:
+    enabled: false
+    samples: ${environment.track_preview.points}
+    spacing_m: ${environment.track_preview.spacing}
+  selector:
+    preview_geometry:
+      distance_m: 10.0
+      spacing_m: ${environment.track_preview.spacing}
+      anticipation_seconds: 0.0

@@ -11,6 +11,11 @@ def describe_p0(payload):
     meta = payload["metadata"]
     config = meta["configuration"]
     env = config["environment"]
+    preview = meta["contracts"]["observations"]["car_0"]["contract"].get("track_preview")
+    if preview != env.get("track_preview") or preview != {
+        "points": 20, "spacing": 0.5, "geometry_spacing": 0.3,
+    }:
+        raise ValueError("Expected a behavioral P0 with the 10 m preview contract")
     if (
         meta["algorithm"] != "ppo"
         or meta["adaptation"]["method"] != "scratch"

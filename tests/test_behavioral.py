@@ -43,8 +43,10 @@ def test_matched_profiles():
         assert cfg["network"] == configs[0]["network"]
         assert env["lidar_beams"] == 108 and env["track_preview"] == {
             "points": 20,
-            "spacing": 0.3,
+            "spacing": 0.5,
+            "geometry_spacing": 0.3,
         }
+        assert not cfg["hierarchical"]["preview"]["enabled"]
         wheel = env["vehicle_params"]["wheel_actuators"]
         assert wheel["wheel_speed_max"] * wheel["wheel_radius"] == pytest.approx(9.28)
         assert params["learning_rate"] == (0.0003 if i < 2 else 0.0001)
@@ -199,3 +201,41 @@ def test_multiple_handoff_failures():
         "heading": 0,
         "sideslip": 0,
     }
+
+
+def test_behavioral_preview_geometry_and_contract():
+    from hierarchical.selectors import PreviewGeometrySelector
+    from utils.track_preview import TrackPreviewGeometry
+
+    cfg = scenario("p1")
+    task = create_race_task(cfg)
+    try:
+        snapshot = task.reset(seed=42)
+        env = task.env
+        position = env.get_agent_state("car_0").pose[:2]
+        geometry = env._track_preview_geometry
+        reference = TrackPreviewGeometry.build(env.centerline_points, env.walls, spacing=0.3)
+        np.testing.assert_array_equal(geometry.curvature, reference.curvature)
+        np.testing.assert_array_equal(geometry.width, reference.width)
+        expected = reference.preview(position, 20, spacing=0.5)
+        obs = snapshot.observations["car_0"]
+        assert obs.shape == (158,)
+        np.testing.assert_array_equal(obs[-40:-20], expected["curvature"])
+        np.testing.assert_array_equal(obs[-20:], expected["width"])
+        contract = task.spec.observation_contracts["car_0"]
+        assert contract["track_preview"] == cfg["environment"]["track_preview"]
+
+        for kind in ("learned", "preview_geometry"):
+            hierarchy = load_and_expand_scenario(
+                "configs/scenarios/ppo_hierarchical.yaml",
+                overrides=["+preview=behavioral", f"hierarchical.selector.type={kind}"],
+            )
+            assert hierarchy["environment"]["track_preview"] == contract["track_preview"]
+            assert not hierarchy["hierarchical"]["preview"]["enabled"]
+        h = hierarchy["hierarchical"]
+        selector = PreviewGeometrySelector(h["bank"]["skills"], h["selector"]["preview_geometry"])
+        selector.select(geometry=geometry, position=position, speed=9.28)
+        features = selector.last_diagnostics["features"]
+        assert features["preview_distance_m"] == 10 and features["sample_spacing_m"] == 0.5
+    finally:
+        task.close()

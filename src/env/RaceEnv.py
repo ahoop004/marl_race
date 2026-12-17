@@ -151,6 +151,11 @@ class RaceEnv:
         preview_cfg = merged.get("track_preview", {}) or {}
         self._track_preview_points = max(int(preview_cfg.get("points", 20)), 1)
         self._track_preview_spacing = max(float(preview_cfg.get("spacing", 0.3)), 1e-3)
+        # Preserve legacy grids unless the observation explicitly decouples
+        # lookahead sampling from curvature and width preprocessing.
+        self._track_geometry_spacing = max(
+            float(preview_cfg.get("geometry_spacing", self._track_preview_spacing)), 1e-3
+        )
         requirements_cfg = merged.get("feature_requirements")
         if isinstance(requirements_cfg, Mapping):
             self._track_preview_agents = frozenset(
@@ -921,7 +926,7 @@ class RaceEnv:
             map_identity=self.yaml_path,
             centerline=centerline,
             walls=self.walls,
-            spacing=self._track_preview_spacing,
+            spacing=self._track_geometry_spacing,
         )
         return self._track_preview_geometry_cache.get_or_build(
             cache_key,
@@ -1188,6 +1193,7 @@ class RaceEnv:
                 position,
                 self._track_preview_points,
                 start_index=preview_index,
+                spacing=self._track_preview_spacing,
             )
             infos.setdefault(agent_id, {})["track_preview"] = preview
             if self.track_limits_enabled:
