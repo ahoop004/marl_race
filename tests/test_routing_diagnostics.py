@@ -90,3 +90,59 @@ def test_signed_layer_statistics_preserve_bank_order():
     assert metrics['feature/straight/hairpin/mean_abs'] == pytest.approx(.6)
     assert metrics['feature/other/mean_k'] == 3
     assert metrics['feature/straight/steps'] == 2
+
+
+def test_selective_traces_and_shared_parts(tmp_path):
+    from types import SimpleNamespace as NS
+    from training.routing_export import export_episode, trace_samples, TraceBuffer
+
+    car = NS(pose=np.zeros(3), velocity=np.ones(2), angular_velocity=0.)
+    task = NS(action_repeat=2, physical_agents=['a'], diagnostics={'format': 'jsonl.gz'},
+              env=NS(yaml_path='map', get_agent_state=lambda aid: car))
+    facts = NS(agent_states={'a': car, 'b': car}, info={'a': {'centerline': {'s': 0}}},
+               terminations={'a': False}, truncations={'a': False})
+    track = NS(lookup=lambda s: dict(segment_id='new'))
+    writers = [TraceBuffer(), TraceBuffer()]
+    records = []
+    for i, switch in enumerate(('trajectory', 'control', 'geometry', 'interaction', 'event', 'physics', 'routing')):
+        rows, observe = trace_samples({switch: True, 'intervals': {'position': 2}}, track, task)
+        for tick in range(1, 6):
+            facts.info['a']['collision'] = tick >= 3
+            facts.truncations['a'] = tick == 5
+            observe(NS(physics_step=tick, physical_actions={'a': np.ones(2)}, timestep=.1, facts=facts))
+        if switch == 'event':
+            assert [r['events'] for r in rows['events']] == [['section_entry'], ['contact'], ['termination']]
+        elif switch == 'trajectory':
+            assert [r['physics_step'] for r in rows['samples'] if 'pose' in r] == [2, 5]
+        record = dict(seed=i, map_id='map', environment_episode=i)
+        export_episode(task, record, dict(output=tmp_path, buffer=writers[i%2]), None, Counter(),
+                       None, [{}] if switch == 'routing' else None, rows)
+        records.append(record)
+    for writer in writers:
+        writer.flush()
+    for record, name in zip(records, ['samples']*4 + ['events', 'physics', 'routing_decisions'], strict=True):
+        traces = dict(read_traces(record['routing_summary']))
+        assert list(traces) == [name]
+        assert {r['evaluation_seed'] for r in traces[name]} == {record['seed']}
+
+
+def test_changed_and_overlapping_labels(tmp_path):
+    import json
+    import shutil
+    from utils.characteristics import Characteristics
+
+    path = Path('maps/Budapest_map/Budapest_map.yaml')
+    for source in path.parent.glob(path.stem + '*'):
+        if source.suffix in ('.yaml', '.json', '.csv'):
+            shutil.copyfile(source, tmp_path / source.name)
+    local = tmp_path / path.name
+    track = load_characteristics(local)
+    first = track.segments[0]
+    data = dict(track.provenance, segments=track.segments + [dict(first, id='added', type='new_feature')])
+    updated = Characteristics(data)
+    assert set(updated.features(first['start_m'])) >= {first['type'], 'new_feature'}
+    assert updated.distance_to_entry(0, 'missing') is None
+    sidecar = local.with_name(local.stem + '_characteristics.json')
+    sidecar.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match='checksum'):
+        load_characteristics(local)

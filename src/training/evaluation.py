@@ -6,7 +6,7 @@ from time import perf_counter
 from typing import Any
 
 from adapters.rewards import RewardMapping
-from hierarchical.reporting import regularization_summary
+from marl_race.analysis.statistics import regularization_summary
 from metrics import routing
 from training.routing_export import capture_policy, export_episode, trace_samples
 from utils.characteristics import for_environment

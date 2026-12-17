@@ -8,6 +8,8 @@ import numpy as np
 import pandas as pd
 from scipy.stats import t
 
+from marl_race.analysis.comparisons import options, paired
+from marl_race.analysis.tables import export
 from hierarchical.benchmark import digest, inventory
 from hierarchical.trace_analysis import reduce_trace, ratio
 from training.routing_export import read_summary, read_traces
@@ -15,7 +17,7 @@ from utils.artifacts import evaluation_rows
 from utils.characteristics import load_characteristics
 
 
-def episodes(inputs):
+def episodes(inputs, traces):
     reports, summaries, seen = set(), set(), set()
     for path in inputs:
         path = path.resolve()
@@ -42,16 +44,16 @@ def episodes(inputs):
                 if summary['episode_id'] in seen:
                     continue
                 seen.add(summary['episode_id'])
-                yield report, race, summary, dict(read_traces(source)), path
+                yield report, race, summary, dict(read_traces(source)) if traces else {}, path
             else:
-                h = race.get('hierarchical', {})
+                h = race.get('hierarchical', {}) if traces else {}
                 yield report, race, {}, dict(execution_steps=h.get('trajectory', []),
                     routing_decisions=h.get('composition_trajectory', h.get('skill_trajectory', []))), path
     for path in sorted(summaries):
         summary = read_summary(path)
         if summary['episode_id'] not in seen:
             seen.add(summary['episode_id'])
-            yield {}, summary.get('outcome', {}), summary, dict(read_traces(path)), path
+            yield {}, summary.get('outcome', {}), summary, dict(read_traces(path)) if traces else {}, path
 
 
 def characterize(tables, meta, track):
@@ -68,7 +70,7 @@ def characterize(tables, meta, track):
             tables['segments'].append(dict(meta, **seg))
 
 
-def describe(frame, keys, metrics):
+def describe(frame, keys, metrics, confidence):
     """One independent unit per map for cross-map inference, within training seed."""
     rows = []
     for group, sub in frame.groupby(keys, dropna=False, sort=True):
@@ -78,7 +80,7 @@ def describe(frame, keys, metrics):
             n = len(values)
             mean = values.mean() if n else None
             sd = values.std(ddof=1) if n > 1 else None
-            error = t.ppf(.975, n-1)*sd/np.sqrt(n) if n > 1 else None
+            error = t.ppf((1+confidence)/2, n-1)*sd/np.sqrt(n) if n > 1 else None
             rows.append(dict(zip(keys, group), metric=metric, trials=len(sub), samples=len(sample),
                 maps=n, training_seeds=sample.training_seed.nunique(), evaluation_seeds=sample.seed.nunique(),
                 evaluation_seed_std=sample.groupby('seed')[metric].mean().std() if sample.seed.nunique()>1 else None,
@@ -87,48 +89,46 @@ def describe(frame, keys, metrics):
     return pd.DataFrame(rows)
 
 
-def performance(tables):
+def performance(tables, *, confidence=.95, **comparison):
     episodes = tables['episodes']
     if episodes.empty:
         return
-    summaries, differences, seed_stats = [], [], []
+    summaries, seed_stats, by_mode = [], [], {}
     for mode, frame in episodes.groupby('mode'):
         lap = mode == 'lap'
         metrics = ['completion', 'lap_time_s'] if lap else ['approach_success', 'traversal_success',
             'conditional_success', 'post_exit_success', 'entry_speed_m_s', 'exit_speed_m_s', 'traversal_time_s']
         metrics += ['progress', 'collision', 'mean_speed_m_s']
         metrics += [k for k in ('timeout','no_progress') if k in frame]
-        groups = ['mode','domain','split','policy','training_seed']
+        by_mode[mode] = metrics
+        groups = ['scenario','mode','domain','split','policy','training_seed']
         by = 'map' if lap else 'feature'
-        summaries.append(describe(frame, groups+[by], metrics))
-        summaries.append(describe(frame, groups, metrics).assign(**{by: 'all'}))
+        summaries.append(describe(frame, groups+[by], metrics, confidence))
+        summaries.append(describe(frame, groups, metrics, confidence).assign(**{by: 'all'}))
         # Collapse evaluation replications within each training seed on the same map.
-        seed_groups = ['mode','domain','split','family','map'] + ([] if lap else ['feature'])
+        seed_groups = ['scenario','mode','domain','split','family','map'] + ([] if lap else ['feature'])
         for metric in metrics:
             by_seed = frame.dropna(subset=[metric,'training_seed']).groupby(seed_groups+['training_seed'])[metric].mean()
             if not by_seed.empty:
                 stats = by_seed.groupby(level=seed_groups).agg(['count','mean','std']).reset_index()
                 seed_stats.append(stats.assign(metric=metric))
-        base = frame[frame.backbone & frame.match.notna()]
-        if base.empty:
-            continue
-        peers = frame[frame.match.notna()]
-        pairs = peers.merge(base[['match',*metrics]].drop_duplicates('match'), on='match', suffixes=('', '_base'))
-        for key in metrics:
-            diff = pairs[key].astype(float)-pairs.pop(key+'_base').astype(float)
-            pairs[key] = -diff if key in ('collision','timeout','no_progress','traversal_time_s','lap_time_s') else diff
-        differences.append(pairs)
-        tables[mode+'_matched'] = describe(pairs, groups+[by], metrics)
-        if not lap:
-            severity = pairs.assign(severity_band=pd.cut(pairs.severity, [0,.1,.2,.3,.4,.5,np.inf],
-                                                          include_lowest=True).astype(str))
-            tables['severity_differences'] = describe(severity, groups+['feature','severity_band'], metrics)
-            tables['specialization'] = describe(pairs, groups+['alignment'], metrics)
     tables['performance'] = pd.concat(summaries, ignore_index=True)
     if seed_stats:
         tables['training_seed_variation'] = pd.concat(seed_stats, ignore_index=True)
-    if differences:
-        tables['matched_trials'] = pd.concat(differences, ignore_index=True)
+    strata = ['scenario', 'domain', 'split', 'mode']
+    comparisons = [paired(episodes, by_mode, strata=strata, confidence=confidence, **comparison).assign(scope='race')]
+    cars = tables['agents']
+    if not cars.empty:
+        metrics = ['completion', 'progress', 'collision', 'lap_time_s']
+        for key in ('team', 'agent'):
+            # Average team members inside a race before estimating uncertainty.
+            races = cars.groupby([*strata, key, 'map', 'training_seed', 'policy', 'seed', 'match', 'episode'],
+                                 dropna=False, as_index=False)[metrics].mean()
+            tables[key+'_performance'] = describe(races, [*strata, key, 'policy', 'training_seed', 'map'],
+                                                   metrics, confidence)
+            comparisons.append(paired(races, dict.fromkeys(by_mode, metrics), strata=[*strata, key],
+                                      confidence=confidence, **comparison).assign(scope=key))
+    tables['paired'] = pd.concat(comparisons, ignore_index=True)
     exposure = episodes.groupby(['mode','policy','map'], dropna=False)
     rows = []
     for (mode, policy, name), sub in exposure:
@@ -139,33 +139,32 @@ def performance(tables):
     tables['collision_rates'] = pd.DataFrame(rows)
 
 
-def analyze(inputs, output, examples=2):
-    from hierarchical.figures import figures, spatial
-    output.mkdir(parents=True, exist_ok=True)
-    catalog = {p.stem:(name,domain,split,p) for name,domain,split,p in inventory()}
+def analyze(inputs, output, examples=2, *, plots=False, geometry=False, traces=True, **comparison):
+    if plots:
+        from hierarchical.figures import figures, spatial
+        output.mkdir(parents=True, exist_ok=True)
+    catalog = {p.stem:(name,domain,split,p) for name,domain,split,p in inventory()} if geometry or plots else {}
     tables = defaultdict(list)
-    maps, seen, plots = set(), set(), set()
-    starts = {}
-    for report, race, summary, traces, path in episodes(inputs):
+    seen, drawn, tracks, spatial_tables = set(), set(), {}, {}
+    for report, race, summary, traces, path in episodes(inputs, traces or plots or geometry):
         b = report.get('benchmark') or summary.get('benchmark', {})
-        if b.get('condition'):
-            start = b.get('initial') or b.get('skipped')
-            if starts.setdefault(b['condition'],start) != start:
-                raise ValueError(f"Unmatched starting conditions for {b['condition']}")
         if b.get('skipped'):
             tables['skips'].append(b)
             continue
         stem = Path(b.get('path') or summary.get('map_yaml') or race.get('map_id') or 'unknown').stem
         name, domain, split, yaml_path = catalog.get(stem, (stem,'unknown','unknown',None))
-        meta = dict(map=name,domain=domain,split=split)
-        track = load_characteristics(yaml_path) if yaml_path else None
+        meta = dict(map=b.get('map', name), domain=b.get('domain', domain), split=b.get('split', split))
+        if (geometry or plots) and name not in tracks:
+            tracks[name] = load_characteristics(yaml_path) if yaml_path else None
+            characterize(tables, meta, tracks[name])
+        track = tracks.get(name)
         provenance = summary.get('characteristics') or race.get('characteristics') or {}
         if track and provenance.get('result_sha256', track.provenance['result_sha256']) != track.provenance['result_sha256']:
             raise ValueError(f'Changed characteristics: {name}')
-        if name not in maps:
-            characterize(tables, meta, track)
-            maps.add(name)
         steps = traces.get('execution_steps', [])
+        for kind in ('samples', 'events', 'physics'):
+            if kind in traces:
+                tables[kind].extend(traces[kind])
         decisions = traces.get('routing_decisions', [])
         h = race.get('hierarchical', {})
         actor = summary.get('actor') or report.get('actor_identity') or {}
@@ -193,15 +192,18 @@ def analyze(inputs, output, examples=2):
                 policy += ' '+str(checkpoint or summary.get('run_id') or path.parent.name)[:10]
             if training is not None:
                 policy += f' s{training}'
-        if b.get('experiment'):
-            family = policy = b['experiment']
+        if label := b.get('experiment') or report.get('method'):
+            family = policy = label
         target = b.get('target') or {}
         seed = summary.get('evaluation_seed', race.get('seed'))
         mode = b.get('mode','lap')
-        identity = dict(meta, policy=policy, family=family, mode=mode, training_seed=training, seed=seed,
+        scenario = report.get('scenario') or report.get('experiment') or report.get('protocol') or 'unknown'
+        identity = dict(meta, scenario=scenario, policy=policy, family=family, mode=mode, training_seed=training, seed=seed,
             episode=b.get('trial_id') or summary.get('episode_id') or race.get('episode_id') or digest([str(path),seed,name]),
             distribution=distribution, backend=backend, interval=interval)
-        agent = next((a for a in race.get('agents',{}).values() if a['team']=='trainable'), {})
+        agents = race.get('agents', {})
+        controlled = [a for a in agents.values() if a.get('team') == 'trainable']
+        agent = controlled[0] if len(controlled) == 1 else {}
         completion = agent.get('finished', race.get('at_least_one_finished'))
         if b.get('experiment'):
             completion = race.get('strict_clean_finish', completion)
@@ -219,15 +221,23 @@ def analyze(inputs, output, examples=2):
             collision = bool(flags.any())
         # Only verified equivalent starts may be paired. Suppress deterministic reruns.
         initial = b.get('initial') or (steps[0].get('pre_action') if steps else None)
-        protocol = [name, mode, target.get('id'), initial, b.get('seconds', report.get('max_steps')),
+        if initial is None and agents and all(a.get('start_pose') is not None for a in agents.values()):
+            initial = {aid: a['start_pose'] for aid, a in agents.items()}
+        protocol = [name, scenario, report.get('protocol'), report.get('target_laps'), mode, target.get('id'), initial, b.get('seconds', report.get('max_steps')),
                     b.get('approach_m'), b.get('beyond_m'), b.get('geometry'), b.get('physics',{}).get('mu') if b.get('physics') else None]
         match = digest([protocol,seed]) if initial and seed is not None else None
         repeat = digest([protocol,policy,b['trajectory_hash']]) if b.get('trajectory_hash') else identity['episode']
+        repeat = scenario, policy, training, repeat
         if repeat in seen:
             tables['duplicates'].append(identity)
             continue
         seen.add(repeat)
-        row = dict(identity, match=match, backbone=policy in ('base','P0'), checkpoint=checkpoint,
+        if len(agents) > 1:
+            for aid, car in agents.items():
+                tables['agents'].append(dict(identity, match=match, agent=aid, team=car['team'],
+                    completion=car['finished'], progress=car.get('normalized_progress', car.get('net_progress_laps')),
+                    collision=car.get('collision'), lap_time_s=car.get('mean_valid_lap_time_s') if car['finished'] else None))
+        row = dict(identity, match=match, checkpoint=checkpoint,
             start_m=b.get('start_m'), initial_speed_m_s=b.get('speed'), lateral_m=b.get('lateral'),
             heading_rad=b.get('heading'), limit_s=b.get('seconds'),
             feature=target.get('type'), target=target.get('id'), severity=target.get('severity'),
@@ -243,23 +253,24 @@ def analyze(inputs, output, examples=2):
                 'traversal_time_s','mean_abs_lateral_m','mean_abs_steering_rad','failure_phase','failure_reason','failure_s_m')})
             row.update(progress=b['target_progress'],timeout=b['failure_reason']=='timeout')
         else:
-            row.update(completion=completion, lap_time_s=agent.get('mean_valid_lap_time_s') if completion else None,
+            row.update(completion=completion, lap_time_s=agent.get('mean_valid_lap_time_s', race.get('mean_valid_lap_time_s')) if completion else None,
                        progress=np.clip(progress/(report.get('target_laps') or (summary.get('evaluation') or {}).get('target_laps') or 1),0,1)
                        if progress is not None else None)
         tables['episodes'].append(row)
-        data = reduce_trace(tables,identity,steps,decisions,names,layers,track)
+        data = reduce_trace(tables,identity,steps,decisions,names,layers,track) if steps else None
         key = mode,policy
-        if data and track and key not in plots and len(plots)<examples:
-            spatial(output,identity,data,track,names,layers)
-            plots.add(key)
+        if plots and data and track and key not in drawn and len(drawn)<examples:
+            stem, table = spatial(output,identity,data,track,names,layers)
+            spatial_tables[stem] = table
+            drawn.add(key)
     if not tables:
         raise ValueError('No evaluation reports or routing summaries found')
     frames = defaultdict(pd.DataFrame, {k:pd.DataFrame(v) for k,v in tables.items()})
-    performance(frames)
-    figures(output,frames)
-    for key,frame in frames.items():
-        if not frame.empty:
-            frame.to_csv(output/(key+'.csv'), index=False)
+    performance(frames, **comparison)
+    if plots:
+        figures(output, frames)
+        frames.update(spatial_tables)
+    return frames
 
 
 if __name__ == '__main__':
@@ -267,5 +278,10 @@ if __name__ == '__main__':
     parser.add_argument('paths', type=Path, nargs='+')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--examples', default=2, type=int)
-    args = parser.parse_args()
-    analyze(args.paths, args.output, args.examples)
+    parser.add_argument('--figures', dest='plots', action='store_true')
+    parser.add_argument('--geometry', action='store_true')
+    options(parser)
+    args = vars(parser.parse_args())
+    output = args.pop('output')
+    tables, latex = args.pop('tables'), args.pop('latex')
+    export(analyze(args.pop('paths'), output, traces=tables, **args), output, tables=tables, latex=latex)

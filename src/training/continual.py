@@ -435,7 +435,7 @@ class ContinualHook(TrainingHook):
             if layout := hierarchy[0].get("composition_layout"):
                 summary["hierarchical_diagnostics"]["composition_layout"] = layout
             if duration := hierarchy[0].get("duration"):
-                from hierarchical.reporting import duration_summary
+                from marl_race.analysis.statistics import duration_summary
 
                 summary["hierarchical_diagnostics"]["duration"] = duration
                 summary["hierarchical_diagnostics"]["collection_interval"] = hierarchy[0].get(

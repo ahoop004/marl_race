@@ -41,6 +41,7 @@ def test_launch_rejects_unbounded_or_invalid_initial_weight_timeout(value):
     assert result.returncode != 0
     assert "WEIGHT_SYNC_TIMEOUT must be a positive finite" in result.stderr
 
+@pytest.mark.slow
 def test_native_ppo_startup_uses_torchrl_environment_and_loss():
     # A fresh interpreter prevents earlier tests from hiding transitive imports.
     script = '''

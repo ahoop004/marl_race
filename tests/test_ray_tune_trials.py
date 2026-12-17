@@ -2,7 +2,6 @@
 from contextlib import nullcontext
 from copy import deepcopy
 import csv
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,19 +17,10 @@ import pytest
 from agents.common.checkpoints import read_checkpoint
 from loggers.csv_logger import CSVLogger
 from training.hooks import CSVHook, CheckpointHook
-from test_torchrl_ppo import Capture, trainer
 
-spec = importlib.util.spec_from_file_location("ray_tune_trials", Path(__file__).parents[1] / "scripts/ray_tune_trials.py")
-adapter = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(adapter)
-
-
-def settings(tmp_path, mode="online"):
-    return {"root": str(tmp_path), "experiment_id": "recovery", "mode": "both", "total_steps": 9,
-            "seed": 42, "checkpoint_every_steps": 4, "checkpoint_every_updates": None,
-            "evaluation": False, "overrides": [], "scenarios": adapter.SCENARIOS,
-            "wandb": {"mode": mode, "group": None, "project": "test", "entity": "test"},
-            "git_sha": "original-sha", "trial_timeout": 30, "poll_interval": .001}
+from marl_race.experiments import ray_tune_trials as adapter
+from support.ppo import Capture, trainer
+from support.ray_tune_trials import settings
 
 
 def test_incremental_csv_partial_records_replacement_and_rewrite(tmp_path):
@@ -134,6 +124,7 @@ def test_native_configuration_roundtrip_and_wandb_metadata(tmp_path, algorithm, 
     assert reloaded["experiment"]["total_steps"] == 9
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("sweep", [False, True])
 def test_trial_registers_immutable_native_checkpoint_and_recovers_new_allocation(tmp_path, monkeypatch, sweep):
     cfg = settings(tmp_path)
@@ -344,7 +335,7 @@ def test_supervisor_terminates_trainer_group(tmp_path, failure):
     # Run a real process tree without any training or Ray dependency.
     marker = tmp_path / "pid"
     command = [sys.executable, "-c", f"import os,time,pathlib; pathlib.Path({str(marker)!r}).write_text(str(os.getpid())); time.sleep(60)"]
-    launch = [sys.executable, str(Path(adapter.__file__)), "--supervise", str(os.getpid()), *command]
+    launch = [sys.executable, str(adapter.REPO / "scripts/ray_tune_trials.py"), "--supervise", str(os.getpid()), *command]
     if failure == "worker_exit":
         worker_code = (
             f"import os,subprocess,time,pathlib; command={launch!r}; command[3]=str(os.getpid()); "
@@ -374,6 +365,7 @@ def test_supervisor_terminates_trainer_group(tmp_path, failure):
             supervisor.wait()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("saved_id,configured_id,expected", [(None, "trial-id", ("trial-id", "allow")),
                                                               ("saved-id", "trial-id", ("saved-id", "must")),
                                                               (None, None, (None, None))])

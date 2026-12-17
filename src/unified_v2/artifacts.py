@@ -21,7 +21,7 @@ def checked(path, expected):
 
 
 def inspect_run(out, config):
-    from launch_experiment import completed
+    from marl_race.experiments.launch_experiment import completed
 
     # The native completion check also verifies asynchronous selection and pending snapshots.
     if not config['experiment']['async_evaluation'] or not completed(out, config):
@@ -157,7 +157,7 @@ def inspect_run(out, config):
 
 
 def publish(plan, jobs, bank):
-    from phase2 import parity
+    from marl_race.experiments.phase2 import parity
 
     root = Path(plan['root'])
     target = root / ('bank' if bank else 'pin')

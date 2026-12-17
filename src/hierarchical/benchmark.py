@@ -15,7 +15,7 @@ import time
 import numpy as np
 import yaml
 
-from hierarchical.reporting import F110_MAPS
+from marl_race.analysis.statistics import F110_MAPS
 from hierarchical.traversal import InvalidStart, Traversal, initial_state, spawn
 from utils.characteristics import load_characteristics
 

@@ -42,6 +42,8 @@ class Capture(TrainingHook):
         self.optimizer_steps.append(max(int(v['step']) for v in self._trainer.agent.optimizer.state.values()))
 
 
+@pytest.mark.slow
+@pytest.mark.multiprocessing
 @pytest.mark.parametrize('condition', ['full_finetune', 'ppo_lora'])
 def test_small_sequence_recovery_and_collector_overshoot(tmp_path, condition):
     overrides = [f'adaptation={condition}', 'wandb.enabled=false', 'execution.params.device=cpu',
@@ -138,7 +140,7 @@ def test_small_sequence_recovery_and_collector_overshoot(tmp_path, condition):
 
 def test_evaluation_records_nonterminal_contact_and_boundary_facts():
     import numpy as np
-    from test_race_task import make_task
+    from support.race_task import make_task
     from training.evaluation import run_evaluation_episode
     task, _, _ = make_task({2: ((), True, (), ('learner', 'opponent'))}, repeat=1)
     step = task.env.step

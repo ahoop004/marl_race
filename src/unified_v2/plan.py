@@ -9,7 +9,7 @@ import yaml
 from application.configuration import validate_experiment_scenario
 from core.map_selection import SPECIALISTS
 from core.provenance import source_revision
-from unified_v2.state import REPO, digest, read, sha, subset, write
+from unified_v2.state import REPO, digest, planned, read, sha, subset, write
 
 METHODS = [
     dict(distribution='categorical'),
@@ -76,7 +76,7 @@ def matrix(spec):
 
 
 def export(root, directory, name):
-    from p1_factorial import selected_stage_a
+    from marl_race.experiments.p1_factorial import selected_stage_a
 
     source = selected_stage_a(directory, name)
     source.update(export_git=source_revision(REPO), directory=str(directory))
@@ -291,7 +291,7 @@ def validate(c):
 
 
 def build(root, spec, preset):
-    from launch_experiment import source_code_sha256
+    from marl_race.experiments.launch_experiment import source_code_sha256
 
     from core.configuration import compose_configuration
     from unified_v2.slurm import validate_settings
@@ -383,10 +383,7 @@ def generate(root, spec):
         paused=True,
         automatic=False,
         active=sorted(included),
-        jobs={
-            i: dict(**j, output=str(root / i), attempts=[], completed_steps=0, state='planned', updated=now)
-            for i, j in jobs.items()
-        },
+        jobs=planned(root, jobs, now),
     )
     if set(p.name for p in root.iterdir()) - {'preset.json', '.controller.lock', 'plan.json'}:
         raise FileExistsError('Use a fresh pipeline root')

@@ -20,11 +20,11 @@ from core.task_builder import create_race_task
 from training.algorithms import create_learner, learner_params
 from training.hooks import CheckpointHook
 from training.on_policy import OnPolicyTrainer
-from test_native_torchrl_env import team_task
-from test_torchrl_ppo import Capture, trainer as ppo_trainer
-from test_torchrl_mappo import BOUNDS, IDS, params as mappo_params
 from agents.torchrl_mappo import TorchRLMAPPOAgent
 from utils.torch_io import atomic_save
+from support.environments import team_task
+from support.ppo import Capture, trainer as ppo_trainer
+from support.mappo import BOUNDS, IDS, params as mappo_params
 
 
 PRETRAIN = "scenarios/ppo_lap_completion_pretrain.yaml"
@@ -132,6 +132,7 @@ def test_independent_heads_activations_and_centralized_critic_inputs(actor, crit
         assert resolve_network_config({"network": policy.network_config}, default_hidden_dims=[]) == policy.network_config
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("actor,critic", [("resmlp", "mlp"), ("mlp", "resmlp"), ("resmlp", "resmlp")])
 @pytest.mark.parametrize("algorithm", ["ppo", "ppo_lora", "mappo_shared", "mappo_independent", "mappo_lora"])
 def test_native_cpu_updates_checkpoint_evaluation_and_resume(actor, critic, algorithm, tmp_path):
@@ -266,7 +267,6 @@ def test_encoder_residual_shape_validation_and_optional_projection():
         build_actor(7, 2, resolved)
     assert build_actor(8, 2, resolved)(torch.zeros(5, 8))[0].shape == (5, 2)
     assert build_critic(7, resolved)(torch.zeros(5, 7)).shape == (5,)
-
 
 
 @pytest.mark.parametrize("preset", ["mlp_base", "resmlp_base", "cnn1d_base", "rescnn1d_base"])

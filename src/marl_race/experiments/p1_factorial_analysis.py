@@ -5,7 +5,8 @@ import json
 import math
 from statistics import mean, stdev
 
-from p1_sweep_analysis import collect, rank, score, history, table, UNREACHED
+from marl_race.experiments.p1_sweep_analysis import collect, rank, score, history, UNREACHED
+from marl_race.analysis.tables import table
 
 FACTORS = ("reward_variant", "learning_rate", "gae_lambda", "batch_size", "initial_action_std")
 PAIRS = (("reward_variant", "initial_action_std"), ("reward_variant", "learning_rate"),
@@ -112,7 +113,7 @@ def matched(trials):
                           else None for k in METRICS})
 
 
-def analyze(directory, plan, through=None):
+def analyze(directory, plan, through=None, *, figures=False):
     ranked, trials, curves, statuses = results(directory, plan, through)
     out = directory / ("analysis" if through is None else f"intermediate-{through}")
     out.mkdir(exist_ok=True)
@@ -128,23 +129,17 @@ def analyze(directory, plan, through=None):
                   counts=[dict(status=k, count=v) for k, v in counts.items()])
     for name, records in tables.items():
         table(out / f"{name}.csv", records)
-    plot(out, tables)
+    if figures:
+        plot(out, tables)
 
 
 def plot(out, data):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    def save(fig, name):
-        for ext in ("png", "svg"):
-            fig.savefig(out / f"{name}.{ext}")
-        plt.close(fig)
+    from hierarchical.figures import plt, save
 
     fig, ax = plt.subplots(figsize=(7, 3), layout="constrained")
     ax.bar([r["status"] for r in data["counts"]], [r["count"] for r in data["counts"]])
     ax.set_ylabel("Trials")
-    save(fig, "status")
+    save(fig, out, "status")
     if not data["trials"]:
         return
     fig, axes = plt.subplots(3, 2, figsize=(15, 12), layout="constrained")
@@ -171,13 +166,13 @@ def plot(out, data):
         ax.set(xlabel=label, title=title)
         ax.grid(alpha=.2)
     fig.suptitle("R1 in blue, R3 in orange")
-    save(fig, "performance")
+    save(fig, out, "performance")
     fig, ax = plt.subplots(figsize=(10, max(3, len(data["ranked"])*.27)), layout="constrained")
     for r in data["ranked"]:
         ax.barh(r["configuration_id"], r["completion_auc"], color=colors[r["reward_variant"]])
     ax.invert_yaxis()
     ax.set_xlabel("Mean clean completion AUC by rank")
-    save(fig, "ranked")
+    save(fig, out, "ranked")
     fig, axes = plt.subplots(2, 3, figsize=(15, 8), layout="constrained")
     for ax, key in zip(axes.flat, FACTORS):
         rows = [r for r in data["main_effects"] if r["factor"] == key]
@@ -190,7 +185,7 @@ def plot(out, data):
         if values:
             ax.bar(profile, mean(values))
     ax.set_title("Training decisions/s by partition")
-    save(fig, "effects")
+    save(fig, out, "effects")
     fig, axes = plt.subplots(2, 3, figsize=(15, 8), layout="constrained")
     for ax, (x, y) in zip(axes.flat, PAIRS):
         rows = [r for r in data["interactions"] if (r["x"], r["group"]) == (x, y)]
@@ -203,4 +198,4 @@ def plot(out, data):
     for r in data["trials"]:
         axes.flat[-1].scatter(r["evaluation_workers"], r["eval_steps_per_s"])
     axes.flat[-1].set(xlabel="Evaluation workers", ylabel="Evaluation physics steps/s")
-    save(fig, "interactions")
+    save(fig, out, "interactions")

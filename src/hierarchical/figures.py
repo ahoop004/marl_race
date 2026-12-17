@@ -7,7 +7,7 @@ from matplotlib.patches import Patch
 import numpy as np
 import pandas as pd
 
-from hierarchical.reporting import COLORS
+COLORS = ('#777777', '#2a9d8f', '#457b9d', '#e76f51', '#e9c46a', '#9b5de5')
 
 PALETTE = {
     'straight': '#79bccc', 'sweeper': '#287b5a', 'hairpin': '#ad352f',
@@ -20,9 +20,62 @@ plt.rcParams.update({'font.size':9,'axes.spines.top':False,'axes.spines.right':F
 
 
 def save(fig, output, name):
-    for ext in ('svg','png'):
-        fig.savefig(output/f'{name}.{ext}', dpi=160, bbox_inches='tight')
+    fig.savefig(output/f'{name}.svg', bbox_inches='tight')
     plt.close(fig)
+
+
+def trajectory_svg(trace, path):
+    if not trace:
+        raise ValueError('Enable hierarchical.record_trajectory for this evaluation')
+    fig, ax = plt.subplots(layout='constrained')
+    xy = np.array([(r['x'], r['y']) for r in trace])
+    colors = [COLORS[r['skill'] % len(COLORS)] for r in trace]
+    ax.add_collection(LineCollection(np.stack([xy[:-1], xy[1:]], axis=1), colors=colors[1:]))
+    ax.scatter(*xy[[r['switched'] for r in trace]].T, color='black', s=12)
+    ax.set_aspect('equal')
+    ax.autoscale()
+    save(fig, path.parent, path.stem)
+
+
+def composition_svgs(hierarchy, output, suffix, layer):
+    macros = hierarchy.get('composition_trajectory')
+    names = [entry['name'] for entry in hierarchy.get('skills', [])]
+    if not macros or not names:
+        return
+    title = hierarchy.get('backend') or 'shared_residual'
+    if layer is not None:
+        title += f' · layer {layer}'
+    fig, ax = plt.subplots(layout='constrained')
+    x = [r[f'{side}_forward_centerline_progress_m'] for r in macros for side in ('start', 'end')]
+    for i, name in enumerate(names):
+        ax.plot(x, np.repeat([r['coefficients'][i] for r in macros], 2), label=name, color=COLORS[i % len(COLORS)])
+    ax.set(title=title, xlabel='Forward centerline progress (m)', ylabel='Executed coefficient')
+    ax.legend(ncol=3)
+    save(fig, output, 'composition_progress_'+suffix)
+    if trace := hierarchy.get('trajectory'):
+        rows = (len(names)+2)//3
+        fig, axes = plt.subplots(rows, 3, squeeze=False, layout='constrained', figsize=(9, rows*3))
+        fig.suptitle(title)
+        vectors = {r['hl_decision_index']: r['coefficients'] for r in macros}
+        valid = [r for r in trace if r.get('hl_decision_index') in vectors]
+        for i, ax in enumerate(axes.flat):
+            if i >= len(names):
+                ax.remove()
+                continue
+            v = [vectors[r['hl_decision_index']][i] for r in valid]
+            ax.scatter([r['x'] for r in valid], [r['y'] for r in valid], c=v, s=5, cmap='RdBu', vmin=-1, vmax=1)
+            ax.set(title=names[i], aspect='equal')
+        save(fig, output, 'composition_track_'+suffix)
+
+
+def composition_heatmaps(output, name, title, rows, row_key, column_key, value_key):
+    data = pd.DataFrame(rows)
+    if data.empty:
+        return
+    keys = [k for k in ('method', 'distribution', 'layer') if k in data and k != row_key]
+    for i, (labels, frame) in enumerate(data.groupby(keys, sort=False, dropna=False)):
+        label = ' · '.join([title, *(str(x) for x in labels if pd.notna(x))])
+        heat(output, f'{name}_{i}', frame, row_key, column_key, {value_key: label})
 
 
 def spatial(output, identity, data, track, names, layers):
@@ -81,8 +134,8 @@ def spatial(output, identity, data, track, names, layers):
         axis.legend(ncol=4,fontsize=7,frameon=False)
     axis.set_xlabel('Unwrapped centerline position (m)')
     fig.suptitle(f"{identity['map']}   /   {identity['policy']}   /   {identity['mode']}     ○ switch    × collision")
-    table.to_csv(output/(stem+'.csv'),index=False)
     save(fig,output,stem)
+    return stem, table
 
 
 def heat(output, stem, frame, row, col, metrics, n=None):
@@ -179,19 +232,14 @@ def figures(output, tables):
         metrics.update(progress='Normalized progress',collision='Episodes with a collision (fraction)')
         if 'no_progress' in episodes:
             metrics.update(timeout='Timeout fraction', no_progress='No-progress termination fraction')
-        for name,df in [('outcomes',episodes),('differences',subset('matched_trials'))]:
-            if df.empty:
-                continue
-            cols = dict(metrics)
-            if not lap:
-                cols.update(traversal_time_s='Traversal time (s)', entry_speed_m_s='Entry speed (m/s)',exit_speed_m_s='Exit speed (m/s)')
-            if name=='differences':
-                cols = {k:'Improvement vs base · '+v for k,v in cols.items()}
-            g = df.groupby(['policy',by])
-            means = g[list(cols)].mean().join(g.size().rename('trials')).reset_index()
-            for k in cols:
-                means[k+'_n'] = g[k].count().to_numpy()
-            panel(name,means,'policy',by,cols,'trials')
+        cols = dict(metrics)
+        if not lap:
+            cols.update(traversal_time_s='Traversal time (s)', entry_speed_m_s='Entry speed (m/s)',exit_speed_m_s='Exit speed (m/s)')
+        g = episodes.groupby(['policy',by])
+        means = g[list(cols)].mean().join(g.size().rename('trials')).reset_index()
+        for k in cols:
+            means[k+'_n'] = g[k].count().to_numpy()
+        panel('outcomes',means,'policy',by,cols,'trials')
         panel('contacts',subset('collision_rates'),'policy','map',{'collisions_per_km':'Collision onsets per km'},'episodes')
         visits = subset('visits')
         if not visits.empty:

@@ -18,10 +18,10 @@ from training.evaluation import run_evaluation_episode
 from training.mappo_evaluator import DeterministicMAPPOEvaluator
 from training.ppo_evaluator import DeterministicPPOEvaluator
 from training.runtime import preserve_random_state
-from test_race_task import ScriptedEnv, TickReward, make_task
 from wrappers.actions.composer import ActionComposer
 from wrappers.observations.composer import ObservationComposer
 from wrappers.observations.ego import LidarComponent
+from support.race_task import ScriptedEnv, TickReward, make_task
 
 
 ROOT = Path(__file__).resolve().parents[1]

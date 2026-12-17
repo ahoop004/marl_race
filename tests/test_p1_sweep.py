@@ -1,12 +1,9 @@
 """No rollout, Slurm, remote logging or GPU required."""
-from pathlib import Path
-import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
-import p1_sweep as sweep
-from p1_sweep_analysis import rank, score, UNREACHED
+from marl_race.experiments import p1_sweep as sweep
+from marl_race.experiments.p1_sweep_analysis import rank, score, UNREACHED
 
 
 def test_control_round_trip_and_production_device_check(tmp_path, monkeypatch):

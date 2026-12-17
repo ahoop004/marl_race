@@ -14,24 +14,10 @@ from physics.laser_models import ScanSimulator2D, distance_transform, get_dt, tr
 from physics.simulation import ENV_COLLISION_IDX, Simulator
 from utils.map_loader import MapLoader, load_map_yaml, resolve_bundle_yaml
 from wrappers.observations.ego import LidarComponent
+from support.map_lidar import load_map, write_map
 
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def write_map(tmp_path, pixels, name="map", resolution=.1, origin=(0., 0., 0.)):
-    # Deliberately use an image name that differs from the YAML stem.
-    image = tmp_path / f"{name}_occupancy.png"
-    Image.fromarray(np.asarray(pixels, dtype=np.uint8)).save(image)
-    path = tmp_path / f"{name}.yaml"
-    path.write_text(yaml.safe_dump({"image": image.name, "resolution": resolution,
-                                    "origin": list(origin)}))
-    return path
-
-
-def load_map(loader, path, **settings):
-    return loader.load({"map_dir": str(path.parent), "map_yaml": path.name,
-                        "centerline_autoload": False, "walls_autoload": False, **settings})
 
 
 def test_bundle_lookup_and_safe_parser_fallback(tmp_path, monkeypatch):
@@ -327,7 +313,7 @@ def test_outside_map_stationary_contact_and_shared_scanner(tmp_path, model):
                                            (np.pi / 2, (0., 2.)), (-np.pi / 2, (0., -2.)),
                                            (np.pi / 4, (1., 1.)), (-3 * np.pi / 4, (-1., -1.))])
 def test_nonlinear_ttc_projects_both_body_velocities_at_any_heading(heading, angle, velocity):
-    from test_vehicle_geometry import make_car
+    from support.vehicle_geometry import make_car
 
     params = yaml.safe_load((ROOT / "configs/vehicle/combined_slip.yaml").read_text())
     car, _ = make_car(params, offset=.07)

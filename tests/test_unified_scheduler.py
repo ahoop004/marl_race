@@ -1143,6 +1143,6 @@ def test_existing_integrity_checks_remain_enforced(deployed, target):
 
 def test_scheduler_reproduces_original_source_digest(monkeypatch):
     monkeypatch.syspath_prepend(str(policy.REPO / 'scripts'))
-    from launch_experiment import source_code_sha256
+    from marl_race.experiments.launch_experiment import source_code_sha256
 
     assert policy.source_hash(policy.REPO) == source_code_sha256()

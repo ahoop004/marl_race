@@ -1,16 +1,14 @@
 """V2 design, native wiring and offline recovery, without any live services."""
 from contextlib import ExitStack
 import json
-from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
-import p1_factorial as sweep
-import p1_factorial_analysis as analysis
+from marl_race.experiments import p1_factorial as sweep
+from marl_race.experiments import p1_factorial_analysis as analysis
 
 
 def row_for(index):
@@ -39,6 +37,7 @@ def test_design_and_allocation(monkeypatch, tmp_path):
         assert not any("v100" in item for item in cmd)
 
 
+@pytest.mark.slow
 def test_frozen_wandb_init(tmp_path, monkeypatch):
     from application import train, training_setup
     from core.agent_roles import resolve_agent_roles

@@ -421,43 +421,68 @@ in decisions. Read grouped and legacy files with `training.routing_export.read_t
 
 ## 6. Simplify experiments, offline analysis and imports
 
-- [ ] Inventory Ray Tune, PPO to MAPPO, P1 sweeps, factorial, Phase 2, Unified
+- [x] Inventory Ray Tune, PPO to MAPPO, P1 sweeps, factorial, Phase 2, Unified
   V2 and historical benchmarks. Record active commands, inputs, outputs and
   dependencies. Retire obsolete workflows only after checking replay needs.
 
 ### Offline analysis and comparisons
 
-- [ ] Consolidate overlapping `hierarchical/` and `unified_v2/` reports.
+- [x] Consolidate overlapping `hierarchical/` and `unified_v2/` reports.
   Keep the run manifest, configuration, state, provenance, training aggregates,
   evaluation outcomes and optional traces separate from derived performance,
   compute and parameter-cost summaries and requested statistical comparisons.
   Choose compact formats by volume. Reuse each calculation across outputs.
-- [ ] Separate hierarchical statistics from SVG/CSV generation and multi-seed
+- [x] Separate hierarchical statistics from SVG/CSV generation and multi-seed
   reporting. Generate figures, heatmaps, trajectory plots, utilization tables,
   geometry analyses, statistical reports and LaTeX tables offline on request.
   Avoid automatic PNG, SVG, HTML and redundant CSV batches. Rebuild reports
   from stored results alone and compare fixed inputs at full precision.
-- [ ] Replace automatic all-pairs comparisons with requested groups, reference
+- [x] Replace automatic all-pairs comparisons with requested groups, reference
   policies or explicit pairs. Match seeds and initial conditions. Aggregate by
   map, scenario, agent, team and independent training seed. Preserve within-race
   dependence when estimating uncertainty for agents sharing a race.
-- [ ] Report paired differences, sample sizes, matched coverage and configurable
+- [x] Report paired differences, sample sizes, matched coverage and configurable
   confidence intervals. Offer bootstrap and multiple-comparison corrections
   offline on request. For matched successful lap times, show the eligible
   denominator and retain failed trials in overall outcome rates.
 
 ### Workflows and imports
 
-- [ ] Move shared completion checks, source identity, stage selection, bank
+- [x] Move shared completion checks, source identity, stage selection, bank
   parity and scoring into importable modules. Remove imports of executable
   scripts from `src/unified_v2/`. Keep the host scheduler standard-library only.
-- [ ] Separate Ray trial execution, recovery and artifact validation. Exercise
+- [x] Separate Ray trial execution, recovery and artifact validation. Exercise
   dry runs, failed-trial recovery, manifest validation and Slurm mocks.
-- [ ] Leave thin CLI entry points. Verify imports in a fresh interpreter without
+- [x] Leave thin CLI entry points. Verify imports in a fresh interpreter without
   adding `scripts/` to the import path. Preserve pinned execution checkouts.
-- [ ] After dependencies stabilize, move related packages under `marl_race`
+- [x] After dependencies stabilize, move related packages under `marl_race`
   incrementally. Check editable installation, CLI, spawned workers, checkpoint
   loading and existing launch commands at each move.
+
+
+### Section 6 implementation
+
+The [workflow inventory](reports/training_outputs.md#experiment-and-replay-inventory)
+lists commands, inputs, dependencies and outputs. Keep all seven workflow
+families for replay. The existing CLI paths load `marl_race.experiments`
+and the standard-library V2 host. The scheduler policy tracks the extracted
+host CLI. Frozen source checks and recorded execution revisions still apply.
+
+[Offline reports](reports/training_outputs.md#offline-reports) share statistics
+and export code. V2 writes a compressed summary or held-out source index.
+Use `--tables`, `--figures` and `--latex` for additional exports. Supply
+`--reference`, `--group` or repeated `--pair` for inference. Matched coverage
+and eligible sample counts are separate. Confidence intervals use independent
+training seeds where available and otherwise maps, with a single observation
+per team and race. Optional Bonferroni correction covers requested pairs per
+metric and stratum. Resampling uses the same independent units.
+
+An isolated editable install loaded all ten entry points without adding
+`scripts/` to the search path. The host CLI loaded with site packages disabled.
+Six stored shards produced 45 held-out metric comparisons for three requested
+policy pairs and a LaTeX export. Fixed multi-seed inputs checked incomplete
+matches, unequal success counts and both interval methods. Ray and Slurm
+verification uses mocks. No live cluster, job submission or campaign was used.
 
 ## 7. Make verification cheaper throughout
 
@@ -494,3 +519,23 @@ in decisions. Read grouped and legacy files with `training.routing_export.read_t
   before changing simulation, returns or optimization.
 - [ ] Run the full test suite and record platform-specific skips, performance
   results, remaining risks and source size after each major refactor.
+
+### Section 7 verification notes
+
+Use `python3 -m pytest -q -m 'not slow and not multiprocessing and not gpu and not compilation'`
+for a local pass. Run `python3 -m pytest -q -rs` for all cases. The five logging
+settings share one fixture. Existing recovery, distributed and trace fixtures
+cover durability and aggregation. Shared constructors and doubles now live in
+`tests/support/`. The O7 benchmark retains a fallback for historical checkouts.
+
+The three parity scripts used historical revision `71a3e0f` without modifying
+it. The GAE probe now observes grouped tensors before optimizer-only filtering.
+All nine CPU and CUDA cases stayed within tolerance, with maximum absolute
+error 1.38e-6 or less and 409,600 unique ordered samples. CPU PPO minibatch
+order matched, Adam state restored exactly and the largest post-update
+parameter difference was 7.46e-9 or less. The historical environment diverged
+at decision zero on all three traces, with 16 reward-probe differences,
+10 configuration differences and no lap-probe differences. Replaying the
+same inputs at `8823ca1` gave exact trace, observation-contract, reward and
+lap-probe agreement with the revised code. Only the logging and checkpoint
+configuration sections differed after normalizing checkout paths.

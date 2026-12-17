@@ -21,7 +21,7 @@ from training.hooks import CheckpointHook
 from training.on_policy import OnPolicyTrainer
 from utils.torch_io import atomic_save
 from wrappers.observations.composer import ObservationComposer
-from test_torchrl_ppo import Capture
+from support.ppo import Capture
 
 
 PRESETS = ["cnn1d_base", "rescnn1d_base"]
@@ -147,6 +147,7 @@ def test_independent_encoder_and_head_choices(preset, actor_head, critic_encoder
         assert all(p.grad is not None for p in critic.encoder.parameters())
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("preset", PRESETS)
 @pytest.mark.parametrize("algorithm,adaptation,head", [("ppo", "scratch", "mlp"), ("mappo", "full_finetune", "mlp"),
     ("mappo", "lora", "mlp"), ("mappo", "lora", "resmlp")])
@@ -367,6 +368,8 @@ def test_residual_shortcuts_and_shape_validation():
         ResidualConv1DBlock(2, 4, kernel_size=4)
 
 
+@pytest.mark.multiprocessing
+@pytest.mark.slow
 def test_representative_process_collector_copies_and_updates_cnn_weights():
     config = scenario(small=True, overrides=["experiment.parallel_envs=2", "experiment.envs_per_worker=1"])
     task = create_race_task(config)
@@ -391,7 +394,7 @@ def test_representative_process_collector_copies_and_updates_cnn_weights():
 def test_default_1080_beam_cnn_transfer_preserves_driving_policy(preset, tmp_path):
     from agents.common.ppo_policy import PPOPolicy
     from agents.common.mappo_policy import MAPPOPolicy
-    from test_torchrl_mappo import BOUNDS, IDS, params as team_params
+    from support.mappo import BOUNDS, IDS, params as team_params
 
     source_config = scenario("ppo", preset, overrides=["environment.lidar_beams=1080"])
     target_config = scenario("mappo", preset, overrides=["environment.lidar_beams=1080"])

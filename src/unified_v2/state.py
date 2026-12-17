@@ -47,16 +47,44 @@ def subset(jobs, patterns, *, dependencies=True):
     return selected
 
 
+def planned(root, jobs, now):
+    return {i: dict(**job, output=str(root / i), attempts=[], completed_steps=0, state='planned', updated=now)
+            for i, job in jobs.items()}
+
+
+def matches_graph(section, spec):
+    jobs = section['jobs']
+    return (jobs.keys() == spec['jobs'].keys() and set(section['active']) <= jobs.keys()
+            and all(jobs[i].get(k) == v for i, job in spec['jobs'].items() for k, v in job.items()))
+
+
+def install_extension(path, plan, state, spec):
+    """Bind an optional graph while the paused controller holds the manifest lock."""
+    from unified_v2.policy import FILE, history
+    import time
+
+    audit = history(plan, path.parent / FILE)
+    if not state['paused'] or not audit or any(audit[-1][k] != v for k, v in spec['binding'].items()):
+        raise ValueError('Pause submissions and bind this scheduler before installing')
+    if not path.exists():
+        write(path, spec, freeze=True)
+    return dict(sha256=digest(spec), active=[], jobs=planned(path.parent, spec['jobs'], time.time()))
+
+
+def join_extension(state, extra, spec):
+    rows = extra['jobs']
+    if (spec['parent'] != state['plan_sha256'] or digest(spec) != extra['sha256']
+            or rows.keys() & state['jobs'].keys() or not matches_graph(extra, spec)):
+        raise ValueError('Extension identity or manifest changed')
+    state['jobs'].update(rows)
+    state['active'] = sorted(set(state['active']) | set(extra['active']))
+
+
 def load(root):
     state = read(root / 'manifest.json')
     plan = read(root / 'plan.json')
     if str(root) != plan['root'] or digest(plan) != state['plan_sha256']:
         raise ValueError('Changed pipeline plan or root')
-    jobs = state['jobs']
-    if (
-        jobs.keys() != plan['jobs'].keys()
-        or any(jobs[i].get(k) != v for i, j in plan['jobs'].items() for k, v in j.items())
-        or not set(state['active']) <= jobs.keys()
-    ):
+    if not matches_graph(state, plan):
         raise ValueError('Manifest differs from the frozen experiment graph')
     return plan, state

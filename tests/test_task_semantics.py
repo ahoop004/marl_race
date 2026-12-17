@@ -199,7 +199,7 @@ def test_joint_team_credit_continues_after_an_individual_learner_finishes():
     with torch.no_grad():
         for parameter in agent.critic.parameters():
             parameter.zero_()
-    from test_torchrl_mappo import transition
+    from support.mappo import transition
     data = torch.stack([transition(agent, ids, index, index + 1, terminal=index == 2)
                         for index, ids in enumerate((LEARNERS, ["car_1"], ["car_1"]))])
     with torch.no_grad():
@@ -245,7 +245,7 @@ def test_wheel_acceleration_units_bounds_and_decision_timing():
 
 def test_motion_lap_tracking_orders_finishers_and_preserves_first_terminal_cause():
     from env.centerline_state import LapTracker, parse_finish_line
-    from test_swept_collision import linear_trace
+    from support.swept_collision import linear_trace
     lifecycle = RaceLifecycle(("first_slot", "second_slot"), target_laps=1)
     finish = parse_finish_line({"start": [0., -1.], "end": [0., 1.],
                                "direction": [1., 0.], "hysteresis": .1, "trigger_speed": .5})
@@ -276,7 +276,7 @@ def test_motion_lap_tracking_orders_finishers_and_preserves_first_terminal_cause
 
 def test_motion_lap_tracking_reverse_debt_initial_lap_and_segment_root_deduplication():
     from env.centerline_state import LapTracker, parse_finish_line
-    from test_swept_collision import linear_trace
+    from support.swept_collision import linear_trace
     lifecycle = RaceLifecycle(("car",), target_laps=3)
     finish = parse_finish_line({"start": [0., -1.], "end": [0., 1.], "direction": [1., 0.],
                                "hysteresis": .1})

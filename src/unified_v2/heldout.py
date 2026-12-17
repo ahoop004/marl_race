@@ -4,10 +4,9 @@ from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import subprocess
-import time
 
 from utils.artifacts import evaluation_rows
-from unified_v2.state import REPO, digest, load, locked, read, sha, write
+from unified_v2.state import REPO, digest, install_extension, join_extension, load, locked, read, sha, write
 
 FILE = 'heldout-v1.json'
 SPLITS = {'test': 12, 'original': 8}
@@ -76,20 +75,8 @@ def install(root, apply):
         'print(json.dumps(protocol(json.loads(sys.argv[1]))))'
     )
     original = read(root / 'plan.json')
-    trials = json.loads(
-        subprocess.check_output(
-            [
-                'bash',
-                'scripts/hpc/runtime.sh',
-                'python',
-                '-c',
-                code,
-                json.dumps(original['spec']['benchmark']),
-            ],
-            cwd=REPO,
-            text=True,
-        )
-    )
+    command = ['bash', 'scripts/hpc/runtime.sh', 'python', '-c', code, json.dumps(original['spec']['benchmark'])]
+    trials = json.loads(subprocess.check_output(command, cwd=REPO, text=True))
     with locked(root):
         plan, state = load(root)
         if plan != original or 'baselines' not in state:
@@ -110,34 +97,11 @@ def install(root, apply):
         if path.exists() and read(path) != spec:
             raise ValueError('Existing held-out protocol differs')
         if apply:
-            history = policy.history(plan, root / policy.FILE)
-            if not state['paused'] or not history or any(history[-1][k] != v for k, v in binding.items()):
-                raise ValueError('Pause and bind the new scheduler first')
-            if not path.exists():
-                write(path, spec, freeze=True)
-            state['heldout'] = dict(
-                sha256=digest(spec),
-                active=[],
-                jobs={
-                    k: dict(
-                        **j,
-                        output=str(root / k),
-                        attempts=[],
-                        completed_steps=0,
-                        state='planned',
-                        updated=time.time(),
-                    )
-                    for k, j in spec['jobs'].items()
-                },
-            )
+            state['heldout'] = install_extension(path, plan, state, spec)
             baselines.save(root, state)
-        return dict(
-            applied=apply,
-            additional=len(spec['jobs']),
-            policies=61,
-            sha256=digest(spec),
-            conditions_per_policy={k: Counter(t['mode'] for t in v) for k, v in trials.items()},
-        )
+        return dict(applied=apply, additional=len(spec['jobs']), sha256=digest(spec),
+                    policies=len({j['policy'] for j in spec['jobs'].values() if 'policy' in j}),
+                    conditions_per_policy={k: Counter(t['mode'] for t in v) for k, v in trials.items()})
 
 
 def compatible_binding(plan, original):
@@ -163,20 +127,9 @@ def expand(plan, state):
     if not extra:
         return plan
     spec = read(Path(plan['root']) / FILE)
-    rows = extra['jobs']
-    if (
-        digest(spec) != extra['sha256']
-        or spec['parent'] != state['plan_sha256']
-        or spec['baseline'] != state['baselines']['sha256']
-        or not compatible_binding(plan, spec['binding'])
-        or rows.keys() != spec['jobs'].keys()
-        or rows.keys() & state['jobs'].keys()
-        or not set(extra['active']) <= rows.keys()
-        or any(rows[i].get(k) != v for i, j in spec['jobs'].items() for k, v in j.items())
-    ):
+    if spec['baseline'] != state['baselines']['sha256'] or not compatible_binding(plan, spec['binding']):
         raise ValueError('Held-out protocol or manifest changed')
-    state['jobs'].update(rows)
-    state['active'] = sorted(set(state['active']) | set(extra['active']))
+    join_extension(state, extra, spec)
     return dict(plan, jobs={**plan['jobs'], **spec['jobs']}, heldout=spec)
 
 
@@ -224,20 +177,16 @@ def evaluate(plan, jobs, job, profile, out):
     summarize(paths, trials, descriptor, out)
     return dict(
         output=str(out),
-        files={n: sha(out / n) for n in ['episodes.jsonl', 'routing.jsonl.gz']},
+        files={'episodes.jsonl': sha(out / 'episodes.jsonl')},
         counts=counts,
         policy_sha256=descriptor['sha256'],
     )
 
 
 def summarize(paths, trials, descriptor, out):
-    import gzip
     from hierarchical.benchmark import digest as key
-    from hierarchical.trace_analysis import reduce_trace
-    from training.routing_export import read_traces
-    from utils.characteristics import load_characteristics
 
-    with (out / 'episodes.jsonl').open('w') as rows, gzip.open(out / 'routing.jsonl.gz', 'wt') as routes:
+    with (out / 'episodes.jsonl').open('w') as rows:
         for path, t in zip(paths, trials, strict=True):
             data = read(path)
             b = data['benchmark']
@@ -249,22 +198,10 @@ def summarize(paths, trials, descriptor, out):
             ):
                 raise ValueError(f'Inconsistent shard {path}')
             target = t['target'] or {}
-            row = dict(
-                policy=b['experiment'],
-                checkpoint=b['checkpoint'],
-                condition=b['condition'],
-                split=t['split'],
-                domain=t['domain'],
-                map=t['map'],
-                mode=t['mode'],
-                speed=t['speed'],
-                start_m=t['start_m'],
-                feature=target.get('type'),
-                severity=target.get('severity'),
-                skipped=b.get('skipped'),
-                source=str(path),
-                report_hash=sha(path),
-            )
+            row = dict(policy=b['experiment'], checkpoint=b['checkpoint'], condition=b['condition'],
+                       feature=target.get('type'), severity=target.get('severity'), skipped=b.get('skipped'),
+                       source=str(path), report_hash=sha(path),
+                       **{k: t[k] for k in ('split', 'domain', 'map', 'mode', 'seed', 'speed', 'start_m')})
             if not b.get('skipped'):
                 race = evaluation_rows(data)[0]['race_record']
                 agent = next(iter(race['agents'].values()))
@@ -275,71 +212,31 @@ def summarize(paths, trials, descriptor, out):
                     or summary['benchmark']['trial_id'] != b['trial_id']
                 ):
                     raise ValueError('Trace identity mismatch')
-                traces = dict(read_traces(summary_path))
-                steps = traces['execution_steps']
-                decisions = traces.get('routing_decisions', [])
                 h = race.get('hierarchical', {})
-                row.update(
-                    initial=digest(b['initial']),
-                    collision=race['collision_observed'],
-                    timeout=agent.get('timeout'),
-                    reason=agent.get('terminal_reason'),
-                    mean_speed=agent.get('mean_speed_m_s'),
-                    fallback=h.get('metrics', {}).get('hierarchical/geometry_fallback_fraction'),
-                )
+                artifacts = summary['artifacts']
+                required = ['execution_steps'] + (['routing_decisions'] if h else [])
+                for name in required:
+                    files = artifacts.get(name)
+                    if not files or any(not (summary_path.parent / f).is_file()
+                                        for f in (files if isinstance(files, list) else [files])):
+                        raise ValueError(f'Missing {name} for {path}')
+                row.update(initial=digest(b['initial']), collision=race['collision_observed'],
+                           timeout=agent.get('timeout'), reason=agent.get('terminal_reason'),
+                           mean_speed=agent.get('mean_speed_m_s'),
+                           fallback=h.get('metrics', {}).get('hierarchical/geometry_fallback_fraction'))
                 if t['mode'] == 'lap':
                     clean = race['strict_clean_finish']
-                    row.update(
-                        clean=clean,
-                        lap_time=agent.get('mean_valid_lap_time_s') if clean else None,
-                        progress=min(1.0, max(0.0, race['mean_net_progress_laps'])),
-                    )
+                    row.update(clean=clean, lap_time=agent.get('mean_valid_lap_time_s') if clean else None,
+                               progress=min(1.0, max(0.0, race['mean_net_progress_laps'])))
                 else:
-                    row.update(
-                        {
-                            k: b[k]
-                            for k in (
-                                'approach_success',
-                                'traversal_success',
-                                'post_exit_success',
-                                'conditional_success',
-                                'failure_phase',
-                                'failure_reason',
-                                'entry_speed_m_s',
-                                'exit_speed_m_s',
-                                'traversal_time_s',
-                            )
-                        }
-                    )
-                    row.update(progress=b['target_progress'], timeout=b['failure_reason'] == 'timeout')
-                if h:
-                    if not decisions:
-                        raise ValueError('Missing hierarchical routing')
-                    tables = defaultdict(list)
-                    reduce_trace(
-                        tables,
-                        dict(episode=b['condition'], interval=h.get('interval')),
-                        steps,
-                        decisions,
-                        [s['name'] for s in summary['skills']],
-                        summary['layers'],
-                        load_characteristics(REPO / t['path']),
-                    )
-                    routes.write(
-                        json.dumps(
-                            dict(condition=b['condition'], policy=b['experiment'], tables=tables),
-                            default=lambda v: v.item(),
-                        )
-                        + '\n'
-                    )
+                    fields = ('approach_success', 'traversal_success', 'post_exit_success', 'conditional_success',
+                              'failure_phase', 'failure_reason', 'entry_speed_m_s', 'exit_speed_m_s', 'traversal_time_s')
+                    row.update({k: b[k] for k in fields}, progress=b['target_progress'],
+                               timeout=b['failure_reason'] == 'timeout')
             rows.write(json.dumps(row, allow_nan=False) + '\n')
 
 
-def compare(frame, output):
-    """Paired A minus B. Match conditions first, then weight maps equally."""
-    import numpy as np
-    import pandas as pd
-
+def validate_coverage(frame):
     if frame.duplicated(['policy', 'condition']).any():
         raise ValueError('Duplicate conditions')
     checks = frame.groupby('condition', dropna=False)
@@ -349,79 +246,34 @@ def compare(frame, output):
         or checks.skipped.nunique(dropna=False).gt(1).any()
     ):
         raise ValueError('Unmatched policy starts or coverage')
-    frame.to_csv(output / 'episodes.csv', index=False)
-    valid = frame[frame.skipped.isna()]
+
+
+def compare(frame, output, *, tables=False, latex=False, **selection):
+    import pandas as pd
+    from marl_race.analysis.comparisons import paired
+    from marl_race.analysis.tables import export
+
+    validate_coverage(frame)
+    data = frame[frame.skipped.isna()].copy()
+    # Historical condition hashes already include the evaluation seed.
+    if 'seed' not in data:
+        data['seed'] = data.condition
+    data['training_seed'] = None
+    data['match'] = data.condition
+    common = ['collision', 'progress', 'mean_speed', 'timeout']
+    metrics = dict(lap=common + ['clean', 'lap_time'], segment=common + [
+        'approach_success', 'traversal_success', 'post_exit_success', 'conditional_success', 'traversal_time_s'])
     rows = []
-    pairs = []
-    rng = np.random.default_rng(42)
-    for (split, mode), group in valid.groupby(['split', 'mode']):
-        metrics = ['collision', 'progress', 'mean_speed', 'timeout']
-        metrics += (
-            ['clean', 'lap_time']
-            if mode == 'lap'
-            else [
-                'approach_success',
-                'traversal_success',
-                'post_exit_success',
-                'conditional_success',
-                'traversal_time_s',
-            ]
-        )
-        subsets = [('all', group)]
-        if mode == 'segment':
-            subsets.extend(group.groupby('feature'))
-            for label, sub in group.groupby(
-                pd.cut(group.severity, [0, 0.1, 0.2, 0.3, 0.4, 0.5, np.inf], include_lowest=True),
-                observed=True,
-            ):
-                subsets.append(('severity ' + str(label), sub))
-        for feature, sub in subsets:
-            for metric in metrics:
-                values = sub.pivot(index=['map', 'condition'], columns='policy', values=metric).astype(float)
-                means = values.groupby(level=0).mean()
-                identity = dict(split=split, mode=mode, stratum=feature, metric=metric)
-                rows.extend(
-                    dict(
-                        **identity,
-                        policy=p,
-                        mean=means[p].mean(),
-                        maps=means[p].count(),
-                        trials=values[p].count(),
-                    )
-                    for p in means
-                )
-                if feature != 'all':
-                    continue
-                names = values.columns.to_numpy()
-                i, j = np.triu_indices(len(names), 1)
-                diff = values.to_numpy()[:, i] - values.to_numpy()[:, j]
-                grouped = pd.DataFrame(diff, index=values.index).groupby(level=0).mean()
-                n = grouped.count().to_numpy()
-                ci = np.full((2, len(i)), np.nan)
-                # For conditional times include only common successes on each map.
-                for size in np.unique(n[n >= 2]):
-                    mask = n == size
-                    v = np.stack([x[np.isfinite(x)] for x in grouped.to_numpy().T[mask]])
-                    weights = rng.multinomial(size, np.full(size, 1 / size), size=2000) / size
-                    ci[:, mask] = np.quantile(weights @ v.T, [0.025, 0.975], axis=0)
-                pairs.append(
-                    pd.DataFrame(
-                        dict(
-                            **identity,
-                            a=names[i],
-                            b=names[j],
-                            maps=n,
-                            matched=np.isfinite(diff).sum(axis=0),
-                            a_minus_b=grouped.mean().to_numpy(),
-                            lower95=ci[0],
-                            upper95=ci[1],
-                        )
-                    )
-                )
-    if not pairs:
+    for mode, group in data.groupby('mode'):
+        for metric in metrics[mode]:
+            means = group.groupby(['split', 'policy', 'map'])[metric].agg(['mean', 'count'])
+            stats = means.groupby(level=[0, 1]).agg(mean=('mean', 'mean'), maps=('mean', 'count'),
+                                                    trials=('count', 'sum')).reset_index()
+            rows.append(stats.assign(mode=mode, metric=metric))
+    if not rows:
         raise ValueError('No valid matched conditions')
-    pd.DataFrame(rows).to_csv(output / 'map_weighted.csv', index=False)
-    pd.concat(pairs).to_csv(output / 'paired.csv', index=False)
+    export(dict(map_weighted=pd.concat(rows), paired=paired(data, metrics, **selection)),
+           output, tables=tables, latex=latex)
 
 
 def report(plan, jobs, job, out):
@@ -446,11 +298,31 @@ def report(plan, jobs, job, out):
         rows.extend(batch)
         sources[parent] = dict(path=str(path), hashes=result['files'])
     frame = pd.DataFrame(rows)
-    if frame.policy.nunique() != 61 or frame.groupby('policy').checkpoint.nunique().ne(1).any():
+    expected = {jobs[parent]['policy'] for parent in job['depends']}
+    if set(frame.policy) != expected or frame.groupby('policy').checkpoint.nunique().ne(1).any():
         raise ValueError('Policy identity changed across datasets')
-    compare(frame, out)
+    validate_coverage(frame)
     write(out / 'sources.json', sources)
     return dict(
         output=str(out),
-        files={n: sha(out / n) for n in ('episodes.csv', 'map_weighted.csv', 'paired.csv', 'sources.json')},
+        files={'sources.json': sha(out / 'sources.json')},
     )
+
+
+if __name__ == '__main__':
+    import argparse
+    import pandas as pd
+    from marl_race.analysis.comparisons import options
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('sources', type=Path)
+    parser.add_argument('--output', type=Path, required=True)
+    options(parser)
+    args = vars(parser.parse_args())
+    frames = []
+    for source in read(args.pop('sources')).values():
+        path = Path(source['path']) / 'episodes.jsonl'
+        if sha(path) != source['hashes'][path.name]:
+            raise ValueError(f'Changed held-out outcomes in {path}')
+        frames.append(pd.DataFrame.from_records(map(json.loads, path.read_text().splitlines())))
+    compare(pd.concat(frames, ignore_index=True), **args)

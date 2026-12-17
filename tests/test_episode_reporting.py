@@ -14,7 +14,7 @@ from metrics.racing_eval import create_episode_facts, training_episode_totals
 from tasks.specification import EpisodeLimits
 from training.hooks import CheckpointHook, ConsoleHook, CSVHook, TrainingLogHook, WandbHook
 from training.race_reporting import RaceTrainingReports
-from test_torchrl_ppo import Capture, trainer
+from support.ppo import Capture, trainer
 
 
 def test_attribution_logging_is_opt_in_and_keeps_decision_axis(tmp_path):
@@ -165,7 +165,7 @@ def test_workers_forward_original_identity_without_assigning_global_index():
 
 def test_serial_environment_callbacks_report_sequential_completions_without_collection():
     from adapters.native_torchrl import NativeRaceTorchRLEnv
-    from test_native_torchrl_env import zero_policy
+    from support.environments import zero_policy
 
     capture = Capture(False)
     training, _ = trainer(capture)
@@ -368,6 +368,7 @@ def test_disabled_dashboard_skips_serialization(monkeypatch):
     assert not logger.should_log("train")
 
 
+@pytest.mark.slow
 def test_logging_profiles_preserve_training_and_flush_partial_interval(tmp_path, monkeypatch):
     from agents.common.checkpoints import read_checkpoint
     from application.train import run_training
@@ -387,8 +388,19 @@ def test_logging_profiles_preserve_training_and_flush_partial_interval(tmp_path,
         "network.critic_hidden_dims=[8]", "logging.every_updates=2"])
     assert config["logging"]["profile"] == "standard"
     monkeypatch.setenv("F110_RUN_SUFFIX", "profiles")
+    from adapters.native_torchrl import NativeRaceTorchRLEnv
+
+    original = NativeRaceTorchRLEnv._step
+    def capture(env, inputs):
+        result = original(env, inputs)
+        trace.append(tuple(data["agents", key].clone() for data, key in
+                           ((inputs, "action"), (result, "observation"), (result, "reward"))))
+        return result
+
+    monkeypatch.setattr(NativeRaceTorchRLEnv, "_step", capture)
     reference = None
     for profile in ("off", "minimal", "standard", "detailed", "debug"):
+        trace = []
         directory = tmp_path / profile
         config["logging"]["profile"] = profile
         args = SimpleNamespace(checkpoint=None, output_dir=str(directory), run_id="profiles", scenario=str(source))
@@ -396,7 +408,8 @@ def test_logging_profiles_preserve_training_and_flush_partial_interval(tmp_path,
             run_training(config, args, ConsoleLogger(False), source.parent, resolve_agent_roles(config["agents"]))
         saved = read_checkpoint(directory / "latest.pt")
         state = saved["training"]
-        result = dict(models=saved["models"], optimizer=state["optimizer"], scheduler=state["scheduler"],
+        assert trace
+        result = dict(trace=trace, models=saved["models"], optimizer=state["optimizer"], scheduler=state["scheduler"],
                       rng=state["rng"], progress=state["progress"])
         if reference is None:
             reference = result
@@ -446,7 +459,7 @@ def test_compact_laps_keep_valid_denominators_without_histories(monkeypatch):
 @pytest.mark.parametrize("profile,pipeline", [("standard", False), ("off", True)])
 def test_unified_worker_keeps_recovery_without_building_races(monkeypatch, profile, pipeline):
     from core.scenario import load_and_expand_scenario
-    from test_native_torchrl_env import zero_policy
+    from support.environments import zero_policy
     from training import process_collection as collection
     from training.runtime import preserve_random_state
 

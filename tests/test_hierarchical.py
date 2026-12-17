@@ -1,5 +1,4 @@
 """Focused HRL contract checks, including the available trained checkpoint bank."""
-from pathlib import Path
 import pytest
 import torch
 import yaml
@@ -283,7 +282,7 @@ def test_layerwise_cpu_ppo_checkpoint_and_trajectory(tmp_path):
         path = tmp_path / 'evaluation_report.json'
         path.write_text(json.dumps({'episode_results': [episode]}))
         output = tmp_path / 'reports'
-        tables = write_reports([path], output)
+        tables = write_reports([path], output, figures=True)
         rows = {(row['layer'], row['adapter']): row['mean'] for row in tables['composition_coefficients']
                 if row['scope'] == 'method'}
         assert rows['0', 'straight'] == .5 and rows['2', 'sweeper'] == 1.
@@ -1245,7 +1244,7 @@ def test_composition_reports_preserve_signed_values_and_use_available_diagnostic
     path = tmp_path / 'evaluation_report.json'
     path.write_text(json.dumps(report))
     output = tmp_path / 'report'
-    result = write_reports([path], output)
+    result = write_reports([path], output, figures=True)
     assert not result['transitions']
     assert {row['domain'] for row in result['composition_domains']} == {'generated', 'f110'}
     generated = next(row for row in result['composition_coefficients']
@@ -1812,6 +1811,7 @@ def test_duration_gae(k):
         1 + .9 ** k * 3 - 2 + (.9 * .8) ** k * second, second, 1 - 5], abs=1e-6)
 
 
+@pytest.mark.slow
 def test_categorical_training_checkpoint_resume(bank, tmp_path):
     import numpy as np
     from core.task_builder import create_race_task
@@ -1913,7 +1913,7 @@ def test_offline_reporting(tmp_path):
         'strict_clean_finish': False, 'mean_net_progress_laps': .1, 'any_learner_collision_dnf': False,
         'hierarchical': {'skills': [{'sha256': 'a'*64}], 'trajectory': trace, 'transition_counts': [[1]]}}
     path.write_text(json.dumps({'episode_results': [{'race_record': record}]}))
-    result = write_reports([path], tmp_path / 'reports')
+    result = write_reports([path], tmp_path / 'reports', figures=True)
     assert result['matrix'] and result['segments'] and result['switches']
     assert (tmp_path / 'reports/trajectory_0_0.svg').exists()
     record['hierarchical']['skills'][0]['sha256'] = 'b'*64
@@ -2028,6 +2028,7 @@ def test_extended_preview_contract_and_invalid_scales(bank):
         task.close()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize('distribution', ['logistic_normal', 'dirichlet'])
 def test_training_diagnostics_leave_macro_actions_rewards_and_updates_unchanged(distribution, monkeypatch):
     from core.scenario import load_and_expand_scenario

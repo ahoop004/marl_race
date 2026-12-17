@@ -161,7 +161,10 @@ def accuracy(args, p2, p1):
         print(name,len(states),'steps',failures,flush=True)
     # Reuse the established collision/finish fixtures, with configured limits.
     sys.path.insert(0,str(args.source_root/'tests'))
-    from test_swept_collision import make_sim, actions_for, finish_env
+    if (args.source_root / 'tests/support/swept_collision.py').exists():
+        from support.swept_collision import actions_for, finish_env, make_sim
+    else:  # Older reference checkouts keep these fixtures in the test module.
+        from test_swept_collision import actions_for, finish_env, make_sim
     contact_cases = {
         'wall': ([(2.,3.,0.)], [(20.,0.)]),
         'head_on': ([(2.55,3.,0.),(3.45,3.,np.pi)], [(20.,0.),(20.,0.)]),

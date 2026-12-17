@@ -3,7 +3,7 @@ from math import log, sqrt
 
 import numpy as np
 
-from hierarchical.reporting import ACTIVE_THRESHOLD
+from marl_race.analysis.statistics import ACTIVE_THRESHOLD
 
 
 def position(snapshot, aid):

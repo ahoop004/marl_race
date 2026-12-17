@@ -15,8 +15,8 @@ from training.configuration import validate_training_scenario
 from training.hooks import CSVHook
 from loggers.csv_logger import CSVLogger
 from wrappers.actions.composer import WheelReferenceAdapter
-from test_hybrid_controller import fixture
-from test_torchrl_ppo import Capture, trainer
+from support.hybrid_controller import fixture
+from support.ppo import Capture, trainer
 
 
 def test_optional_timers_preserve_actions_and_count_conditional_stages(fixture, monkeypatch):
@@ -125,6 +125,7 @@ def test_aggregation_tracks_retirement_and_exclusive_stages(fixture):
     json.dumps(summary, allow_nan=False)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("warmup_updates", [0, 1])
 def test_phase_boundaries_reset_and_export_without_stage_timing(tmp_path, warmup_updates):
     training, _ = trainer(Capture(False))
@@ -141,9 +142,10 @@ def test_phase_boundaries_reset_and_export_without_stage_timing(tmp_path, warmup
     assert training.hybrid_totals == {}
 
 
+@pytest.mark.slow
 def test_hybrid_instrumentation_preserves_mappo_optimizer_results(fixture, tmp_path):
-    from test_native_torchrl_env import team_task
-    from test_torchrl_mappo import params, BOUNDS, IDS
+    from support.environments import team_task
+    from support.mappo import params, BOUNDS, IDS
     from agents.torchrl_mappo import TorchRLMAPPOAgent
     from training.on_policy import OnPolicyTrainer
 

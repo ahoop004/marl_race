@@ -15,6 +15,7 @@ FILE = 'scheduler-policy.json'
 OPERATIONAL_FILES = {
     'configs/unified_v2.yaml',
     'scripts/pipeline.py',
+    'src/unified_v2/cli.py',
     'scripts/hpc/unified_v2.md',
     'src/unified_v2/controller.py',
     'src/unified_v2/policy.py',

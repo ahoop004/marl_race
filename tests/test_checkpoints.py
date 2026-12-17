@@ -12,10 +12,12 @@ from agents.common.ppo_policy import PPOPolicy
 from application.checkpoints import resolve_checkpoint_path, validate_resume_experiment
 from training.hooks import CheckpointHook, EvaluationCheckpointHook
 from training.on_policy import OnPolicyTrainer
-from test_torchrl_ppo import Capture, agent, trainer, rollout
 from utils.torch_io import atomic_save, safe_load
+from support.ppo import Capture, agent, trainer, rollout
+from support.checkpoints import modular_lora_pair, modular_transfer_pair
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("total_steps,legacy", [(None, False), (8, False), (8, True)])
 def test_async_selection_preserves_training_budget(tmp_path, monkeypatch, total_steps, legacy):
     from types import SimpleNamespace
@@ -141,6 +143,7 @@ def test_atomic_failure_preserves_valid_file_and_cleans_temporary(tmp_path, monk
     assert [item.name for item in tmp_path.iterdir()] == ["latest.pt"]
 
 
+@pytest.mark.slow
 def test_checkpoint_cadence_and_retained_milestones_share_update_boundaries(tmp_path, monkeypatch):
     training, _ = trainer(Capture(False), n_epochs=1)
     config = {"checkpoint": {"milestones": [5, 6, 11, 18, 28]}}
@@ -168,6 +171,7 @@ def test_checkpoint_cadence_and_retained_milestones_share_update_boundaries(tmp_
             assert state["hooks"]["CheckpointHook"]["latest_update"] == state["progress"]["updates"]
 
 
+@pytest.mark.slow
 def test_unified_recovery_records_pending_and_drained_selection_at_same_update(tmp_path, monkeypatch):
     from agents.common.checkpoints import checkpoint_sha256
 
@@ -355,6 +359,7 @@ def test_explicit_ppo_transfer_restores_models_with_fresh_optimizer_and_schedule
         agent().initialize_from_checkpoint(path, scope="actor_only")
 
 
+@pytest.mark.slow
 def test_latest_restores_optimizer_progress_rng_and_recovers_a_fresh_episode(tmp_path):
     class Stop(Capture):
         def on_update(self, metrics):
@@ -406,6 +411,7 @@ def test_latest_restores_optimizer_progress_rng_and_recovers_a_fresh_episode(tmp
         torch.testing.assert_close(value, recoveries[1][1][key], rtol=0, atol=0)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("resumed_limit, expected_steps", [(None, 140), (128, 128), (120, 120)])
 def test_diagnostic_stop_completes_updates_evaluates_and_resumes_full_budget(
         tmp_path, resumed_limit, expected_steps):
@@ -483,6 +489,7 @@ def test_diagnostic_stop_completes_updates_evaluates_and_resumes_full_budget(
         .001 + (expected_steps / 140) * (.0001 - .001))
 
 
+@pytest.mark.slow
 def test_diagnostic_limit_between_updates_waits_for_complete_update():
     capture = Capture(False)
     training, fixed = trainer(capture, n_epochs=1, batch_size=4)
@@ -492,10 +499,11 @@ def test_diagnostic_limit_between_updates_waits_for_complete_update():
     assert training._updates == 2 and training.checkpoint_ready
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("mode", ["shared", "independent", "lora"])
 def test_mappo_recovery_restores_actor_ownership_and_lora_base(mode, tmp_path):
-    from test_native_torchrl_env import team_task
-    from test_torchrl_mappo import IDS, BOUNDS, params
+    from support.environments import team_task
+    from support.mappo import IDS, BOUNDS, params
     from agents.torchrl_mappo import TorchRLMAPPOAgent
     from training.on_policy import OnPolicyTrainer
 
@@ -543,7 +551,7 @@ def test_observation_expansion_rejects_a_changed_driving_prefix(tmp_path):
     from core.scenario import load_and_expand_scenario
     from wrappers.observations.composer import ObservationComposer
     from agents.torchrl_mappo import TorchRLMAPPOAgent
-    from test_torchrl_mappo import BOUNDS, IDS, params
+    from support.mappo import BOUNDS, IDS, params
 
     directory = Path(__file__).resolve().parents[1] / "scenarios"
     contracts = [ObservationComposer.from_config(config["agents"]["car_0"]["observation"], config["environment"]).contract
@@ -560,57 +568,6 @@ def test_observation_expansion_rejects_a_changed_driving_prefix(tmp_path):
         target.initialize_from_checkpoint(source_path, scope="actor_only", observation_extension="frenet_neighbors")
     for key, value in before.items():
         torch.testing.assert_close(value, target.actor.state_dict()[key])
-
-
-def modular_transfer_pair(preset="cnn1d_base", head="mlp", actor_mode="shared", beams=108, *, native_schedule=False):
-    """Small models with real resolved contracts and deliberately different critics."""
-    from agents.common.mappo_policy import MAPPOPolicy
-    from agents.torchrl_mappo import TorchRLMAPPOAgent
-    from core.scenario import load_and_expand_scenario
-    from test_torchrl_mappo import BOUNDS, IDS, params as team_params
-    from wrappers.observations.composer import ObservationComposer
-
-    configs, composers = [], []
-    for path in ("ppo_lap_completion_pretrain", "mappo_2v2_completion_scratch"):
-        choices = [f"network={preset}", f"environment.lidar_beams={beams}",
-                   "network.actor_hidden_dims=[8,6]", "network.critic_hidden_dims=[7]"]
-        if "cnn" in preset:
-            choices += ["network.actor.encoder.channels=[4,8]", "network.actor.encoder.pool_bins=3",
-                        "network.actor.encoder.lidar_features=8", "network.actor.encoder.vehicle_features=4",
-                        "network.actor.encoder.neighbor_features=4", "network.actor.encoder.vehicle_hidden_dims=[5]",
-                        "network.actor.encoder.neighbor_hidden_dims=[5]"]
-            if preset == "rescnn1d_base":
-                choices += ["network.actor.encoder.num_blocks=1"]
-        if head == "resmlp":
-            choices += ["network.actor.architecture=resmlp", "++network.actor.width=16", "++network.actor.num_blocks=2"]
-        config = load_and_expand_scenario(f"scenarios/{path}.yaml", overrides=choices)
-        configs.append(config)
-        composers.append(ObservationComposer.from_config(config["agents"]["car_0"]["observation"], config["environment"]))
-    source_config, target_config = configs
-    # A CNN source critic must never restrict the independently chosen global-state critic.
-    if "cnn" in preset:
-        source_config["network"]["critic"]["encoder"] = deepcopy(source_config["network"]["actor"]["encoder"])
-        target_config["network"]["actor"]["encoder"].update(neighbor_features=6, neighbor_hidden_dims=[7])
-    target_config["network"]["critic"].update(architecture="resmlp", width=13, num_blocks=1)
-    common = dict(device="cpu", learning_rate=.001, lr_schedule="linear", learning_rate_end=.0001)
-    source_params = dict(common, network=source_config["network"], _observation_contract=composers[0].contract)
-    target_params = team_params(**common, network=target_config["network"], actor_mode=actor_mode,
-                               _observation_contract=composers[1].contract)
-    if native_schedule:
-        target_params.update(lr_schedule="step", learning_rate_end=None,
-                             lr_scheduler_kwargs={"step_size": 1, "gamma": .5})
-    torch.manual_seed(101)
-    source = PPOPolicy(composers[0].obs_dim, *BOUNDS, source_params, training=True)
-    with torch.no_grad():
-        source.actor.log_std.copy_(torch.tensor([-.4, .3]))
-    source.set_training_progress(.8)
-    torch.manual_seed(202)
-    target = TorchRLMAPPOAgent(composers[1].obs_dim, 3, *BOUNDS, IDS, target_params)
-    torch.manual_seed(202)
-    control = MAPPOPolicy(composers[1].obs_dim, 3, *BOUNDS, IDS, target_params)
-    for key, value in control.critic.state_dict().items():
-        torch.testing.assert_close(value, target.critic.state_dict()[key], rtol=0, atol=0)
-    return source, target
 
 
 TRANSFER_ARCHITECTURES = [("mlp_base", "mlp"), ("mlp_base", "resmlp"),
@@ -679,7 +636,7 @@ def test_modular_transfer_preserves_distribution_weights_and_fresh_critic(preset
 
 @pytest.mark.parametrize("preset,head", TRANSFER_ARCHITECTURES[1:])
 def test_transferred_actor_and_new_neighbor_connections_learn_with_native_mappo(preset, head, tmp_path):
-    from test_torchrl_mappo import IDS, transition
+    from support.mappo import IDS, transition
 
     source, target = modular_transfer_pair(preset, head)
     path = tmp_path / "source.pt"
@@ -775,7 +732,6 @@ def test_modular_transfer_rejections_leave_all_destination_weights_unchanged(fie
     assert torch.equal(rng, torch.random.get_rng_state())
 
 
-
 def test_transfer_keeps_a_fresh_native_scheduler_and_optimizer(tmp_path):
     source, target = modular_transfer_pair(native_schedule=True)
     source.optimizer.zero_grad()
@@ -815,22 +771,6 @@ def test_evaluation_only_transfer_with_a_linear_schedule_needs_no_optimizer(tmp_
     for role in ("actor", "critic"):
         for key, value in getattr(source, role).state_dict().items():
             torch.testing.assert_close(value, getattr(destination, role).state_dict()[key], rtol=0, atol=0)
-
-
-def modular_lora_pair(preset="cnn1d_base", head="mlp", beams=108, *, mode="per_agent", train_log_std=True):
-    from agents.torchrl_mappo import TorchRLMAPPOAgent
-    from test_torchrl_mappo import BOUNDS, IDS, params
-
-    source, control = modular_transfer_pair(preset, head, beams=beams)
-    options = params(network=control.network_config, _observation_contract=control.observation_contract,
-        actor_mode="shared", learning_rate=.02, optimizer="adamw", optimizer_kwargs={"weight_decay": .2},
-        lora={"target": "actor_head", "mode": mode, "rank": 2, "alpha": 3.,
-              "train_log_std": train_log_std, "per_agent_log_std": mode == "per_agent"})
-    torch.manual_seed(202)
-    target = TorchRLMAPPOAgent(control.obs_dim, control.global_state_dim, *BOUNDS, IDS, options)
-    for name, value in control.critic.state_dict().items():
-        torch.testing.assert_close(value, target.critic.state_dict()[name], rtol=0, atol=0)
-    return source, target, options
 
 
 @pytest.mark.parametrize("preset,head", TRANSFER_ARCHITECTURES)
@@ -893,7 +833,7 @@ def test_modular_lora_initial_equivalence_freezing_and_accounting(preset, head, 
 
 @pytest.mark.parametrize("preset,head", TRANSFER_ARCHITECTURES)
 def test_modular_lora_learns_neighbors_without_changing_frozen_weights(preset, head, tmp_path):
-    from test_torchrl_mappo import IDS, transition
+    from support.mappo import IDS, transition
 
     source, target, _ = modular_lora_pair(preset, head)
     source_path = tmp_path / "source.pt"
@@ -952,7 +892,7 @@ def test_modular_lora_checkpoint_routing_pickle_and_historical_layout(preset, he
     import pickle
     from agents.common.checkpoints import evaluation_routing
     from agents.torchrl_mappo import TorchRLMAPPOAgent
-    from test_torchrl_mappo import BOUNDS, IDS
+    from support.mappo import BOUNDS, IDS
 
     source, target, options = modular_lora_pair(preset, head)
     path = tmp_path / "source.pt"
@@ -1025,7 +965,7 @@ def test_modular_lora_checkpoint_rejection_is_atomic(field, tmp_path):
 
 @pytest.mark.parametrize("preset", ["cnn1d_base", "rescnn1d_base"])
 def test_lora_rejects_pretrained_neighbor_branches_without_mutation(preset, tmp_path):
-    from test_torchrl_mappo import BOUNDS
+    from support.mappo import BOUNDS
 
     _, target, _ = modular_lora_pair(preset)
     source = PPOPolicy(target.obs_dim, *BOUNDS, {"network": target.network_config,
@@ -1040,7 +980,7 @@ def test_lora_rejects_pretrained_neighbor_branches_without_mutation(preset, tmp_
 
 def test_modular_lora_initialization_is_deterministic_across_trials(tmp_path):
     from agents.torchrl_mappo import TorchRLMAPPOAgent
-    from test_torchrl_mappo import BOUNDS, IDS
+    from support.mappo import BOUNDS, IDS
 
     source, original, options = modular_lora_pair("rescnn1d_base", "resmlp")
     source.save_checkpoint(tmp_path / "source.pt")
@@ -1082,7 +1022,7 @@ def test_recovery_preserves_launch_snapshots(tmp_path):
 @pytest.mark.parametrize("mode", ["shared", "independent"])
 def test_inference_exports_keep_actor_ownership_and_pin_references(tmp_path, mode):
     from agents.common.inference import export_inference, read_inference
-    from test_torchrl_mappo import IDS
+    from support.mappo import IDS
 
     _, trained = modular_transfer_pair(actor_mode=mode)
     _, restored = modular_transfer_pair(actor_mode=mode)

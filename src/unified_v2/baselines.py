@@ -1,11 +1,10 @@
 """Opt-in PPO comparison. The original 107-job graph remains readable by its workers."""
 
-import time
 import subprocess
 import json
 from pathlib import Path
 
-from unified_v2.state import REPO, digest, load, locked, read, write
+from unified_v2.state import REPO, digest, install_extension, join_extension, load, locked, read, write
 
 IDS = ('P1', 'P9', 'P10', 'P11', 'P12')
 STRICT = IDS[1:]
@@ -74,7 +73,7 @@ def install(root, apply):
             ['bash', 'scripts/hpc/runtime.sh', 'python', '-c', code, str(root)], cwd=REPO, text=True
         )
     )
-    from unified_v2.policy import verify_sources, history, FILE as POLICY
+    from unified_v2.policy import verify_sources
 
     with locked(root):
         plan, state = load(root)
@@ -91,35 +90,10 @@ def install(root, apply):
             expand(plan, state)
             return 'Already installed'
         if apply:
-            audit = history(plan, root / POLICY)
-            if not state['paused'] or not audit or any(audit[-1][k] != v for k, v in binding.items()):
-                raise ValueError('Pause submissions and bind this scheduler before installing')
-            if not path.exists():
-                write(path, spec, freeze=True)
-            state['baselines'] = dict(
-                sha256=digest(spec),
-                active=[],
-                jobs={
-                    i: dict(
-                        **j,
-                        output=str(root / i),
-                        attempts=[],
-                        completed_steps=0,
-                        state='planned',
-                        updated=time.time(),
-                    )
-                    for i, j in spec['jobs'].items()
-                },
-            )
+            state['baselines'] = install_extension(path, plan, state, spec)
             write(root / 'manifest.json', state)
-        return dict(
-            applied=apply,
-            jobs=list(spec['jobs']),
-            order=spec['curriculum']['fingerprint'],
-            gate=spec['curriculum']['gate'],
-            binding=binding,
-            sha256=digest(spec),
-        )
+        return dict(applied=apply, jobs=list(spec['jobs']), order=spec['curriculum']['fingerprint'],
+                    gate=spec['curriculum']['gate'], binding=binding, sha256=digest(spec))
 
 
 def expand(plan, state):
@@ -128,35 +102,16 @@ def expand(plan, state):
     if extra is None:
         return plan
     spec = read(Path(plan['root']) / FILE)
-    rows = extra['jobs']
-    if (
-        spec['parent'] != state['plan_sha256']
-        or digest(spec) != extra['sha256']
-        or (
-            spec['binding']['scheduler_repo'] != str(REPO)
-            and spec['binding'].get('scheduler_revision') != '88a64ca73b0344d7f82d38c8e07cce9625fa88b8'
-        )
-        or set(rows) != set(spec['jobs'])
-        or set(rows) & state['jobs'].keys()
-        or not set(extra['active']) <= rows.keys()
-        or any(rows[i].get(k) != v for i, j in spec['jobs'].items() for k, v in j.items())
-    ):
+    binding = spec['binding']
+    if (binding['scheduler_repo'] != str(REPO)
+            and binding.get('scheduler_revision') != '88a64ca73b0344d7f82d38c8e07cce9625fa88b8'):
         raise ValueError('Baseline extension identity mismatch')
-    state['jobs'].update(rows)
-    state['active'] = sorted(set(state['active']) | set(extra['active']))
+    join_extension(state, extra, spec)
     from unified_v2.heldout import expand as join
 
-    return join(
-        dict(
-            plan,
-            baseline_repo=spec['binding']['scheduler_repo'],
-            jobs={**plan['jobs'], **spec['jobs']},
-            curriculum=spec['curriculum'],
-            baseline_code=spec['code'],
-            baseline_ids=list(rows),
-        ),
-        state,
-    )
+    extended = dict(plan, baseline_repo=binding['scheduler_repo'], jobs={**plan['jobs'], **spec['jobs']},
+                    curriculum=spec['curriculum'], baseline_code=spec['code'], baseline_ids=list(extra['jobs']))
+    return join(extended, state)
 
 
 def save(root, state):

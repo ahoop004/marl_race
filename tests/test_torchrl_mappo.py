@@ -10,53 +10,12 @@ from torchrl.objectives.value import MultiAgentGAE
 from agents.common.mappo_policy import MAPPOPolicy
 from agents.torchrl_mappo import TorchRLMAPPOAgent
 from training.on_policy import OnPolicyTrainer as TorchRLMAPPOTrainer
-from test_race_task import ScriptedEnv, TickReward
-from test_torchrl_ppo import Capture
 from wrappers.actions.composer import ActionComposer
 from wrappers.observations.composer import ObservationComposer
 from wrappers.observations.ego import LidarComponent
-
-
-IDS = ["car_0", "car_1"]
-BOUNDS = (np.array([-1, 0], dtype=np.float32), np.array([1, 5], dtype=np.float32))
-
-
-def params(**extra):
-    return {"hidden_dims": [], "device": "cpu", "n_steps": 4,
-            "n_epochs": 1, "batch_size": 2, "critic_mode": "shared_team",
-            "reward_mode": "team_shared", "team_return_mode": "joint",
-            "gamma": 0.9, "gae_lambda": 1, **extra}
-
-
-def learner(**extra):
-    return TorchRLMAPPOAgent(1, 1, *BOUNDS, IDS, params(**extra))
-
-
-def transition(agent, ids, step, reward, terminal, next_state=None, observations=None):
-    from tensordict import TensorDict
-    observations = observations or {aid: np.full(agent.obs_dim, step, dtype=np.float32) for aid in ids}
-    output = agent.sample_batch(ids, observations)
-    n = len(IDS)
-    agents = TensorDict({
-        "observation": torch.zeros(n, agent.obs_dim), "action": torch.zeros(n, agent.action_dim),
-        "raw_action": torch.zeros(n, agent.action_dim), "raw_log_prob": torch.zeros(n),
-        "index": torch.arange(n), "active": torch.zeros(n, 1, dtype=torch.bool),
-    }, [n])
-    for aid in ids:
-        row = IDS.index(aid)
-        agents["observation"][row] = torch.tensor(observations[aid])
-        agents["action"][row] = torch.tensor(output.actions[aid])
-        agents["raw_action"][row] = torch.tensor(output.raw_actions[aid])
-        agents["raw_log_prob"][row] = output.log_probs[aid]
-        agents["active"][row] = True
-    return TensorDict({"agents": agents, "state": torch.full((agent.global_state_dim,), float(step)),
-        "next": TensorDict({
-            "state": torch.full((agent.global_state_dim,), float(step + 1 if next_state is None else next_state)),
-            "agents": TensorDict({"index": torch.arange(n)}, [n]),
-            "team_reward": torch.tensor([float(reward)]),
-            "learning": TensorDict({"done": torch.tensor([terminal]),
-                                    "terminated": torch.tensor([terminal])}, []),
-        }, [])}, [])
+from support.race_task import ScriptedEnv, TickReward
+from support.ppo import Capture
+from support.mappo import BOUNDS, IDS, learner, params, transition
 
 
 def test_native_team_gae_continues_retired_credit_and_filters_actor_padding(monkeypatch):
@@ -111,9 +70,10 @@ def test_pooled_completed_episodes_keep_separate_team_returns(monkeypatch):
                                torch.tensor([2.8, 2.8, 2., 2., 100., 100.]))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("frames_per_batch", [1, 16])
 def test_collection_accumulates_team_samples_across_races(frames_per_batch):
-    from test_native_torchrl_env import team_task
+    from support.environments import team_task
 
     task = team_task({3: ((), True, (), (*IDS, "car_2", "car_3"))})
     policy = TorchRLMAPPOAgent(1, task.state_space().shape[0], *BOUNDS, IDS,
@@ -127,6 +87,7 @@ def test_collection_accumulates_team_samples_across_races(frames_per_batch):
     assert len(hook.episodes) == 2
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("actor_mode", ["shared", "independent", "lora"])
 @pytest.mark.parametrize("learner_device,collection_device", [
     ("cpu", "cpu"), ("cuda:0", "cpu"), ("cuda:0", "cuda:1"),
@@ -138,7 +99,7 @@ def test_actor_routing_survives_collector_copy_and_weight_sync(
         if device.type == "cuda" and (not torch.cuda.is_available()
                                      or device.index >= torch.cuda.device_count()):
             pytest.skip(f"Requested CUDA hardware unavailable: {value}")
-    from test_native_torchrl_env import team_task
+    from support.environments import team_task
     from agents.common.ppo_policy import PPOPolicy
 
     task = team_task({3: ((), True, (), (*IDS, "car_2", "car_3"))})
@@ -223,6 +184,7 @@ def test_native_update_routes_actors_and_reloads_versioned_checkpoints(actor_mod
                                grouped["agents", "state_value"][:, :, 1])
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("target,samples,steps", [(4, [4, 2], [3, 6]), (5, [6], [6]), (8, [6], [6])])
 def test_native_training_preserves_team_rewards_and_fixed_only_continuation(target, samples, steps):
     class Core(ScriptedEnv):

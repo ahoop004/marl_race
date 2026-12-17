@@ -14,10 +14,10 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from test_ray_tune_trials import adapter
-from test_ray_tune_sweeps import tune  # shared mocked Ray domains; native Hydra validation is real
+from marl_race.experiments import ray_tune_trials as adapter
 from core.scenario import load_and_expand_scenario, ScenarioError
 from application.configuration import validate_experiment_scenario
+from support.ray_tune_sweeps import tune  # shared mocked Ray domains; native Hydra validation is real
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def submitter(env, *args):
 
 
 def test_pipeline_plan_separates_budgets_and_submits_held_dependency_chain(tmp_path, tune, monkeypatch):
-    import ppo_mappo_pipeline as pipeline
+    from marl_race.experiments import ppo_mappo_pipeline as pipeline
     monkeypatch.setitem(sys.modules, "ray", SimpleNamespace(tune=tune))
     root = tmp_path / "pipeline"
     value = pipeline.write_plan(root, "pipeline-test", 120000000, "revision")
@@ -84,7 +84,7 @@ def test_pipeline_plan_separates_budgets_and_submits_held_dependency_chain(tmp_p
     # model fixture. No collectors, environment steps or Ray cluster are started.
     from core.task_builder import create_race_task
     from training.algorithms import learner_params, create_learner
-    from ray_tune_sources import source_record
+    from marl_race.experiments.ray_tune_sources import source_record
     source_dir = root / "sources"
     source_dir.mkdir()
     source_config = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml",
@@ -142,7 +142,7 @@ def test_pipeline_plan_separates_budgets_and_submits_held_dependency_chain(tmp_p
 
 
 def test_local_pipeline_stage_requires_handoff_and_reuses_driver_state(tmp_path, monkeypatch, capsys):
-    import ppo_mappo_pipeline as pipeline
+    from marl_race.experiments import ppo_mappo_pipeline as pipeline
 
     root = tmp_path / "experiment"
     value = pipeline.write_plan(root, "local-stage", 120000000, "revision")
@@ -196,7 +196,7 @@ def test_local_pipeline_stage_requires_handoff_and_reuses_driver_state(tmp_path,
 
 
 def test_local_final_evaluation_keeps_receipts_across_execution_devices(tmp_path, monkeypatch):
-    import ppo_mappo_pipeline as pipeline
+    from marl_race.experiments import ppo_mappo_pipeline as pipeline
     from application import evaluate
 
     value = pipeline.write_plan(tmp_path / "pipeline", "eval-test", 120000000, "revision")
@@ -465,7 +465,7 @@ def test_collector_and_strong_profiles_pass_native_preflight_without_cluster_or_
 
 
 def test_configuration_defaults_optional_types_and_typo_rejection(tmp_path, tune, monkeypatch):
-    from test_ray_tune_sweeps import spec_file
+    from support.ray_tune_sweeps import spec_file
     for flag in ("measure_stages", "measure_services"):
         base = load_and_expand_scenario(adapter.SCENARIOS["ppo"])
         assert base["experiment"][flag] is False

@@ -1,59 +1,16 @@
 """Focused sweep planning, scheduling/restoration and native ranking checks."""
 from copy import deepcopy
-from itertools import product
 import json
 from pathlib import Path
 import sys
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from test_ray_tune_trials import adapter
-import ray_tune_sweeps as sweeps
-
-
-@pytest.fixture
-def tune(monkeypatch):
-    # Lightweight stand-ins exercise orchestration without installing Ray.
-    class Domain:
-        def __init__(self, kind, *values):
-            self.kind, self.values = kind, values
-
-        def sample(self, rng):
-            if self.kind == "choice":
-                values = self.values[0]
-                return values[int(rng.integers(len(values)))]
-            low, high = self.values
-            if self.kind == "randint":
-                return int(rng.integers(low, high))
-            if self.kind == "uniform":
-                return float(rng.uniform(low, high))
-            import numpy as np
-            return float(np.exp(rng.uniform(np.log(low), np.log(high))))
-
-    def variants(spec, random_state):
-        paths, options = [], []
-        for path, value in spec["config"].items():
-            paths.append(path)
-            options.append(value["grid_search"] if isinstance(value, dict) else [value.sample(random_state)])
-        for values in product(*options):
-            yield {}, {"config": dict(zip(paths, values))}
-
-    module = ModuleType("ray.tune.search.variant_generator")
-    module.generate_variants = variants
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    return SimpleNamespace(grid_search=lambda values: {"grid_search": values},
-                           **{kind: (lambda *v, kind=kind: Domain(kind, *v)) for kind in
-                              ("choice", "randint", "uniform", "loguniform")})
-
-
-def spec_file(tmp_path, **updates):
-    spec = yaml.safe_load((adapter.REPO / "scripts/sweeps/ppo_lr_smoke.yaml").read_text())
-    spec.update(updates)
-    path = tmp_path / "sweep.yaml"
-    path.write_text(yaml.safe_dump(spec))
-    return path
+from marl_race.experiments import ray_tune_trials as adapter
+from marl_race.experiments import ray_tune_sweeps as sweeps
+from support.ray_tune_sweeps import spec_file, tune
 
 
 def test_grid_and_replicates_distinguish_configurations(tmp_path, tune):
@@ -109,7 +66,7 @@ def test_invalid_specs_fail_before_ray(tmp_path, updates, match):
 @pytest.mark.parametrize("algorithm", ["ppo", "mappo"])
 def test_preflight_freezes_native_config_and_rejects_bad_paths_types_and_values(tmp_path, tune, algorithm):
     from core.scenario import load_and_expand_scenario
-    from test_ray_tune_trials import settings
+    from support.ray_tune_trials import settings
     spec = sweeps.read_spec(spec_file(tmp_path, seeds=[42, 43], algorithm=algorithm,
                                    scenario=adapter.SCENARIOS[algorithm]), adapter.REPO)
     spec["search"]["parameters"]["network.activation"] = {"type": "choice", "values": ["tanh"]}
@@ -192,6 +149,7 @@ def test_fifo_plan_concurrency_and_restore_without_resampling(tmp_path, tune, mo
     command = ["adapter", "--sweep-spec", str(path), "--root", str(root)]
     monkeypatch.setattr(sys, "argv", command)
     adapter.main()
+    assert initializations[0].pop("runtime_env") == {"env_vars": {"PYTHONPATH": str(adapter.REPO / "src")}}
     if address:
         assert initializations == [{"address": address, "logging_level": "ERROR"}]
     else:
@@ -237,7 +195,7 @@ def test_fifo_plan_concurrency_and_restore_without_resampling(tmp_path, tune, mo
 
 @pytest.mark.parametrize("algorithm", ["ppo", "mappo"])
 def test_ranking_uses_native_best_and_handles_missing_and_nonfinite_results(tmp_path, algorithm):
-    from test_torchrl_ppo import agent
+    from support.ppo import agent
     from training.hooks import EvaluationCheckpointHook as Hook
     from utils.torch_io import atomic_save
     from agents.common.checkpoints import read_checkpoint
@@ -335,7 +293,7 @@ def test_revision_guard_rejects_unrecorded_source(monkeypatch, status):
 
 
 def architecture_settings(tmp_path, tune, *, parameters=None, algorithm="ppo", fixed=(), **updates):
-    from test_ray_tune_trials import settings
+    from support.ray_tune_trials import settings
     spec = yaml.safe_load((adapter.REPO / "scripts/sweeps/architectures_cpu_smoke.yaml").read_text())
     spec.update(algorithm=algorithm, scenario=f"scenarios/{algorithm}_serial_profile.yaml", **updates)
     if parameters is not None:
@@ -424,7 +382,7 @@ def make_sources(tmp_path, presets, seeds=(7,)):
     from core.scenario import load_and_expand_scenario
     from core.task_builder import create_race_task
     from training.algorithms import learner_params, create_learner
-    from ray_tune_sources import source_record
+    from marl_race.experiments.ray_tune_sources import source_record
     records = []
     for preset in presets:
         for seed in seeds:
@@ -498,7 +456,7 @@ def test_manifest_missing_sources_are_actionable_and_seed_axes_independent(tmp_p
     with pytest.raises(ValueError, match="Missing verified PPO sources") as error:
         sweeps.preflight(cfg, adapter.trainer_command, adapter.REPO)
     assert "('mlp_base', 7)" in str(error.value) and "('cnn1d_base', 7)" in str(error.value)
-    from ray_tune_sources import verify_source
+    from marl_race.experiments.ray_tune_sources import verify_source
     Path(records[0]["checkpoint"]).unlink()
     with pytest.raises(ValueError, match="Missing PPO source"):
         verify_source(records[0])
@@ -518,7 +476,7 @@ def test_lora_target_hyperparameters_validated_before_workers(tmp_path, tune, fi
 def test_native_transfer_checks_complete_sources_and_destination_contracts(tmp_path, tune, incompatibility):
     from agents.common.checkpoints import read_checkpoint
     from utils.torch_io import atomic_save
-    from ray_tune_sources import source_record
+    from marl_race.experiments.ray_tune_sources import source_record
     manifest, records = make_sources(tmp_path, ["mlp_base"])
     source = Path(records[0]["checkpoint"])
     if incompatibility in {"critic_state", "actions"}:
@@ -592,7 +550,7 @@ def test_native_cpu_architecture_trial_checkpoint_ranking_and_recovery(tmp_path,
     assert ranked["ranked_trials"][0]["network_preset"] == preset
     assert ranked["ranked_trials"][0]["parameter_counts"]["learner_trainable"] > 0
     if algorithm == "ppo":
-        from ray_tune_sources import source_record, verify_source
+        from marl_race.experiments.ray_tune_sources import source_record, verify_source
         record = source_record(out / "best.pt", preset, 42)
         verify_source(record)
     identity = json.loads((out / "ray_trial.json").read_text())
@@ -659,7 +617,7 @@ def test_example_counts_and_preflight_only_leave_existing_experiments_untouched(
 
 
 def test_production_preflight_preserves_historical_training_and_fixed_1080_beams(tmp_path, tune):
-    from test_ray_tune_trials import settings
+    from support.ray_tune_trials import settings
     from core.scenario import load_and_expand_scenario
     spec = sweeps.read_spec(adapter.REPO / "scripts/sweeps/ppo_architectures.yaml", adapter.REPO)
     cfg = settings(tmp_path, "disabled")
@@ -685,7 +643,7 @@ def test_production_preflight_preserves_historical_training_and_fixed_1080_beams
     ("hierarchical_continual_d", (24, 8)),
 ])
 def test_continual_preflight_freezes_configured_collectors(tmp_path, tune, name, layout):
-    from test_ray_tune_trials import settings
+    from support.ray_tune_trials import settings
 
     spec = sweeps.read_spec(adapter.REPO / "scripts/sweeps" / f"{name}.yaml", adapter.REPO)
     cfg = settings(tmp_path, "disabled")
@@ -700,7 +658,7 @@ def test_continual_preflight_freezes_configured_collectors(tmp_path, tune, name,
 def test_categorical_controls_match_all_composition_sweeps(tmp_path, tune):
     from application.cli import apply_cli_overrides, parse_args
     from core.scenario import load_and_expand_scenario
-    from test_ray_tune_trials import settings
+    from support.ray_tune_trials import settings
 
     def resolve(name):
         spec = sweeps.read_spec(adapter.REPO / "scripts/sweeps" / f"{name}.yaml", adapter.REPO)
@@ -723,7 +681,7 @@ def test_categorical_controls_match_all_composition_sweeps(tmp_path, tune):
 
 
 def test_training_seed_override_namespaces_the_experiment(tmp_path, monkeypatch, capsys, tune):
-    from test_ray_tune_trials import settings
+    from support.ray_tune_trials import settings
 
     path = adapter.REPO / "scripts/sweeps/hierarchical_composition_b.yaml"
     monkeypatch.delenv("EXPERIMENT_ID", raising=False)

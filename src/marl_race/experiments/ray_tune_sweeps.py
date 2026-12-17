@@ -9,7 +9,7 @@ import re
 
 import yaml
 
-from ray_tune_sources import (NETWORKS, ADAPTATIONS, configuration_digest, read_sources, verify_source, inspect_model)
+from marl_race.experiments.ray_tune_sources import (NETWORKS, ADAPTATIONS, configuration_digest, read_sources, verify_source, inspect_model)
 from utils.artifacts import file_sha256, json_digest as digest
 
 COLLECTOR_SEARCH_PATHS = {"experiment.parallel_envs", "experiment.envs_per_worker"}
@@ -446,7 +446,7 @@ def preflight(settings, command_builder, repo):
     from training.configuration import PROFILING_DEFAULTS
     from omegaconf import OmegaConf
     from hydra.core.override_parser.overrides_parser import OverridesParser
-    from launch_experiment import batch_error, resolve_collectors
+    from marl_race.experiments.launch_experiment import batch_error, resolve_collectors
 
     inputs = Path(settings["root"]) / "sweep_inputs"
     if (Path(settings["root"]) / "experiment.json").exists():

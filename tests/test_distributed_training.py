@@ -12,10 +12,10 @@ from training.distributed import DistributedExecution, distributed_execution
 
 
 def _policy(mode, directory, **extra):
-    from test_torchrl_ppo import agent
-    from test_torchrl_mappo import learner
+    from support.ppo import agent
+    from support.mappo import learner
     from agents.common.ppo_policy import PPOPolicy
-    from test_torchrl_mappo import BOUNDS
+    from support.mappo import BOUNDS
     options = dict(hidden_dims=[4], n_steps=1, n_epochs=2, batch_size=64, **extra)
     if mode == "ppo":
         return agent(**options)
@@ -31,8 +31,8 @@ def _policy(mode, directory, **extra):
 
 
 def _fragments(policy, mode, rank, update):
-    from test_torchrl_ppo import rollout
-    from test_torchrl_mappo import transition, IDS
+    from support.ppo import rollout
+    from support.mappo import transition, IDS
     if rank == 1 and update == 0:
         return []
     if mode == "ppo":
@@ -126,6 +126,8 @@ def _numerical_worker(rank, size, rendezvous, directory):
         dist.destroy_process_group()
 
 
+@pytest.mark.multiprocessing
+@pytest.mark.slow
 @pytest.mark.parametrize("size", [1, 2])
 def test_ddp_matches_global_batch_for_ppo_and_all_mappo_actor_modes(size, tmp_path):
     mp.spawn(_numerical_worker, args=(size, f"file://{tmp_path / 'group'}", str(tmp_path)),
@@ -183,6 +185,7 @@ def test_process_group_is_destroyed_after_a_training_failure(monkeypatch):
     assert not initialized[0]
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable")
 def test_rank_local_cuda_rng_round_trip():
     from agents.common.checkpoints import capture_rng, restore_rng
@@ -280,6 +283,8 @@ def _collector_worker(rank, rendezvous, directory, backend):
         dist.destroy_process_group()
 
 
+@pytest.mark.multiprocessing
+@pytest.mark.slow
 @pytest.mark.parametrize("backend", ["centralized", "process"])
 def test_two_ranks_collect_update_checkpoint_and_resume_both_algorithms(tmp_path, backend):
     mp.spawn(_collector_worker, args=(f"file://{tmp_path / 'group'}", str(tmp_path), backend), nprocs=2, join=True)

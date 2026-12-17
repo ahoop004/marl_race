@@ -4,7 +4,7 @@ from itertools import groupby
 
 import numpy as np
 
-from hierarchical.reporting import ACTIVE_THRESHOLD
+from marl_race.analysis.statistics import ACTIVE_THRESHOLD
 from hierarchical.traversal import signed_delta
 
 

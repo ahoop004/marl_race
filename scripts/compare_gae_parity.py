@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -110,6 +109,7 @@ def new_handoff(streams, device):
     from tensordict.nn import TensorDictModule
     from torchrl.objectives.value import GAE
     from agents.torchrl_ppo import TorchRLPPOAgent
+    from agents.torchrl_rollouts import batch_gae, rollout_groups, transfer_rollout_group
     from training.on_policy import OnPolicyTrainer
     pending, originals = {}, []
     for environment, stream in enumerate(streams):
@@ -125,19 +125,29 @@ def new_handoff(streams, device):
     # Identity is a deterministic critic: supplied observations encode the fixed
     # predictions. This exercises TorchRL's real current/next value-network calls.
     value_network = TensorDictModule(torch.nn.Identity(), in_keys=["observation"], out_keys=["state_value"])
-    learner = SimpleNamespace(device=torch.device(device), _pending_batches=[], _pending_steps=0,
-        _pending_environment_steps=0, gae=GAE(gamma=.99, lmbda=.95, value_network=value_network,
-                                             average_gae=False, auto_reset_env=False))
-    for rollout in rollouts:
-        TorchRLPPOAgent._append_rollout(learner, rollout)
-    data = torch.cat(learner._pending_batches)
+    class Probe(TorchRLPPOAgent):
+        # Retain identifiers through GAE, before the learner drops non-optimizer fields.
+        _ROLLOUT_KEYS = TorchRLPPOAgent._ROLLOUT_KEYS + ("uid", ("next", "uid"))
+
+        def __init__(self):
+            self.device, self.hierarchical = torch.device(device), False
+            self.gae = GAE(gamma=.99, lmbda=.95, value_network=value_network,
+                           average_gae=False, auto_reset_env=False)
+
+    learner = Probe()
+    batches = []
+    for group in rollout_groups(learner, rollouts):
+        batch, _ = transfer_rollout_group(learner, group)
+        assert batch["agents", "active"].all()
+        batch_gae(learner, batch, len(group))
+        batches.append(batch.reshape(-1))
+    data = torch.cat(batches)
     original = torch.cat(originals)
-    torch.testing.assert_close(data["state_value"],original["state_value"],rtol=0,atol=0)
-    torch.testing.assert_close(data["next","state_value"],original["next","state_value"],rtol=0,atol=0)
-    for key in ("uid", "raw_action", "raw_log_prob", ("next", "uid"),
-                ("next", "agents", "observation"), ("next", "agents", "done")):
+    for key in ("state_value", ("next", "state_value"), "uid", "raw_action", "raw_log_prob", ("next", "uid")):
         torch.testing.assert_close(data[key], original[key], rtol=0, atol=0)
-    assert learner._pending_steps == learner._pending_environment_steps == len(original)
+    for key in ("observation", "done"):
+        torch.testing.assert_close(data["next", key], original["next", "agents", key].squeeze(-2), rtol=0, atol=0)
+    assert len(data) == len(original)
     assert torch.unique(data["uid"]).numel() == len(data)
     return data, len(rollouts)
 
@@ -154,7 +164,8 @@ def accounting():
     import torch
     from tensordict import TensorDict
     from training.on_policy import OnPolicyTrainer
-    layout = SimpleNamespace(parallel_envs=64, envs_per_worker=8)
+    layout = OnPolicyTrainer.__new__(OnPolicyTrainer)
+    layout.parallel_envs, layout.envs_per_worker, layout.total_envs = 64, 8, 512
     pending = {}
     # Exact HPC layout, but integer-only fixtures: zero initialized environments.
     for fragment in range(100):

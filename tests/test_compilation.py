@@ -3,12 +3,16 @@ from copy import deepcopy
 import pickle
 
 import pytest
+
 import torch
 
 from agents.common.compilation import resolve_compile_config, _CompiledCall
 from agents.common.ppo_policy import PPOPolicy
-from test_torchrl_ppo import agent, rollout
-from test_torchrl_mappo import learner, transition, IDS, BOUNDS
+from support.ppo import agent, rollout
+from support.mappo import learner, transition, IDS, BOUNDS
+
+
+pytestmark = pytest.mark.compilation
 
 OPTIONS = dict(actor=True, critic=True, backend="aot_eager")
 
@@ -133,6 +137,8 @@ def test_inductor_forward_backward_and_output_lifetime(device):
         torch.testing.assert_close(output.detach(), snapshot, rtol=0, atol=0)
 
 
+@pytest.mark.multiprocessing
+@pytest.mark.slow
 @pytest.mark.parametrize("algorithm", ["ppo", "mappo"])
 @pytest.mark.parametrize("backend", ["process", "centralized"])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
@@ -141,7 +147,7 @@ def test_compiled_collectors_sync_and_reload(algorithm, backend, device, tmp_pat
         pytest.skip("CUDA hardware unavailable")
     import training.algorithms as algorithms
     from training.on_policy import OnPolicyTrainer
-    from test_on_policy_pipeline import test_collection_devices_sync_batches_and_checkpoint_loading
+    from support.collectors import check_collection_devices
     original_params = algorithms.learner_params
     monkeypatch.setattr(algorithms, "learner_params", lambda *args, **kwargs: {
         **original_params(*args, **kwargs), "compile_networks": OPTIONS})
@@ -152,7 +158,7 @@ def test_compiled_collectors_sync_and_reload(algorithm, backend, device, tmp_pat
         seen.append(result)
         return result
     monkeypatch.setattr(OnPolicyTrainer, "performance_metrics", metrics)
-    test_collection_devices_sync_batches_and_checkpoint_loading(
+    check_collection_devices(
         algorithm, device, "cpu", 2, 2, backend, tmp_path, monkeypatch)
     result = seen[-1]
     if backend == "process":
@@ -166,7 +172,7 @@ def test_compiled_collectors_sync_and_reload(algorithm, backend, device, tmp_pat
 
 def test_modular_residual_head_lora_compilation_matches_eager(tmp_path):
     from agents.common.compilation import configure_compilation
-    from test_checkpoints import modular_lora_pair
+    from support.checkpoints import modular_lora_pair
 
     source, eager, _ = modular_lora_pair("rescnn1d_base", "resmlp")
     source.save_checkpoint(tmp_path / "source.pt")

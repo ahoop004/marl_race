@@ -2,6 +2,16 @@
 
 Reinforcement learning experiments for racing.
 
+See the [workflow inventory and offline reports](reports/training_outputs.md#experiment-and-replay-inventory)
+for launch commands, replay inputs and statistical comparisons.
+
+For fast local feedback, use the first command. The second runs the full suite.
+
+```bash
+python3 -m pytest -q -m 'not slow and not multiprocessing and not gpu and not compilation'
+python3 -m pytest -q -rs
+```
+
 Physics baseline for the F0–F2 geometry correction: `origin/multiNode` at
 `7d65c76fadff9081ce59c4a42c7400b892adc92e`. The default
 `combined_slip_st` v2 / MF6.1 vehicle uses RK4 with 0.0025 s maximum substeps

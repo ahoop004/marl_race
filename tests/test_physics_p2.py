@@ -57,7 +57,7 @@ def test_matched_replay_and_detail_preserve_full_outputs(map_id):
 
 @pytest.mark.parametrize("finish_x", [2.05, 2.3])
 def test_finish_root_counts_preserve_finish_collision_chronology(tmp_path, finish_x):
-    from test_swept_collision import finish_env
+    from support.swept_collision import finish_env
     params = yaml.safe_load((ROOT / "configs/vehicle/combined_slip.yaml").read_text())
     results = []
     for enabled in (False, True):

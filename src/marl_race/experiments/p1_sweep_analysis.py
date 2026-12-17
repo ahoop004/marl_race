@@ -1,10 +1,10 @@
 """Offline, step-based P1 scoring. No Ray cluster, simulator or W&B connection."""
 from collections import Counter, defaultdict
-import csv
 import json
 import math
 from statistics import mean
 
+from marl_race.analysis.tables import table
 from utils.artifacts import atomic_json
 
 FIELDS = ("environment_steps", "policy_version", "snapshot_sha256", "clean_completion_rate",
@@ -121,15 +121,7 @@ def rank(results, domains):
                   -r["final_completion"], r["final_lap_s"] or math.inf, r["configuration_id"]))
 
 
-def table(path, rows):
-    with path.open("w", newline="") as stream:
-        if rows:
-            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
-            writer.writeheader()
-            writer.writerows(rows)
-
-
-def analyze(directory, plan):
+def analyze(directory, plan, *, figures=False):
     out = directory / "analysis"
     out.mkdir(exist_ok=True)
     results, curves, statuses = collect(directory, plan)
@@ -165,14 +157,13 @@ def analyze(directory, plan):
              mean_training_wall_s=mean(r["training_wall_s"] for r in group),
              mean_evaluation_wall_s=mean(r["evaluation_wall_s"] for r in group))
         for (profile, cpu, gpu), group in hardware.items()])
-    if results:
+    if figures and results:
         plot(out, results, curves, ranked, distribution)
 
 
 def plot(out, results, curves, ranked, distribution):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    from hierarchical.figures import plt, save
+
     fig, axes = plt.subplots(4, 2, figsize=(15, 16), layout="constrained")
     completion, progress, auc, convergence, lap, delta, throughput, wall = axes.flat
     for r in results:
@@ -202,8 +193,7 @@ def plot(out, results, curves, ranked, distribution):
         ax.set(title=title, xlabel=label)
         ax.grid(alpha=.2)
     fig.suptitle("P1   •   Main in blue, GPU in orange   •   Controls dashed, starred or dark in rankings")
-    fig.savefig(out / "performance.svg")
-    plt.close(fig)
+    save(fig, out, "performance")
     fig, axes = plt.subplots(2, 4, figsize=(15, 6), layout="constrained")
     for ax, key in zip(axes.flat, dict.fromkeys(r["parameter"] for r in distribution)):
         rows = [r for r in distribution if r["parameter"] == key]
@@ -211,5 +201,4 @@ def plot(out, results, curves, ranked, distribution):
         ax.set_title(key)
     axes.flat[-1].axis("off")
     fig.suptitle("Top candidate counts by hyperparameter")
-    fig.savefig(out / "parameters.svg")
-    plt.close(fig)
+    save(fig, out, "parameters")

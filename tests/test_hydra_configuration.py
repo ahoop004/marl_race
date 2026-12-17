@@ -26,7 +26,7 @@ def test_historical_reproduction_configuration_tasks_and_lr_horizon():
     from loggers.metric_policy import MetricPolicy
     from application.checkpoints import validate_resume_experiment
     from core.provenance import collect_map_protocols
-    from test_torchrl_ppo import agent
+    from support.ppo import agent
 
     config = load_and_expand_scenario(REPRODUCTION, overrides=["reward=solo_completion_historical"])
     validate_experiment_scenario(config)

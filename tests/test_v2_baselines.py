@@ -2,11 +2,11 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from test_unified_v2 import plan  # noqa: F401
 from unified_v2 import baselines as b
 from unified_v2 import controller as ctl
 from unified_v2.plan import scenario
 from unified_v2.state import digest, load, write, REPO
+from support.unified_v2 import plan  # noqa: F401
 
 
 def test_comparison(plan, tmp_path):

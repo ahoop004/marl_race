@@ -11,7 +11,7 @@ from agents.common.ppo_policy import PPOPolicy
 from core.scenario import load_and_expand_scenario
 from application.configuration import validate_experiment_scenario
 from training.hooks import CheckpointHook
-from test_torchrl_ppo import agent, rollout, trainer, Capture
+from support.ppo import agent, rollout, trainer, Capture
 
 
 LORA = {"mode": "shared", "rank": 1, "alpha": 1., "train_log_std": True}
@@ -95,6 +95,7 @@ def test_ppo_lora_evaluation_and_actor_only_extraction_roundtrip(tmp_path):
             "_action_contract": learner.action_contract, "_physics_contract": learner.physics_contract}, "policy")
 
 
+@pytest.mark.slow
 def test_ppo_lora_resume_restores_optimizer_scheduler_and_continues(tmp_path):
     source = agent(hidden_dims=[8])
     path = tmp_path / "source.pt"

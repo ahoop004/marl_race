@@ -124,7 +124,7 @@ def benchmark(plan, jobs, job, profile):
 
 
 def execute(root, name, token):
-    from launch_experiment import source_code_sha256
+    from marl_race.experiments.launch_experiment import source_code_sha256
 
     from unified_v2.baselines import expand
     from unified_v2.policy import evaluator_hash, execution_repo

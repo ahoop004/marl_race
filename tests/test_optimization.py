@@ -18,10 +18,10 @@ from application.configuration import validate_experiment_scenario
 from core.provenance import collect_map_protocols
 from core.scenario import ScenarioError, load_and_expand_scenario
 from loggers.wandb_logger import WandbLogger
-from test_torchrl_ppo import agent, rollout, trainer, Capture
-from test_torchrl_mappo import learner, transition, IDS
 from training.algorithms import resolve_training_params
 from training.hooks import CheckpointHook, WandbHook
+from support.ppo import agent, rollout, trainer, Capture
+from support.mappo import learner, transition, IDS
 
 
 def batch(policy):
@@ -233,6 +233,7 @@ class Stop(Capture):
         self.should_stop = True
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("optimizer,schedule,kwargs", [
     ("adam", "cosine", {}), ("adamw", "step", {"step_size": 1, "gamma": 0.8}),
     ("sgd", "exponential", {"gamma": 0.8}), ("rmsprop", "linear", {}),
@@ -268,6 +269,7 @@ def test_resume_restores_optimizer_lr_and_native_scheduler(tmp_path, optimizer, 
         assert [m["train/learning_rate"] for m in capture.updates] == pytest.approx([8e-4, 6.4e-4])
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("changed", [
     {"optimizer": "adamw"}, {"optimizer_kwargs": {"eps": 1e-6}},
     {"lr_schedule": "cosine"}, {"critic_loss": "l1"},
@@ -285,6 +287,7 @@ def test_resume_rejects_changed_optimization_before_loading_models(tmp_path, cha
         torch.testing.assert_close(value, before[key], rtol=0, atol=0)
 
 
+@pytest.mark.slow
 def test_legacy_contract_and_application_configuration_resume_unambiguously(tmp_path):
     original, _ = trainer(Stop(False), lr_schedule="linear", learning_rate_end=1e-4)
     original.hooks.append(CheckpointHook(original.agent, tmp_path, save_every_steps=4))
@@ -308,6 +311,7 @@ def test_legacy_contract_and_application_configuration_resume_unambiguously(tmp_
     validate_resume_experiment(metadata, scenario)
 
 
+@pytest.mark.slow
 def test_resume_rejects_training_budget_changes_and_partial_contracts(tmp_path):
     original, _ = trainer(Stop(False), lr_schedule="step", lr_scheduler_kwargs={"step_size": 2})
     original.hooks.append(CheckpointHook(original.agent, tmp_path, save_every_steps=4))
@@ -332,13 +336,14 @@ def test_resume_rejects_training_budget_changes_and_partial_contracts(tmp_path):
             agent(**options).resume_training(broken)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("mode", ["shared", "independent", "lora"])
 @pytest.mark.parametrize("schedule", ["cosine", "step"])
 def test_mappo_adamw_resume_and_lora_trainable_parameter_ownership(tmp_path, mode, schedule):
     from agents.common.ppo_policy import PPOPolicy
     from agents.torchrl_mappo import TorchRLMAPPOAgent
-    from test_native_torchrl_env import team_task
-    from test_torchrl_mappo import params, BOUNDS
+    from support.environments import team_task
+    from support.mappo import params, BOUNDS
     from training.on_policy import OnPolicyTrainer
 
     options = params(hidden_dims=[4], n_steps=2, optimizer="adamw", critic_loss="smooth_l1",
@@ -380,6 +385,8 @@ def test_mappo_adamw_resume_and_lora_trainable_parameter_ownership(tmp_path, mod
             torch.testing.assert_close(value, base[key], rtol=0, atol=0)
 
 
+@pytest.mark.multiprocessing
+@pytest.mark.slow
 @pytest.mark.parametrize("algorithm", ["ppo", "mappo"])
 @pytest.mark.parametrize("collection_backend", ["process", "centralized"])
 def test_short_grouped_collector_cosine_training(algorithm, collection_backend):

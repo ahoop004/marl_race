@@ -5,6 +5,28 @@ Paths are relative to a run unless a separate evaluation directory is named.
 Training updates, checkpoint boundaries and completed evaluations have different
 clocks. Changing `logging.every_updates` must leave the latter two intact.
 
+## Experiment and replay inventory
+
+Run the Python entry points below from the repository. They use the editable
+project and its scenario, map and checkpoint files. Ray commands need the
+`hpc` extra and shared paths on every node. Figures and LaTeX use the `analysis` extra.
+The [scheduler guide](../scripts/hpc/unified_v2.md) covers live Slurm actions.
+
+| Workflow | Command under `scripts/` | Inputs and dependencies | Persistent outputs |
+| --- | --- | --- | --- |
+| Native | `launch_experiment.py --scenario FILE --root DIR --plan` | Hydra work items, resource layout and optional source checkpoint | Preview only. Launch without `--plan` writes the manifest, frozen configuration, training logs and checkpoints. |
+| Ray Tune | `ray_tune_trials.py --sweep-spec FILE --preflight-only` | Sweep YAML, optional PPO source records, Ray search domains | Preflight uses temporary storage. A launch freezes `experiment.json`, per-trial identity and attempts, native checkpoints, results and ranking. Use the same revision and `--restore` for recovery. |
+| PPO to MAPPO | `ppo_mappo_pipeline.py --create --pipeline-id ID --root DIR`, then `--run --root DIR --stage STAGE` | Ray, PPO and MAPPO specs, selected PPO weights, team and solo final protocols | `pipeline.json`, verified sources, stage receipts, selection summary and final reports |
+| P1 | `p1_sweep.py generate --root DIR --stage A` | `sweeps/p1_hparams.yaml`, Ray sampling, native trials | Stage manifest, trial status and validation history. Use `analyze` for ranking and `--figures` for plots. |
+| Factorial | `p1_factorial.py generate --root DIR --stage A` | `sweeps/p1_factorial_v2.yaml`, allocation profile and explicit Stage A selection for follow-up | Manifest, matrix, checkpoints, validation curves and requested factorial analysis |
+| Phase 2 | `phase2.py pin --source PATH --root DIR`, then `bank` and `check` with that root | Absolute selected P0 checkpoint and completed specialist runs, PyTorch | Pinned source, `bank-v1/bank.yaml` and hash manifest |
+| Unified V2 | `pipeline.py export --root DIR --stage-a PATH --winner ID`, then `generate`, `validate`, `status` or `analyze` | Explicit Stage A preset, unified YAML, pinned checkout and worker runtime. Host commands use the standard library. | Plan, state, receipts, attempt telemetry, evaluation shards and optional derived reports |
+| Historical replay | `benchmark_collection.py --matrix final`, `benchmark_physics.py --output DIR`, `evaluation_scaling.py inspect` | Original scenario, policy or checkpoint, collector layout and the matching revision | Timing matrices, profiles and numerical traces. Keep the O7 and P2 benchmarks, physics replay and parity scripts for the matching reference artifacts. |
+
+The launchers delegate to `marl_race.experiments`. Keep frozen campaigns on
+their recorded source and scheduler revisions. Recovery verifies the recorded
+hashes. Offline analysis reads stored results and does not re-run policies.
+
 ## One update
 
 `application/training_setup.py` assembles the learner, provenance and output
@@ -87,19 +109,48 @@ source identity and any backbone identity for analysis.
 
 `application/evaluate.py` resolves the requested actor or checkpoint and
 disjoint final seeds. It writes `resolved_config.yaml` in the evaluation folder,
-then atomically publishes `evaluation_report.json` after all trials. The report
-repeats outcomes in summary, per-map and per-episode form. Keep checkpoint hash,
-actor and adapter identity, provenance, protocol, horizon, seed order, map,
-spawn, episode ID, race and agent facts and team outcomes. The PPO/MAPPO
-pipeline checks these against the expected unit and a hashed completion receipt.
-Final results never enter the training selection journal.
+then atomically publishes `evaluation_report.json` after all trials. The final report links race outcomes to agent rows through the episode ID and
+to a fixed lineup through its hash. `utils.artifacts.evaluation_rows` validates
+those joins and accepts historical nested reports. Keep checkpoint identity,
+actor and adapter provenance, protocol, seed order, map and start data with
+the results. The PPO to MAPPO pipeline checks the expected unit and a hashed
+completion receipt. Final results stay outside the training selection journal.
 
-With traces enabled, `training/routing_export.py` writes a routing summary and
-available decision and execution files per episode under `routing/<id>/`, using
-Parquet or gzipped JSONL. `hierarchical/reporting.py` accepts nested or direct
-race records and can reconstruct trajectories from the summary. The benchmark
-also writes trial reports, including skipped conditions. `unified_v2/heldout.py`
-checks trial and policy identity and reads trace links to produce `episodes.jsonl`
-and `routing.jsonl.gz`. Keep source hashes and trial links for verification,
-uploads and offline tables. Derived CSVs and figures in hierarchical and V2
-analysis overlap and can be rebuilt separately.
+Optional traces use shared Parquet or compressed JSONL parts and per-episode
+summary links. Preserve the routing directory when copying reports. Held-out
+jobs retain `episodes.jsonl`, source hashes and trial links. The held-out
+report validates coverage and publishes `sources.json`. Routing tables can
+be rebuilt from the original shards, including runs with older per-episode
+trace files.
+
+## Offline reports
+
+Run from an editable installation or set `PYTHONPATH=src`. Use separate
+destinations for different requests.
+
+```bash
+python -m hierarchical.analysis "$RESULTS" --output "$REPORT"
+python -m hierarchical.analysis "$RESULTS" --output "$DETAIL" --tables --geometry --figures
+python -m unified_v2.heldout "$SOURCES" --output "$COMPARISON" --pair L1 P0 --confidence .95 --bootstrap 2000
+python -m hierarchical.reporting "$EVALUATION" --output "$ROUTING" --figures
+```
+
+The first command and `scripts/pipeline.py analyze --root DIR` default to
+`summary.zip` with compact summary tables. Request `--tables` for individual
+CSVs, `--figures` for SVG or `--latex` for summary tables. Geometry overlays
+use matching map sidecars. Hierarchical reporting exports routing CSVs and
+accepts `--multi-seed` for continual or Ray results.
+
+Both comparison commands accept repeated `--pair A B`, `--reference B`
+or `--group A B C`. Use the policy names in the summary. The held-out input
+is the path to `sources.json`. Differences are A minus B in the original
+units. Match evaluation seeds, starts and protocols within a training seed.
+`trials_a`, `trials_b` and `matched` show coverage. `eligible` counts
+nonmissing paired outcomes, so lap times include only common successes.
+Failed attempts remain in completion rates. A team contributes one value
+per race. Weight maps equally within a seed, then use independent seed
+means for uncertainty or map means for a single seed. Intervals are absent
+with fewer than two units. The default is a two-sided 95% t interval.
+`--bootstrap N` resamples the same units with a fixed RNG and
+`--bonferroni` adjusts coverage across requested pairs within each metric
+and stratum. Read CSV floats with round-trip precision.

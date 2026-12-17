@@ -1,13 +1,10 @@
 """Small P1 selection checks. No training, remote services or Slurm."""
 import json
 from multiprocessing import active_children
-from pathlib import Path
-import sys
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
-import evaluation_scaling as scaling
+from marl_race.experiments import evaluation_scaling as scaling
 from training.evaluation_config import evaluation_workers
 
 
@@ -40,6 +37,7 @@ def test_summary_and_equivalence():
     assert len(list(scaling.differences([1, 1.0], [True, 1.1]))) == 2
 
 
+@pytest.mark.multiprocessing
 def test_persistent_selection_and_failure(tmp_path):
     from agents.common.checkpoints import save_checkpoint
     from core.task_builder import create_race_task

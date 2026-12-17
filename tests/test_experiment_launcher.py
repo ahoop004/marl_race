@@ -1,18 +1,14 @@
 """Focused launch checks: real Hydra resolution, fake training, no Slurm submission."""
 from argparse import Namespace
 from copy import deepcopy
-import importlib.util
 import json
 import os
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
 
-spec = importlib.util.spec_from_file_location("launch_experiment", Path(__file__).parents[1] / "scripts/launch_experiment.py")
-launch = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(launch)
+from marl_race.experiments import launch_experiment as launch
 
 
 def arguments(root, **kwargs):
@@ -206,7 +202,7 @@ def test_task_gpu_visibility_is_relative_and_preserved(family_configs, monkeypat
 
 def test_cpu_preflight_assigns_one_family_per_node(tmp_path, monkeypatch, capsys):
     import torch
-    from test_torchrl_ppo import agent
+    from support.ppo import agent
 
     root = tmp_path / "run"
     root.mkdir()
