@@ -1,0 +1,22 @@
+# @package _global_
+defaults:
+- mappo_serial_profile
+- _self_
+experiment:
+  name: parallel_example
+  total_steps: 8
+environment:
+  max_steps: 4
+algorithm:
+  params:
+    n_steps: 4
+    frames_per_batch: 4
+    batch_size: 4
+    n_epochs: 1
+launch:
+  work_items:
+    first: [experiment.seed=1]
+    second: [experiment.seed=2]
+    third: [experiment.seed=3]
+  depends:
+    third: [first, second]

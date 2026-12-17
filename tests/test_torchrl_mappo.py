@@ -253,7 +253,7 @@ def test_ppo_transfer_extends_inputs_keeps_fresh_critic_and_updates(actor_mode, 
     from agents.common.ppo_policy import PPOPolicy
     from core.scenario import load_and_expand_scenario
 
-    directory = Path(__file__).resolve().parents[1] / "scenarios"
+    directory = Path(__file__).resolve().parents[1] / "configs" / "scenarios"
     contracts = []
     for name in ("ppo_lap_completion_pretrain", "mappo_2v2_completion_scratch"):
         scenario = load_and_expand_scenario(str(directory / f"{name}.yaml"))

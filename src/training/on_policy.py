@@ -207,7 +207,7 @@ class OnPolicyTrainer(TrainingProfile):
         return metrics
 
     def checkpoint_state(self):
-        """Recovery at a completed update. Unified workers reconstruct partial races.
+        """Recovery at a completed update. Recoverable workers reconstruct partial races.
 
         Historical protocols discard partial episodes and restart at recovery_seed.
         """
@@ -232,7 +232,7 @@ class OnPolicyTrainer(TrainingProfile):
                 **({"boundary": WORKER_RESUME_BOUNDARY, "workers": self.worker_states, "exposure": dict(self.exposure),
                     "policy_starts": self._worker_policy_starts,
                     "recovery": {"discard_partial_episode": False, "environment_schedules": "restore"}}
-                   if self.scenario and self.scenario.get("protocol") == "ppo-unified-v1" else {}),
+                   if self.scenario and self.scenario.get("experiment", {}).get("restore_workers", False) else {}),
                 **({"distributed": self._distributed_checkpoint} if self.distributed else {})}
 
     def restore_training_state(self, state):
@@ -301,7 +301,7 @@ class OnPolicyTrainer(TrainingProfile):
         from training.process_collection import RaceEnvFactory
         seed = (self._resume_state["recovery_seed"] if self._resume_state is not None
                 else self.scenario["experiment"].get("seed"))
-        if self.scenario.get("protocol") == "ppo-unified-v1":
+        if self.scenario.get("experiment", {}).get("restore_workers", False):
             seed = self.scenario["experiment"]["seed"]
         # A missing seed still gets a reproducible worker schedule for this run.
         seed = 0 if seed is None else seed
@@ -545,11 +545,11 @@ class OnPolicyTrainer(TrainingProfile):
                 if self.exposure:
                     if len(self.worker_states) != self.parallel_envs or sum(
                             v for (_, key), v in self.exposure.items() if key == "steps") != self.collected_steps:
-                        raise RuntimeError("Incomplete unified worker recovery or exposure accounting")
-                    from training.race_reporting import unified_metrics
+                        raise RuntimeError("Incomplete worker recovery or exposure accounting")
+                    from training.race_reporting import map_metrics
                     policy = self.reports.logging
                     if policy is None or policy.aggregate:
-                        updated.update(unified_metrics(self.scenario["maps"]["train"], self.exposure, self.finished_races))
+                        updated.update(map_metrics(self.scenario["maps"]["train"], self.exposure, self.finished_races))
                     self.finished_races.clear()
                 self._updates += 1
                 self._optimizer_steps += int(updated["train/optimizer_steps"])

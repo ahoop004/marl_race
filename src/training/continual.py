@@ -12,11 +12,10 @@ import tempfile
 import time
 
 import torch
-import yaml
 
 from agents.common.checkpoints import capture_rng, checkpoint_sha256, restore_rng
-from core.configuration import CONFIG_ROOT, source_path
-from core.map_selection import resolve_bundle_yaml
+from core.configuration import source_path
+from core.map_selection import manifest_rows, resolve_bundle_yaml, specialist_rows, split_maps
 from core.provenance import collect_map_protocols
 from core.task_builder import create_race_task
 from training.algorithms import check_evaluation_spec
@@ -25,7 +24,6 @@ from training.runtime import preserve_random_state
 from training.selection import BackgroundSelectionEvaluator, _evaluate_and_save, create_selection_evaluator
 from utils.artifacts import atomic_json
 
-FAMILIES = ("straight", "sweeper", "hairpin", "chicane", "s_curve")
 SCORES = ("clean_completion_rate", "earned_normalized_progress")
 HIERARCHICAL_SCORES = (*SCORES, "mean_net_progress", "mean_return_ll_undiscounted", "mean_speed")
 
@@ -135,8 +133,8 @@ class ContinualHook(TrainingHook):
         else:
             self.families = list(config["families"])
             if (not self.families or len(set(self.families)) != len(self.families)
-                    or not set(self.families) <= set(FAMILIES)):
-                raise ValueError("continual.families must contain distinct known families")
+                    or not all(isinstance(f, str) and f for f in self.families)):
+                raise ValueError("continual.families must contain distinct family names")
         stop_override = os.environ.get("CONTINUAL_STOP_AFTER_TASK")
         if stop_override is not None and not stop_override.isdecimal():
             raise ValueError("CONTINUAL_STOP_AFTER_TASK must be a positive task number")
@@ -149,7 +147,7 @@ class ContinualHook(TrainingHook):
                 raise ValueError(f"continual.{key} must be a positive integer")
         self.budget, self.cadence = config["steps_per_task"], config["evaluate_every_steps"]
         if scenario["algorithm"]["name"] != "ppo" or scenario["experiment"].get("distributed"):
-            raise ValueError("Phase 1 continual learning requires single-process PPO (one GPU per run)")
+            raise ValueError("Continual learning requires single-process PPO (one GPU per run)")
         if scenario["experiment"].get("total_steps") != self.budget * len(self.families):
             raise ValueError("experiment.total_steps must equal the task count times continual.steps_per_task")
         if scenario.get("evaluation", {}).get("enabled"):
@@ -164,8 +162,8 @@ class ContinualHook(TrainingHook):
             raise ValueError("Continual PPO requires a fresh hierarchical selector or pretrained conventional PPO")
         self.scores = HIERARCHICAL_SCORES if hierarchical else SCORES
         lora = params.get("lora")
-        if lora and (lora["rank"] != 4 or lora["mode"] != "shared"):
-            raise ValueError("Phase 1 requires one shared rank-4 adapter")
+        if lora and lora["mode"] != "shared":
+            raise ValueError("Continual PPO requires one shared adapter")
         self.thresholds = config.get("thresholds", {})
         if set(self.thresholds) - set(SCORES):
             raise ValueError(f"continual.thresholds accepts {SCORES}")
@@ -173,24 +171,29 @@ class ContinualHook(TrainingHook):
             if not isinstance(values, list) or any(type(v) not in (int, float)
                     or not math.isfinite(v) or not 0 <= v <= 1 for v in values):
                 raise ValueError("Adaptation thresholds must be lists of finite numbers in [0,1]")
-        if not self.explicit_tasks:
+        if self.explicit_tasks:
+            composites = list(scenario["maps"]["selection"])
+        else:
+            rows = manifest_rows(Path(scenario["environment"]["map_dir"]), scenario["maps"])
             for family in self.families:
-                maps = yaml.safe_load((CONFIG_ROOT / "maps" / f"generated_{family}.yaml").read_text())
-                if len(maps["train"]) != 4 or len(maps["selection"]) != 1:
-                    raise ValueError(f"Expected four training and one validation map for {family}")
+                maps = split_maps(specialist_rows(rows, family))
+                if not maps["train"] or len(maps["selection"]) != 1:
+                    raise ValueError(f"Expected training maps and one validation map for {family}")
+                if not set(maps["train"]) <= set(scenario["maps"]["train"]):
+                    raise ValueError(f"Family {family} is outside the configured training split")
                 self.tasks.append(dict(family=family, train=maps["train"], validation=maps["selection"][0]))
-        composites = (list(scenario["maps"]["selection"]) if self.explicit_tasks else
-                      [m for m in scenario["maps"]["selection"] if "/validation_composite_" in m])
-        if not self.explicit_tasks and len(composites) != 3:
-            raise ValueError("Continual evaluation requires the three validation composite maps")
-        if self.explicit_tasks and set(composites) & set(scenario["maps"]["final_test"]):
+            composites = [r["map"] for r in rows if r["generation_mode"] == "composite"
+                          and r["split"] == "validation" and r["map"] in scenario["maps"]["selection"]]
+            if not composites:
+                raise ValueError("Continual evaluation requires composite validation maps")
+        if set(composites) & set(scenario["maps"]["final_test"]):
             raise ValueError("Routine continual validation cannot include final-test maps")
         self.validation = {t["family"]: t["validation"] for t in self.tasks}
         prefix = "validation" if self.explicit_tasks else "composite"
         if self.explicit_tasks and any(f"{prefix}_{i + 1}" in self.validation for i in range(len(composites))):
             raise ValueError("Continual task names conflict with generated validation labels")
         self.validation.update({f"{prefix}_{i + 1}": m for i, m in enumerate(composites)})
-        if not self.explicit_tasks and any("/validation_" not in m for m in self.validation.values()):
+        if not self.explicit_tasks and not set(self.validation.values()) <= set(scenario["maps"]["selection"]):
             raise ValueError("Routine continual evaluation must use validation maps only")
         self.composites = [f"{prefix}_{i + 1}" for i in range(len(composites))]
         self.map_provenance = None

@@ -10,9 +10,10 @@ from training.continual import SCORES
 from training.curriculum import CurriculumHook
 
 
-@pytest.mark.parametrize("scenario,rehearsal", [(9, 0.), (10, .2)])
-def test_strict_mastery(scenario, rehearsal, tmp_path):
-    cfg = load_and_expand_scenario(f"scenarios/ppo_p{scenario}.yaml")
+@pytest.mark.parametrize("rehearsal", [0., .2])
+def test_strict_mastery(rehearsal, tmp_path):
+    cfg = load_and_expand_scenario("configs/scenarios/ppo_curriculum.yaml",
+                                   overrides=["continual=strict", f"continual.rehearsal={rehearsal}"])
     assert cfg["continual"]["rehearsal"] == rehearsal
     assert cfg["adaptation"]["mode"] == "scratch"
     assert cfg["experiment"]["total_steps"] == 24576000

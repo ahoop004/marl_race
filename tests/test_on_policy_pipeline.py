@@ -78,7 +78,7 @@ def test_startup_diagnostics_with_two_workers_and_eight_slots(monkeypatch):
     from training.algorithms import create_learner, learner_params
     from training.on_policy import OnPolicyTrainer
 
-    scenario = load_and_expand_scenario(PROJECT_ROOT / "scenarios/ppo_lap_completion_pretrain.yaml",
+    scenario = load_and_expand_scenario(PROJECT_ROOT / "configs/scenarios/ppo_lap_completion_pretrain.yaml",
                                        overrides=["experiment.measure_collector_startup=true",
                                                   "execution.params.device=cpu",
                                                   "algorithm.params.n_steps=32",
@@ -87,7 +87,7 @@ def test_startup_diagnostics_with_two_workers_and_eight_slots(monkeypatch):
                                                   "algorithm.params.batch_size=32"])
     threads = torch.get_num_threads()
     torch.set_num_threads(1)
-    task = create_race_task(scenario, scenario_dir=PROJECT_ROOT / "scenarios")
+    task = create_race_task(scenario, scenario_dir=PROJECT_ROOT / "configs" / "scenarios")
     policy = create_learner("ppo", task.spec, learner_params(scenario, task.spec, "ppo"))
     capture = Capture(False)
     training = OnPolicyTrainer(task, policy, hooks=[capture], parallel_envs=2, envs_per_worker=8,

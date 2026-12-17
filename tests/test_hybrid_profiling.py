@@ -188,9 +188,9 @@ def test_hybrid_instrumentation_preserves_mappo_optimizer_results(fixture, tmp_p
 
 
 def test_hybrid_serial_preset_uses_shared_opponents_and_opt_in_metrics():
-    production = load_and_expand_scenario("scenarios/mappo_2v2_completion_scratch.yaml")
-    reference = load_and_expand_scenario("scenarios/mappo_serial_profile.yaml")
-    profile = load_and_expand_scenario("scenarios/mappo_hybrid_serial_profile.yaml")
+    production = load_and_expand_scenario("configs/scenarios/mappo_2v2_completion_scratch.yaml")
+    reference = load_and_expand_scenario("configs/scenarios/mappo_serial_profile.yaml")
+    profile = load_and_expand_scenario("configs/scenarios/mappo_hybrid_serial_profile.yaml")
     validate_training_scenario(profile)
     assert not production["experiment"]["measure_hybrid"]
     assert not reference["experiment"]["measure_hybrid"]
@@ -204,7 +204,7 @@ def test_hybrid_serial_preset_uses_shared_opponents_and_opt_in_metrics():
     assert profile["experiment"]["profiling_warmup_updates"] == 1
     assert profile["training_defaults"] == reference["training_defaults"]
     for value in ("1", "null", "yes"):
-        invalid = load_and_expand_scenario("scenarios/mappo_hybrid_serial_profile.yaml", overrides=[
+        invalid = load_and_expand_scenario("configs/scenarios/mappo_hybrid_serial_profile.yaml", overrides=[
             f"experiment.measure_hybrid={value}"])
         with pytest.raises(ScenarioError, match="measure_hybrid must be boolean"):
             validate_training_scenario(invalid)

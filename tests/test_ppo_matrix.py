@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from marl_race.experiments import ray_tune_trials as adapter
+from marl_race.execution import ray_tune_trials as adapter
 from core.scenario import load_and_expand_scenario, ScenarioError
 from application.configuration import validate_experiment_scenario
 from support.ray_tune_sweeps import tune  # shared mocked Ray domains; native Hydra validation is real
@@ -60,12 +60,12 @@ print(8000+n)
 def submitter(env, *args):
     profiles = ["--mode", "collector", "--collectors", "4,8,16", "--mode", "strong",
                 "--learner", "cuda", "--runtime", "crun", "--partition", "gpu"]
-    return subprocess.run(["bash", "scripts/hpc/submit_ppo_matrix.sh", *profiles, *args], cwd=adapter.REPO,
+    return subprocess.run([sys.executable, "scripts/hpc/submit_ppo_matrix.py", *profiles, *args], cwd=adapter.REPO,
                           env=env, text=True, capture_output=True, timeout=30)
 
 
 def test_pipeline_plan_separates_budgets_and_submits_held_dependency_chain(tmp_path, tune, monkeypatch):
-    from marl_race.experiments import ppo_mappo_pipeline as pipeline
+    from scripts import ppo_mappo_pipeline as pipeline
     monkeypatch.setitem(sys.modules, "ray", SimpleNamespace(tune=tune))
     root = tmp_path / "pipeline"
     value = pipeline.write_plan(root, "pipeline-test", 120000000, "revision")
@@ -83,21 +83,24 @@ def test_pipeline_plan_separates_budgets_and_submits_held_dependency_chain(tmp_p
     # model fixture. No collectors, environment steps or Ray cluster are started.
     from core.task_builder import create_race_task
     from training.algorithms import learner_params, create_learner
-    from marl_race.experiments.ray_tune_sources import source_record
     source_dir = root / "sources"
-    source_dir.mkdir()
-    source_config = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml",
+    source_config = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_pretrain.yaml",
         overrides=["network=mlp_base", "environment.lidar_beams=108", "execution.params.device=cpu"])
     task = create_race_task(source_config)
     try:
         policy = create_learner("ppo", task.spec, learner_params(source_config, task.spec, "ppo"), training=False)
-        checkpoint = source_dir / "best.pt"
+        checkpoint = root / "best.pt"
         policy.save_checkpoint(checkpoint, configuration=source_config, selection={
             "selection_strategy": "completion_progress", "evaluation_protocol": {"name": "selection"}, "is_best": True})
-        record = source_record(checkpoint, "mlp_base", 42)
+        rows = [{"best_checkpoint": str(checkpoint), "network_preset": "mlp_base", "seed": 42}]
+        records = pipeline.publish_source(root, rows)
+        assert pipeline.publish_source(root, rows) == records
+        assert Path(records[0]["checkpoint"]).parent == source_dir
+        assert records[0]["sha256"] == pipeline.sha256(checkpoint)
+        with pytest.raises(ValueError, match="exactly one"):
+            pipeline.publish_source(root, rows * 2)
     finally:
         task.close()
-    (source_dir / "manifest.yaml").write_text(yaml.safe_dump({"schema_version": 1, "sources": [record]}))
     pipeline.preflight_stage(value, "mappo")
     submissions, releases = [], []
     def submit(command, **kwargs):
@@ -105,7 +108,7 @@ def test_pipeline_plan_separates_budgets_and_submits_held_dependency_chain(tmp_p
         return str(8000 + len(submissions)) + "\n"
     monkeypatch.setattr(pipeline.subprocess, "check_output", submit)
     monkeypatch.setattr(pipeline.subprocess, "run", lambda command, **kwargs: releases.append(command))
-    options = {"ppo": {"--partition": "reserved-q1wang", "--account": "q1wang", "--qos": "q1wang"},
+    options = {"ppo": {"--partition": "reserved-example", "--account": "example", "--qos": "example"},
                "mappo": {"--partition": "gpu", "--nodes": "2", "--gres": "gpu:2", "--cpus-per-task": "24",
                          "--time": "10:00:00"}}
     frozen = (root / "pipeline.json").read_bytes()
@@ -114,7 +117,7 @@ def test_pipeline_plan_separates_budgets_and_submits_held_dependency_chain(tmp_p
     assert all(c[-1].endswith("/scripts/hpc/ray_tune.sbatch") for c in submissions)
     assert all("--hold" in c and "--signal=B:USR1@240" in c for c in submissions)
     assert "--nodes=1" in submissions[0] and "--gres=gpu:1" in submissions[0]
-    assert {"--partition=reserved-q1wang", "--qos=q1wang", "--cpus-per-task=20"} <= set(submissions[0])
+    assert {"--partition=reserved-example", "--qos=example", "--cpus-per-task=20"} <= set(submissions[0])
     assert {"--partition=gpu", "--nodes=2", "--ntasks-per-node=1", "--gres=gpu:2", "--time=10:00:00"} <= set(submissions[1])
     assert not any(arg.startswith("--gres=") for arg in submissions[2])
     assert "PIPELINE_EVAL_DEVICE=cpu" in next(arg for arg in submissions[2] if arg.startswith("--export="))
@@ -141,7 +144,7 @@ def test_pipeline_plan_separates_budgets_and_submits_held_dependency_chain(tmp_p
 
 
 def test_local_pipeline_stage_requires_handoff_and_reuses_driver_state(tmp_path, monkeypatch, capsys):
-    from marl_race.experiments import ppo_mappo_pipeline as pipeline
+    from scripts import ppo_mappo_pipeline as pipeline
 
     root = tmp_path / "experiment"
     value = pipeline.write_plan(root, "local-stage", 120000000, "revision")
@@ -184,8 +187,35 @@ def test_local_pipeline_stage_requires_handoff_and_reuses_driver_state(tmp_path,
     assert "RAY_TUNE_FIXED_NODES=''" in capsys.readouterr().out
 
 
+def test_final_units_use_trial_keys_and_checkpoint_routing(tmp_path, monkeypatch):
+    from agents.common import checkpoints
+    from scripts import ppo_mappo_pipeline as pipeline
+
+    value = pipeline.write_plan(tmp_path / "pipeline", "routing", 1000, "revision")
+    source = dict(checkpoint="base.pt", sha256="abc", pretraining_seed=17)
+    rows = [dict(trial_key=key, best_checkpoint=key + ".pt", adaptation="lora", seed=9)
+            for key in ("one", "two")]
+    monkeypatch.setattr(pipeline, "completion_sources", lambda *_: [source])
+    monkeypatch.setattr(pipeline, "verify_complete", lambda *_: {"ranked_trials": rows})
+
+    def read(path):
+        actors = ["leader"] if path == "base.pt" else ["leader", "wing"]
+        return {"_identity": {"sha256": path}, "metadata": {
+            "configuration": {"evaluation": {}, "maps": {"final_test": ["one", "two"]}},
+            "structure": {"agent_ids": actors},
+            "adaptation": {"source_checkpoint": source,
+                           "lora": {"agent_to_adapter": {"leader": 0, "wing": 0}}}}}
+
+    monkeypatch.setattr(checkpoints, "read_checkpoint", read)
+    units = pipeline.evaluation_units(value, "solo")
+    assert {u["name"] for u in units} == {"one_leader", "one_wing", "two_leader", "two_wing", "ppo_abc_leader"}
+    assert all(u["adapter_index"] == 0 for u in units if u["adaptation"] == "lora")
+    assert next(u for u in units if u["adaptation"] == "ppo")["training_seed"] == 17
+    assert all(u["config"]["evaluation"]["final_test"]["map_bundles"] == ["one", "two"] for u in units)
+
+
 def test_local_final_evaluation_keeps_receipts_across_execution_devices(tmp_path, monkeypatch):
-    from marl_race.experiments import ppo_mappo_pipeline as pipeline
+    from scripts import ppo_mappo_pipeline as pipeline
     from application import evaluate
 
     value = pipeline.write_plan(tmp_path / "pipeline", "eval-test", 120000000, "revision")
@@ -198,18 +228,20 @@ def test_local_final_evaluation_keeps_receipts_across_execution_devices(tmp_path
         actor = "car_1" if stage == "solo" else None
         unit = {"stage": stage, "name": "scratch_seed42", "actor": actor, "adaptation": "scratch",
                 "checkpoint": str(checkpoint), "checkpoint_sha256": pipeline.sha256(checkpoint),
-                "config": {"execution": {"params": {"device": "cuda"}}}}
+                "config": {"execution": {"params": {"device": "cuda"}},
+                           "evaluation": {"final_test": {"seed": 91, "episodes": 3, "map_bundles": ["map"],
+                              "target_laps": 2 if actor else 1, "max_steps": 500}}}}
         return [{**unit, "digest": pipeline.digest(unit)}]
 
     def evaluate_fixture(config, args, *_):
         calls.append((args.eval_device, config["execution"]["params"]["device"]))
-        seeds = list(range(30042, 30142))
+        seeds = list(range(91, 94))
         pipeline.atomic_json(Path(args.output_dir) / "evaluation_report.json", {
             "checkpoint_sha256": pipeline.sha256(checkpoint), "protocol": "final", "seeds": seeds,
             "episode_results": [{"seed": seed, "map_bundle": "map", "race_record": {"spawn_configuration": {}}}
                                 for seed in seeds],
-            "summary": {"episodes": 100}, "target_laps": 3 if args.eval_actor else 1,
-            "max_steps": 16000 if args.eval_actor else 8000,
+            "summary": {"episodes": 3}, "target_laps": 2 if args.eval_actor else 1,
+            "max_steps": 500,
             "actor_identity": {"source_actor": args.eval_actor, "critic_loaded": False, "adapter_active": False}})
 
     monkeypatch.setattr(pipeline, "evaluation_units", units)
@@ -225,6 +257,10 @@ def test_local_final_evaluation_keeps_receipts_across_execution_devices(tmp_path
     assert calls == [("cpu", "cuda"), ("cpu", "cuda")]
     assert receipt.read_bytes() == frozen and summaries == [value["digest"]] * 2
     assert pipeline.stage_complete(value, "solo")
+    wrong_map = units(value, "solo")[0]
+    wrong_map["config"]["evaluation"]["final_test"]["map_bundles"] = ["unexpected"]
+    with pytest.raises(ValueError, match="protocol"):
+        pipeline.checked_report(root, wrong_map)
     attempts = pipeline.stage_allocations(root, "solo")
     assert {attempt["evaluation_device"] for attempt in attempts} == {"cpu", "cuda"}
     assert all(attempt["ray_node_count"] == 0 for attempt in attempts)
@@ -300,7 +336,7 @@ def test_ray_slurm_steps_probe_capacity_and_cleanup(tmp_path, capacities, expect
 shift 3
 if [[ "$1" == scripts/ppo_mappo_pipeline.py ]]; then
   if [[ "${@: -1}" == environment ]]; then
-    printf 'export SWEEP_SPEC=scripts/sweeps/architectures_cpu_smoke.yaml PIPELINE_MAX_RESTARTS=1 RAY_TUNE_JOB_ROOT=%q\\n' "$PIPELINE_ROOT/ppo"
+    printf 'export SWEEP_SPEC=configs/sweeps/architectures_cpu_smoke.yaml PIPELINE_MAX_RESTARTS=1 RAY_TUNE_JOB_ROOT=%q\\n' "$PIPELINE_ROOT/ppo"
   else
     printf '%s\\n' "${@: -1}" >> "$TEST_EVENTS"
   fi
@@ -379,7 +415,7 @@ else:
         env.update(PIPELINE_ROOT=str(root), PIPELINE_STAGE="ppo", SLURM_RESTART_COUNT="0")
         root = root / "ppo"
     else:
-        command.extend(["--root", str(root), "--sweep-spec", "scripts/sweeps/architectures_cpu_smoke.yaml"])
+        command.extend(["--root", str(root), "--sweep-spec", "configs/sweeps/architectures_cpu_smoke.yaml"])
     with subprocess.Popen(command, cwd=adapter.REPO, env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         started = {"start:n1", "start:n2", "start:gpu-n1", "start:gpu-n2", "start:driver"}
@@ -497,19 +533,17 @@ def test_invalid_profile_prevents_every_submission(matrix_env):
     assert "Unknown configuration path" in (manifest.parent / "validation/strong_n1_r1.log").read_text()
 
 
-@pytest.mark.parametrize("alias,profile,nodes,gpus,workers", [
-    ("w04_n1g1", "collector_cuda_4", 1, 1, 4),
-    ("n02_g2", "n02_g2", 2, 2, 8),
-    ("n03_g2", "n03_g2", 3, 2, 8),
+@pytest.mark.parametrize("profile,nodes,workers", [
+    ("collector_cuda_4", 1, 4), ("strong_n2", 2, 16), ("strong_n3", 3, 16),
 ])
-def test_single_profile_smoke_selection(matrix_env, alias, profile, nodes, gpus, workers):
-    cp = submitter(matrix_env, "--dry-run", "--profile", alias, "--tag", "single")
+def test_single_profile_selection(matrix_env, profile, nodes, workers):
+    cp = submitter(matrix_env, "--dry-run", "--profile", profile, "--tag", "single")
     assert cp.returncode == 0, cp.stderr
     assert Path(matrix_env["MATRIX_TEST_EVENTS"]).read_text().splitlines() == [f"validate:{profile}_r1"]
     with (Path(matrix_env["PROFILE_MATRIX_ROOT"]) / "single/jobs.tsv").open() as stream:
         row, = csv.DictReader(stream, delimiter="\t")
     assert row["profile"] == profile
-    assert (int(row["nodes"]), int(row["gpus_per_node"]), int(row["workers"])) == (nodes, gpus, workers)
+    assert (int(row["nodes"]), int(row["gpus_per_node"]), int(row["workers"])) == (nodes, 1, workers)
 
 
 def test_afterany_chain_and_preserved_ids(matrix_env):
@@ -522,7 +556,7 @@ def test_afterany_chain_and_preserved_ids(matrix_env):
     for index, line in enumerate(submitted[1:], 1):
         assert f"--dependency=afterany:{8000+index}" in line
         assert "--kill-on-invalid-dep=no" in line
-    assert all("--partition=gpu" in line and "reserved-q1wang" not in line for line in submitted)
+    assert all("--partition=gpu" in line and "reserved-example" not in line for line in submitted)
     with (Path(matrix_env["PROFILE_MATRIX_ROOT"]) / "chain/jobs.tsv").open() as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     assert [r["job_id"] for r in rows] == [str(i) for i in range(8001, 8008)]

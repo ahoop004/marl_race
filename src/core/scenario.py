@@ -179,16 +179,16 @@ def validate_scenario(scenario: Dict[str, Any]) -> None:
     if "require_finish_line" in lap_counting and not isinstance(lap_counting["require_finish_line"], bool):
         raise ScenarioError("lap_counting.require_finish_line must be boolean")
     limits = environment.get("track_limits", {}) or {}
-    if not isinstance(limits, dict) or set(limits) - {"enabled", "terminate"}:
-        raise ScenarioError("track_limits accepts enabled and terminate booleans")
+    if not isinstance(limits, dict) or set(limits) - {"enabled", "terminate", "allow_collision"}:
+        raise ScenarioError("track_limits accepts enabled, terminate and allow_collision booleans")
     if any(not isinstance(v, bool) for v in limits.values()):
         raise ScenarioError("track_limits values must be booleans")
     # Multi-car races can request boundary facts for rewards without enabling
     # the single-car time-trial boundary-reset protocol.
     if (limits.get("enabled") and limits.get("terminate", True)
             and (len(agents) != 1 or (environment.get("terminate_on_collision", True)
-                and scenario.get("protocol") != "ppo-unified-v1"))):
-        raise ScenarioError("Track-limit time trials require one vehicle and terminate_on_collision: false")
+                and not limits.get("allow_collision", False)))):
+        raise ScenarioError("Track-limit time trials require one vehicle and terminate_on_collision: false unless track_limits.allow_collision is enabled")
     evaluation_mode = scenario.get("evaluation", {}).get("episode_termination_mode")
     if evaluation_mode is not None and evaluation_mode not in {"any_agent", "all_agents", "all_trainable"}:
         raise ScenarioError("evaluation.episode_termination_mode must be any_agent, all_agents, or all_trainable")
@@ -211,7 +211,7 @@ def load_and_expand_scenario(path: str, validate: bool = True, *, overrides=None
         ScenarioError: If scenario is invalid
 
     Example:
-        >>> scenario = load_and_expand_scenario('scenarios/ppo_lap_completion_pretrain.yaml')
+        >>> scenario = load_and_expand_scenario('configs/scenarios/ppo_lap_completion_pretrain.yaml')
         >>> # Training entry points additionally validate learner eligibility
     """
     # Load raw scenario

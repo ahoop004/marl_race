@@ -44,63 +44,40 @@ def _resolve_sources(scenario, args, trainable_ids, collection, total_steps, tra
     agent_configs = scenario["agents"]
     exp_cfg = scenario["experiment"]
     distributed = collection.world_size is not None
-    from training.evaluation_config import evaluation_workers, selection_reserve
+    from training.evaluation_config import evaluation_workers
+    from marl_race.execution.resources import training_cpus
     if evaluation_workers(scenario) > 1:
-        reserved = scenario.get("execution", {}).get("collector", {}).get("reserved_cpus", 1)
-        required = selection_reserve(scenario, reserved) + collection.workers * exp_cfg.get("torch_threads", 1)
+        required = training_cpus(scenario, collection.workers, collection.envs_per_worker)
         available = len(os.sched_getaffinity(0))
         available = min(available, int(os.getenv("SLURM_CPUS_PER_TASK", available)))
         if required > available:
             raise ValueError(f"Parallel evaluation layout requires {required} CPUs, only {available} available")
-    unified = scenario.get("protocol") == "ppo-unified-v1"
-    phase = scenario.get("phase2")
-    if phase and not unified:
-        raise ValueError("Phase 2 requires the unified protocol")
-    pipeline = scenario.get("pipeline")
-    if unified:
+    restore_workers = exp_cfg.get("restore_workers", False)
+    if restore_workers:
         p = scenario["training_defaults"]
         if (collection.slots < 2 or collection.centralized or distributed
                 or collection.effective_frames(p["frames_per_batch"]) != p["frames_per_batch"]
                 or (not hierarchy.get("rollout_ll_steps") and (
                     p["n_steps"] % p["frames_per_batch"] or total_steps % p["n_steps"]
                     or p["n_steps"] % p["batch_size"]))):
-            raise ValueError("Unified PPO needs aligned grouped process collection and whole updates")
-        if phase:
-            from application.phase2 import pinned_source
-            source = Path(scenario["adaptation"]["checkpoint"])
-            if pipeline:
-                if source.name != "p0.pt" or source.parent.name != "pin" or str(source) != args.checkpoint:
-                    raise ValueError("V2 transfer requires the immutable P0 snapshot")
-                backbone = read_checkpoint(source)
-                base = backbone["metadata"]["configuration"]["pipeline"]
-                if base["experiment"] != "P0" or base["preset_sha256"] != pipeline["preset_sha256"]:
-                    raise ValueError("Invalid V2 backbone provenance")
-            else:
-                if (source.name != "source.pt" or source.parent.name != phase["id"]
-                        or getattr(args, "pretrained_actor", None) or not phase["source_sha256"]):
-                    raise ValueError("Use launch_experiment.py with a pinned Phase 2 root")
-                backbone = pinned_source(source.parent.parent)
-            if backbone["_identity"]["sha256"] != phase["source_sha256"]:
-                raise ValueError("Phase 2 P0 identity changed")
-        elif args.checkpoint or getattr(args, "pretrained_actor", None) or scenario["adaptation"]["mode"] != "scratch":
-            raise ValueError("P0–P4 require scratch initialization or recovery")
+            raise ValueError("Worker recovery needs aligned grouped process collection and whole updates")
+    if scenario.get("diagnostics", {}).get("transfer_metrics") and scenario["adaptation"]["mode"] in ("lora", "full_finetune"):
+        source = resolve_checkpoint_path(scenario["adaptation"]["checkpoint"], operation="transfer")
+        backbone = read_checkpoint(source)
     resume_path = scenario.get("checkpoint", {}).get("resume")
     resume_path = resolve_checkpoint_path(resume_path, operation="resume") if resume_path else None
     resume_payload = read_checkpoint(resume_path) if resume_path else None
     if resume_payload:
         validate_resume_experiment(resume_payload["metadata"], scenario)
         training = resume_payload.get("training") or {}
-        if unified:
+        if restore_workers:
             from agents.common.checkpoints import WORKER_RESUME_BOUNDARY
             if training.get("boundary") != WORKER_RESUME_BOUNDARY:
-                raise ValueError("Unified recovery requires a checkpoint with worker streams")
+                raise ValueError("Worker recovery requires a checkpoint with worker streams")
             if not isinstance(training.get("budget"), dict):
-                raise ValueError("Unified recovery requires a saved training budget")
+                raise ValueError("Worker recovery requires a saved training budget")
         if "budget" in training:
             from utils.torch_io import validate_checkpoint_compatibility
-            if (unified and not scenario.get("continual") and total_steps > training["budget"]["total_steps"]
-                    and scenario["training_defaults"]["lr_schedule"] == "constant"):
-                training["budget"]["total_steps"] = total_steps
             validate_checkpoint_compatibility(training["budget"], {
                 "total_steps": total_steps, "n_episodes": training_episodes})
         saved = training.get("distributed")
@@ -117,13 +94,12 @@ def _resolve_sources(scenario, args, trainable_ids, collection, total_steps, tra
             raise ValueError("--checkpoint for training currently supports one PPO learner only.")
         initial_checkpoint = resolve_checkpoint_path(args.checkpoint, operation="transfer")
 
-    return initial_checkpoint, resume_path, resume_payload, backbone["models"]["actor"] if phase else None
+    return initial_checkpoint, resume_path, resume_payload, backbone
 
 
 def _open_dashboard(scenario, algorithm, run_id, resume_payload, console, resources):
     hierarchy = scenario.get("hierarchical", {})
     exp_cfg = scenario["experiment"]
-    unified = scenario.get("protocol") == "ppo-unified-v1"
     wandb_cfg = scenario["wandb"]
     wandb_logger: Optional[WandbLogger] = None
     from hierarchical import high_level_reward_contract
@@ -152,7 +128,7 @@ def _open_dashboard(scenario, algorithm, run_id, resume_payload, console, resour
             run_id=run_id,
         )
     except Exception as error:
-        if not unified:
+        if not wandb_cfg.get("logging", {}).get("optional", False):
             raise
         console.print_info(f"W&B initialization unavailable, continuing locally: {error}")
     if wandb_logger:
@@ -166,8 +142,7 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     exp_cfg = scenario["experiment"]
     env_cfg = scenario["environment"]
     trainable_ids = list(roles.policy_agents)
-    unified = scenario.get("protocol") == "ppo-unified-v1"
-    phase = scenario.get("phase2")
+    restore_workers = exp_cfg.get("restore_workers", False)
     collection = CollectionConfig.resolve(exp_cfg, distributed)
     initial_checkpoint, resume_path, resume_payload, backbone = _resolve_sources(
         scenario, args, trainable_ids, collection, total_steps, training_episodes)
@@ -175,7 +150,7 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     algorithm = select_algorithm(scenario, trainable_ids)
     continual_enabled = bool(scenario.get("continual"))
     if continual_enabled and (algorithm != "ppo" or distributed):
-        raise ValueError("Phase 1 continual learning requires non-distributed PPO")
+        raise ValueError("Continual learning requires non-distributed PPO")
 
     run_id = args.run_id or (resume_payload["metadata"]["provenance"].get("run_id") if resume_payload else None) or resolve_run_id(
         scenario_name=exp_cfg.get("name"),
@@ -248,8 +223,8 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
         f"obs_dim={spec.observation_dims[rl_agent_id]}  action_dim={len(spec.action_lows[rl_agent_id])}"
     )
 
-    learner.unified_metrics = unified
-    learner.require_finite = bool(scenario.get("pipeline"))
+    learner.map_metrics = restore_workers
+    learner.require_finite = exp_cfg.get("require_finite", False)
     if getattr(task, "hierarchical", False):
         learner.frozen_bank_accounting = task.bank.accounting()
     console.print_info(f"collection_device={collection_device}  learner_device={learner.device}  "
@@ -258,7 +233,7 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     recovery_state = None
     if resume_payload:
         recovery_state, _ = learner.resume_training(resume_payload)
-        console.print_info(f"Restoring unified worker state from {resume_path}" if unified else
+        console.print_info(f"Restoring worker state from {resume_path}" if restore_workers else
                            f"Recovering from {resume_path}; partial episode discarded, environment schedules restart at the training seed.")
     elif initial_checkpoint is not None:
         learner.initialize_from_checkpoint(initial_checkpoint, scope=scenario["adaptation"]["load_scope"],
@@ -269,11 +244,11 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
         learner.initialize_from_checkpoint(pretrained_actor_path, scope=scenario["adaptation"]["load_scope"],
             observation_extension=params.get("pretrained_actor_observation_extension"))
         console.print_info(f"Initialized MAPPO actors from checkpoint: {pretrained_actor_path}")
-    if phase:
-        if (learner.source_checkpoint or {}).get("sha256") != phase["source_sha256"]:
-            raise ValueError("Phase 2 learner does not originate from pinned P0")
+    if backbone is not None:
+        if (learner.source_checkpoint or {}).get("sha256") != backbone["_identity"]["sha256"]:
+            raise ValueError("Learner source differs from the transfer checkpoint")
+        backbone = backbone["models"]["actor"]
         if not resume_payload:
-            # Adapter construction consumes draws independently of environment scheduling.
             seed_process(exp_cfg["seed"])
     tune_metadata = wandb_cfg.get("tune")
     expected_source = tune_metadata.get("source_sha256") if isinstance(tune_metadata, dict) else None
@@ -317,10 +292,10 @@ def training_provenance(setup, scenario, scenario_path, roles, distributed, cons
         observation_contracts=spec.observation_contracts,
         devices=(learner.device, setup.collection_device),
     )
-    if scenario.get("protocol") == "ppo-unified-v1":
+    if scenario.get("experiment", {}).get("restore_workers", False):
         from math import ceil
         substeps = ceil(task.timestep / task.env.params["max_integration_step"])
-        provenance["unified"] = dict(protocol=scenario["protocol"], integration="RK4",
+        provenance["worker_streams"] = dict(integration="RK4",
             integration_timestep_s=task.timestep/substeps, integration_steps_per_tick=substeps,
             decision_interval_s=task.timestep*task.action_repeat, action_repeat=task.action_repeat,
             observation_dim=spec.observation_dims[rl_agent_id], action_dim=len(spec.action_lows[rl_agent_id]),
@@ -478,11 +453,8 @@ def training_hooks(setup, scenario, scenario_dir, console, resources, provenance
             recovery_checkpoint=recovery_checkpoint,
             backbone=setup.backbone,
         ))
-    if scenario.get("pipeline"):
-        from unified_v2.telemetry import Telemetry
-        hooks.append(Telemetry(output_dir,scenario))
     if scenario.get("continual"):
-        if scenario.get("protocol") == "ppo-unified-v1":
+        if "order" in scenario["continual"]:
             from training.curriculum import CurriculumHook as ContinualHook
         else:
             from training.continual import ContinualHook

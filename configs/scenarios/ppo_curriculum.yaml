@@ -1,0 +1,9 @@
+# @package _global_
+defaults:
+- ppo_multitask
+- /continual: gated
+- _self_
+experiment:
+  name: curriculum-s${experiment.seed}
+environment:
+  epoch_shuffle: false

@@ -18,7 +18,7 @@ from agents.common.checkpoints import read_checkpoint
 from loggers.csv_logger import CSVLogger
 from training.hooks import CSVHook, CheckpointHook
 
-from marl_race.experiments import ray_tune_trials as adapter
+from marl_race.execution import ray_tune_trials as adapter
 from support.ppo import Capture, trainer
 from support.ray_tune_trials import settings
 
@@ -262,32 +262,15 @@ def test_restore_uses_saved_settings_and_resume_flags(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "experiment.json").read_text())["total_steps"] == 9
 
 
-def test_regularization_identity_and_restore(tmp_path, monkeypatch):
-    control = adapter.read_spec("scripts/sweeps/hierarchical_composition_d.yaml", adapter.REPO)
-    explicit_zero, first, second, combined, entropy = (deepcopy(control) for _ in range(5))
-    adapter.apply_hierarchical_regularization(explicit_zero, **dict.fromkeys(adapter.REGULARIZATION_COSTS, 0.))
-    assert explicit_zero == control
-    adapter.apply_hierarchical_regularization(first, decision_cost=.0005, temporal_cost=0.)
-    adapter.apply_hierarchical_regularization(second, temporal_cost=.0005)
-    costs = dict(magnitude_cost=.001, temporal_cost=.0005, decision_cost=.0005)
-    adapter.apply_hierarchical_regularization(combined, **costs)
-    adapter.apply_hierarchical_regularization(entropy, **costs, routing_entropy_coef=0.,
-                                              duration_entropy_coef=.02, normalize_layer_entropy=True)
-    assert first["experiment_id"] == "hierarchical-composition-d-decision-cost-0p0005"
-    assert combined["experiment_id"] == first["experiment_id"] + "-temporal-cost-0p0005-magnitude-cost-0p001"
-    assert entropy["experiment_id"] == (combined["experiment_id"]
-        + "-routing-entropy-coef-0p0-duration-entropy-coef-0p02-normalize-layer-entropy-true")
-    assert len({spec["experiment_id"] for spec in (control, first, second, combined, entropy)}) == 5
-    assert len({spec["wandb"]["group"] for spec in (control, first, second, combined, entropy)}) == 5
-    assert first["fixed_overrides"] == [*control["fixed_overrides"],
-                                        "++hierarchical.regularization.decision_cost=0.0005"]
-    assert "++hierarchical.regularization.routing_entropy_coef=0.0" in entropy["fixed_overrides"]
-    root = tmp_path / f'ray_tune_{entropy["experiment_id"]}'
+def test_restore_rejects_changed_fixed_overrides(tmp_path, monkeypatch):
+    spec = adapter.read_spec("configs/sweeps/hierarchical_composition.yaml", adapter.REPO)
+    root = tmp_path / spec["experiment_id"]
     monkeypatch.setattr(adapter, "current_revision", lambda: "original-sha")
-    saved = {**settings(root), "experiment_id": entropy["experiment_id"], "sweep": entropy}
-    adapter.validate_restoration(saved, entropy, entropy["experiment_id"], root)
+    saved = {**settings(root), "experiment_id": spec["experiment_id"], "sweep": spec}
+    adapter.validate_restoration(saved, spec, spec["experiment_id"], root)
+    changed = {**spec, "fixed_overrides": ["++hierarchical.regularization.decision_cost=0.0005"]}
     with pytest.raises(ValueError, match="Sweep specification differs"):
-        adapter.validate_restoration(saved, combined, entropy["experiment_id"], root)
+        adapter.validate_restoration(saved, changed, spec["experiment_id"], root)
 
 
 def test_capacity_must_fit_cpus_and_gpus_on_the_same_node(monkeypatch):

@@ -5,7 +5,6 @@ import stat
 
 import pytest
 
-from unified_v2 import state
 from utils.artifacts import atomic_json, file_sha256, json_digest, source_hash
 
 
@@ -13,7 +12,7 @@ def test_file_and_experiment_hashes_use_the_original_bytes(tmp_path):
     payload = b"\0\xffabc" * 300_000
     path = tmp_path / "run.py"
     path.write_bytes(payload)
-    assert file_sha256(str(path)) == state.sha(path) == sha256(payload).hexdigest()
+    assert file_sha256(str(path)) == sha256(payload).hexdigest()
     (tmp_path / "src").mkdir()
     (tmp_path / "src/a.py").write_bytes(b"a\n")
     (tmp_path / "src/ignored.pt").write_bytes(b"other")
@@ -29,15 +28,16 @@ def test_frozen_artifacts_are_exclusive_and_keep_their_format(tmp_path):
     data = {"z": "é", "a": [1, 2]}
     encoded = json.dumps(data, indent=2).encode()
     target = tmp_path / "sub" / "plan.json"
-    state.write(target, data, freeze=True)
+    target.parent.mkdir()
+    atomic_json(target, data, newline=False, freeze=True)
     assert target.read_bytes() == encoded
     assert stat.S_IMODE(target.stat().st_mode) == 0o444
     with pytest.raises(FileExistsError):
-        state.write(target, {}, freeze=True)
+        atomic_json(target, {}, newline=False, freeze=True)
     assert target.read_bytes() == encoded
     assert list(target.parent.iterdir()) == [target]
     manifest = tmp_path / "manifest.json"
-    state.write(manifest, data)
+    atomic_json(manifest, data, newline=False)
     assert manifest.read_bytes() == encoded
     atomic_json(manifest, data)
     assert manifest.read_bytes() == encoded + b"\n"

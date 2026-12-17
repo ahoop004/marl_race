@@ -1,0 +1,14 @@
+# @package _global_
+defaults:
+- /config
+- /wandb
+- /training: recoverable_ppo
+- /dataset: generated
+- override /maps: manifest
+- override /execution: single_node_gpu
+- override /reward: clean_progress
+- _self_
+experiment:
+  name: multitask-s${experiment.seed}
+environment:
+  epoch_shuffle: true

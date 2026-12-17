@@ -306,15 +306,15 @@ def test_direct_collector_keeps_retired_slots_and_waits_for_physical_completion(
 def test_real_physics_seeded_task_parity_specs_and_short_rollouts(name, repeat, monkeypatch):
     monkeypatch.chdir(ROOT)
     monkeypatch.setenv("PYGLET_HEADLESS", "true")
-    config = load_and_expand_scenario(str(ROOT / "scenarios" / f"{name}.yaml"))
+    config = load_and_expand_scenario(str(ROOT / "configs" / "scenarios" / f"{name}.yaml"))
     config["environment"].update(max_steps=6, action_repeat=repeat)
     profiling = name.endswith("serial_profile")
     config["environment"].update(map_bundles_train=["circle_map"] if profiling else ["circle_map", "Budapest_map"],
                                  map_cycle="per_episode", map_pick="round_robin")
     team = name.startswith("mappo")
     mode = "team_shared" if team else "individual"
-    native = NativeRaceTorchRLEnv.from_scenario(config, scenario_dir=ROOT / "scenarios", reward_mode=mode)
-    reference = create_race_task(config, scenario_dir=ROOT / "scenarios")
+    native = NativeRaceTorchRLEnv.from_scenario(config, scenario_dir=ROOT / "configs" / "scenarios", reward_mode=mode)
+    reference = create_race_task(config, scenario_dir=ROOT / "configs" / "scenarios")
     hybrid_records = []
     if name == "mappo_serial_profile":
         for adapter in reference.fixed_controllers.values():

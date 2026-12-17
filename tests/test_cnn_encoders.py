@@ -39,7 +39,7 @@ def scenario(algorithm="ppo", preset="cnn1d_base", *, small=False, overrides=())
                     "algorithm.params.batch_size=4"]
         if preset == "rescnn1d_base":
             choices += ["network.actor.encoder.num_blocks=1"]
-    return load_and_expand_scenario(f"scenarios/{algorithm}_serial_profile.yaml", overrides=[*choices, *overrides])
+    return load_and_expand_scenario(f"configs/scenarios/{algorithm}_serial_profile.yaml", overrides=[*choices, *overrides])
 
 
 def composer(config):

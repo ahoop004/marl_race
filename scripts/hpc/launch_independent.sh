@@ -5,7 +5,7 @@ trap 'status=$?; if (( status != 0 )); then echo "Allocation ${SLURM_JOB_ID:-unk
 trap 'echo "Slurm termination received; recover from latest.pt" >&2; exit 143' TERM
 trap 'exit 130' INT
 
-REPO_DIR=${REPO_DIR:-"$HOME/marl_race"}
+REPO_DIR=${REPO_DIR:-${SLURM_SUBMIT_DIR:-$PWD}}
 cd "$REPO_DIR"
 runtime=(bash "$PWD/scripts/hpc/runtime.sh")
 export MARL_RUNTIME="${MARL_RUNTIME:-auto}"
@@ -22,7 +22,6 @@ if [[ "$CPU_INDEPENDENT" == 1 ]]; then
 else
   [[ "${SLURM_JOB_NUM_NODES:-1}" == 1 ]] || { echo 'Requires a single node' >&2; exit 2; }
 fi
-: "${SCENARIO:?Set SCENARIO to an experiment definition}"
 RESUME=${RESUME:-0}
 EXTRA=()
 if [[ "$RESUME" == 1 ]]; then
@@ -30,21 +29,15 @@ if [[ "$RESUME" == 1 ]]; then
   [[ -d "$RUN_ROOT" ]] || { echo 'Missing recovery root' >&2; exit 3; }
   EXTRA+=(--resume)
 elif [[ "$RESUME" == 0 ]]; then
+  : "${SCENARIO:?Set SCENARIO to an experiment definition}"
+  EXTRA+=(--scenario "$SCENARIO")
   RUN_ROOT=${RUN_ROOT:-"$REPO_DIR/outputs/$(basename "$SCENARIO" .yaml)_${SLURM_JOB_ID}"}
   mkdir -p "$RUN_ROOT"
   if [[ "$CPU_INDEPENDENT" == 1 ]]; then
-    EXTRA+=(--set execution.params.device=cpu --set execution.params.collection_device=cpu
-      --set experiment.torch_threads=1 --set experiment.distributed=false
-      --set evaluation.enabled=true --set experiment.async_evaluation=true
-      --set experiment.async_evaluation_device=cpu --set experiment.measure_services=true)
-    WORKERS=${WORKERS:-24}
-    ENVS_PER_WORKER=${ENVS_PER_WORKER:-4}
-    RESERVED_CPUS=${RESERVED_CPUS:-8}
+    EXTRA+=(--set execution.params.device=cpu --set execution.params.collection_device=cpu)
   fi
   if [[ -n "${SOURCE_CHECKPOINT:-}" ]]; then EXTRA+=(--source "$SOURCE_CHECKPOINT"); fi
-  if [[ -n "${PROFILE:-}" ]]; then EXTRA+=(--profile "$PROFILE"); fi
   if [[ -n "${SEED:-}" ]]; then EXTRA+=(--seed "$SEED"); fi
-  if [[ -n "${STEPS_PER_TASK:-}" ]]; then EXTRA+=(--steps-per-task "$STEPS_PER_TASK"); fi
   if [[ -n "${EVALUATION_WORKERS:-}" ]]; then EXTRA+=(--set "++evaluation.workers=$EVALUATION_WORKERS"); fi
   if [[ -n "${WORKERS:-}" ]]; then EXTRA+=(--workers "$WORKERS"); fi
   if [[ -n "${ENVS_PER_WORKER:-}" ]]; then EXTRA+=(--envs-per-worker "$ENVS_PER_WORKER"); fi
@@ -56,9 +49,10 @@ RUN_ROOT=$(cd "$RUN_ROOT" && pwd)
 exec 9<>"$RUN_ROOT/.allocation.lock"
 flock -n 9 || { echo 'Experiment already has an active allocation' >&2; exit 3; }
 printf 'Root=%s; scenario=%s; tasks=%s; CPUs/task=%s\n' \
-  "$RUN_ROOT" "$SCENARIO" "${SLURM_NTASKS:-1}" "${SLURM_CPUS_PER_TASK:-affinity}"
-COMMAND=("${runtime[@]}" python scripts/launch_experiment.py
-  --scenario "$SCENARIO" --root "$RUN_ROOT" "${EXTRA[@]}" "$@")
+  "$RUN_ROOT" "${SCENARIO:-frozen}" "${SLURM_NTASKS:-1}" "${SLURM_CPUS_PER_TASK:-affinity}"
+IFS= read -r dispatch_id < /proc/sys/kernel/random/uuid
+COMMAND=("${runtime[@]}" python scripts/launch_experiment.py --dispatch-id "$dispatch_id"
+  --root "$RUN_ROOT" "${EXTRA[@]}" "$@")
 if [[ "$CPU_INDEPENDENT" == 1 ]]; then
   scontrol -o show partition "${SLURM_JOB_PARTITION:?}"
   scontrol -o show job "$SLURM_JOB_ID"

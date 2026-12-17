@@ -33,7 +33,7 @@ def solo_scenario(scenario, agent_id, *, max_steps=None):
     from core.scenario import load_and_expand_scenario
     if agent_id not in resolve_agent_roles(scenario["agents"]).policy_agents:
         raise ValueError("--eval-actor must select a policy vehicle in the checkpoint scenario")
-    baseline = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml")
+    baseline = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_pretrain.yaml")
     result = copy.deepcopy(scenario)
     # A single physical vehicle keeps its original ID, including the neighbor
     # composer's ego one-hot. No invisible car_0 is created for car_1.

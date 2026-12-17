@@ -74,12 +74,12 @@ def build_case(name, map_path, source_root, steps):
         from core.task_builder import create_race_task
         # Keep the production MAPPO observation/reward/fixed hybrid controllers.
         # Fixed nominal grip removes episode randomization for matched baselines.
-        config = load_and_expand_scenario(str(ROOT / "scenarios/mappo_2v2_completion_scratch.yaml"))
+        config = load_and_expand_scenario(str(ROOT / "configs/scenarios/mappo_2v2_completion_scratch.yaml"))
         config["environment"].update(timestep=.05, action_repeat=1, max_steps=steps,
                                      map_bundles_train=["circle_map"], map_cycle="per_episode",
                                      map_pick="round_robin", render=False)
         config["environment"]["friction"]["train"] = dict(mode="fixed", mu=1.0489)
-        task = create_race_task(config, scenario_dir=source_root / "scenarios")
+        task = create_race_task(config, scenario_dir=source_root / "configs" / "scenarios")
         def reset():
             task.reset(seed=42, options={"map_episode_index": 2, "spawn_episode_index": 3})
         def advance(index):

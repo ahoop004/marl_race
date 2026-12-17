@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from marl_race.experiments import ray_tune_trials as adapter
-from marl_race.experiments import ray_tune_sweeps as sweeps
+from marl_race.execution import ray_tune_trials as adapter
+from marl_race.execution import ray_tune_sweeps as sweeps
 from support.ray_tune_sweeps import spec_file, tune
 
 
@@ -294,8 +294,8 @@ def test_revision_guard_rejects_unrecorded_source(monkeypatch, status):
 
 def architecture_settings(tmp_path, tune, *, parameters=None, algorithm="ppo", fixed=(), **updates):
     from support.ray_tune_trials import settings
-    spec = yaml.safe_load((adapter.REPO / "scripts/sweeps/architectures_cpu_smoke.yaml").read_text())
-    spec.update(algorithm=algorithm, scenario=f"scenarios/{algorithm}_serial_profile.yaml", **updates)
+    spec = yaml.safe_load((adapter.REPO / "configs/sweeps/architectures_cpu_smoke.yaml").read_text())
+    spec.update(algorithm=algorithm, scenario=f"configs/scenarios/{algorithm}_serial_profile.yaml", **updates)
     if parameters is not None:
         spec["search"]["parameters"] = parameters
     spec["fixed_overrides"] += list(fixed)
@@ -382,11 +382,11 @@ def make_sources(tmp_path, presets, seeds=(7,)):
     from core.scenario import load_and_expand_scenario
     from core.task_builder import create_race_task
     from training.algorithms import learner_params, create_learner
-    from marl_race.experiments.ray_tune_sources import source_record
+    from marl_race.execution.ray_tune_sources import source_record
     records = []
     for preset in presets:
         for seed in seeds:
-            config = load_and_expand_scenario("scenarios/ppo_serial_profile.yaml", overrides=[
+            config = load_and_expand_scenario("configs/scenarios/ppo_serial_profile.yaml", overrides=[
                 f"network={preset}", "execution.params.device=cpu", f"experiment.seed={seed}"])
             task = create_race_task(config)
             try:
@@ -456,7 +456,7 @@ def test_manifest_missing_sources_are_actionable_and_seed_axes_independent(tmp_p
     with pytest.raises(ValueError, match="Missing verified PPO sources") as error:
         sweeps.preflight(cfg, adapter.trainer_command, adapter.REPO)
     assert "('mlp_base', 7)" in str(error.value) and "('cnn1d_base', 7)" in str(error.value)
-    from marl_race.experiments.ray_tune_sources import verify_source
+    from marl_race.execution.ray_tune_sources import verify_source
     Path(records[0]["checkpoint"]).unlink()
     with pytest.raises(ValueError, match="Missing PPO source"):
         verify_source(records[0])
@@ -476,7 +476,7 @@ def test_lora_target_hyperparameters_validated_before_workers(tmp_path, tune, fi
 def test_native_transfer_checks_complete_sources_and_destination_contracts(tmp_path, tune, incompatibility):
     from agents.common.checkpoints import read_checkpoint
     from utils.torch_io import atomic_save
-    from marl_race.experiments.ray_tune_sources import source_record
+    from marl_race.execution.ray_tune_sources import source_record
     manifest, records = make_sources(tmp_path, ["mlp_base"])
     source = Path(records[0]["checkpoint"])
     if incompatibility in {"critic_state", "actions"}:
@@ -550,7 +550,7 @@ def test_native_cpu_architecture_trial_checkpoint_ranking_and_recovery(tmp_path,
     assert ranked["ranked_trials"][0]["network_preset"] == preset
     assert ranked["ranked_trials"][0]["parameter_counts"]["learner_trainable"] > 0
     if algorithm == "ppo":
-        from marl_race.experiments.ray_tune_sources import source_record, verify_source
+        from marl_race.execution.ray_tune_sources import source_record, verify_source
         record = source_record(out / "best.pt", preset, 42)
         verify_source(record)
     identity = json.loads((out / "ray_trial.json").read_text())
@@ -601,7 +601,7 @@ def test_architecture_specific_searches_use_separate_validated_spaces(tmp_path, 
 def test_example_counts_and_preflight_only_leave_existing_experiments_untouched(tmp_path, tune, monkeypatch, capsys):
     for filename, count in [("ppo_architectures.yaml", 12), ("mappo_architecture_adaptation.yaml", 36),
                             ("architectures_cpu_smoke.yaml", 4), ("mappo_ablations_cpu.yaml", 8)]:
-        spec = sweeps.read_spec(adapter.REPO / "scripts/sweeps" / filename, adapter.REPO)
+        spec = sweeps.read_spec(adapter.REPO / "configs/sweeps" / filename, adapter.REPO)
         assert len(sweeps.generate_plan(spec, tune)) == count
     cfg = architecture_settings(tmp_path, tune, parameters={"network": choice(["mlp_small"])})
     existing = tmp_path / "experiment.json"
@@ -619,7 +619,7 @@ def test_example_counts_and_preflight_only_leave_existing_experiments_untouched(
 def test_production_preflight_preserves_historical_training_and_fixed_1080_beams(tmp_path, tune):
     from support.ray_tune_trials import settings
     from core.scenario import load_and_expand_scenario
-    spec = sweeps.read_spec(adapter.REPO / "scripts/sweeps/ppo_architectures.yaml", adapter.REPO)
+    spec = sweeps.read_spec(adapter.REPO / "configs/sweeps/ppo_architectures.yaml", adapter.REPO)
     cfg = settings(tmp_path, "disabled")
     cfg.update(sweep=spec, mode="ppo", total_steps=spec["total_steps"], overrides=spec["fixed_overrides"],
                trial_plan=sweeps.generate_plan(spec, tune), scenarios={"ppo": spec["scenario"]}, evaluation=True,
@@ -637,91 +637,40 @@ def test_production_preflight_preserves_historical_training_and_fixed_1080_beams
     assert len({e["config_digest"] for e in cfg["trial_plan"]}) == 12
 
 
-@pytest.mark.parametrize("name,layout", [
-    ("hierarchical_composition_a", (24, 8)),
-    ("hierarchical_composition_d", (32, 6)),
-    ("hierarchical_continual_d", (24, 8)),
-])
-def test_continual_preflight_freezes_configured_collectors(tmp_path, tune, name, layout):
+def test_composition_grid_freezes_presets_and_collectors(tmp_path, tune):
     from support.ray_tune_trials import settings
 
-    spec = sweeps.read_spec(adapter.REPO / "scripts/sweeps" / f"{name}.yaml", adapter.REPO)
+    spec = sweeps.read_spec("configs/sweeps/hierarchical_composition.yaml", adapter.REPO)
+    plan = sweeps.generate_plan(spec, tune)
+    assert len(plan) == 8
+    # Exercise both collector layouts with a small subset of the grid.
+    spec["search"]["parameters"]["composition_distribution"]["values"] = ["dirichlet"]
     cfg = settings(tmp_path, "disabled")
     cfg.update(sweep=spec, mode="ppo", total_steps=spec["total_steps"], overrides=spec["fixed_overrides"],
                trial_plan=sweeps.generate_plan(spec, tune), scenarios={"ppo": spec["scenario"]}, evaluation=True,
                resources_per_trial=spec["resources_per_trial"])
     sweeps.preflight(cfg, adapter.trainer_command, adapter.REPO)
-    experiment = yaml.safe_load(Path(cfg["trial_plan"][0]["input_path"]).read_text())["experiment"]
-    assert (experiment["parallel_envs"], experiment["envs_per_worker"]) == layout
-
-
-def test_categorical_controls_match_all_composition_sweeps(tmp_path, tune):
-    from application.cli import apply_cli_overrides, parse_args
-    from core.scenario import load_and_expand_scenario
-    from support.ray_tune_trials import settings
-
-    def resolve(name):
-        spec = sweeps.read_spec(adapter.REPO / "scripts/sweeps" / f"{name}.yaml", adapter.REPO)
-        cfg = settings(tmp_path, "disabled")
-        cfg.update(sweep=spec, mode="ppo", total_steps=spec["total_steps"], overrides=spec["fixed_overrides"],
-                   scenarios={"ppo": spec["scenario"]}, evaluation=True, resources_per_trial=spec["resources_per_trial"])
-        entry, = sweeps.generate_plan(spec, tune)
-        identity = {"algorithm": "ppo", "trial_id": "matched", "run_id": "matched", "wandb_id": "matched"}
-        args = parse_args(adapter.trainer_command(sweeps.trial_settings(cfg, entry), identity, tmp_path)[2:])
-        config = apply_cli_overrides(load_and_expand_scenario(args.scenario, overrides=args.parameter_overrides), args)
-        del config["experiment"]["name"], config["network"]["actor"]["distribution"], config["hierarchical"]["composition"]
-        fields = ("experiment", "environment", "agents", "network", "hierarchical", "algorithm", "training_defaults",
-                  "execution", "continual", "maps", "evaluation", "adaptation", "checkpoint")
-        return spec["resources_per_trial"], {key: config[key] for key in fields}
-
-    k5 = resolve("hierarchical_continual_b")
-    k20 = resolve("hierarchical_categorical_k20")
-    for arm in "abcdefgh":
-        assert resolve(f"hierarchical_composition_{arm}") == (k5 if arm in "aceg" else k20)
+    layouts = {"k5": (24, 8), "k20": (32, 6)}
+    for entry in cfg["trial_plan"]:
+        assert entry["input_presets"] == entry["parameters"]
+        experiment = yaml.safe_load(Path(entry["input_path"]).read_text())["experiment"]
+        assert (experiment["parallel_envs"], experiment["envs_per_worker"]) == layouts[entry["parameters"]["composition_schedule"]]
 
 
 def test_training_seed_override_namespaces_the_experiment(tmp_path, monkeypatch, capsys, tune):
     from support.ray_tune_trials import settings
 
-    path = adapter.REPO / "scripts/sweeps/hierarchical_composition_b.yaml"
+    path = adapter.REPO / "configs/sweeps/hierarchical_composition.yaml"
     monkeypatch.delenv("EXPERIMENT_ID", raising=False)
     monkeypatch.delenv("RAY_TUNE_JOB_ROOT", raising=False)
     argv = ["adapter", "--slurm-environment", "--sweep-spec", str(path)]
     monkeypatch.setattr(sys, "argv", argv + ["--training-seeds", "42,43,44"])
     adapter.main()
-    assert "EXPERIMENT_ID=hierarchical-composition-b-seeds-42-43-44" in capsys.readouterr().out
+    assert "EXPERIMENT_ID=hierarchical-composition-seeds-42-43-44" in capsys.readouterr().out
     assert adapter.training_seed_list("42,43,44,45,46") == [42, 43, 44, 45, 46]
     monkeypatch.setattr(sys, "argv", argv)
     adapter.main()
-    assert "EXPERIMENT_ID=hierarchical-composition-b\n" in capsys.readouterr().out
-    monkeypatch.setattr(sys, "argv", argv + ["--action-mixture", "--training-seeds", "42,43,44"])
-    adapter.main()
-    assert "EXPERIMENT_ID=hierarchical-action-mixture-b-seeds-42-43-44" in capsys.readouterr().out
-    monkeypatch.setattr(sys, "argv", argv + ["--layerwise", "--training-seeds", "42,43,44"])
-    adapter.main()
-    assert "EXPERIMENT_ID=hierarchical-layerwise-b-seeds-42-43-44" in capsys.readouterr().out
-    gaussian = [*argv[:-1], str(path.with_name("hierarchical_composition_c.yaml"))]
-    monkeypatch.setattr(sys, "argv", gaussian + ["--layerwise", "--training-seeds", "42,43,44"])
-    adapter.main()
-    assert "EXPERIMENT_ID=hierarchical-layerwise-c-seeds-42-43-44" in capsys.readouterr().out
-    monkeypatch.setattr(sys, "argv", gaussian + ["--layerwise", "--action-mixture"])
-    with pytest.raises(SystemExit, match="2"):
-        adapter.main()
-    adaptive = [*argv[:-1], str(path.with_name("hierarchical_composition_d.yaml"))]
-    monkeypatch.setattr(sys, "argv", adaptive + ["--adaptive-duration", "--training-seeds", "42,43,44"])
-    adapter.main()
-    assert "EXPERIMENT_ID=hierarchical-adaptive-duration-d-seeds-42-43-44" in capsys.readouterr().out
-    for name, flags, suffix in (
-        ("hierarchical_composition_c.yaml", [], "c"),
-        ("hierarchical_composition_b.yaml", ["--action-mixture"], "action-mixture-b"),
-        ("hierarchical_composition_b.yaml", ["--layerwise"], "layerwise-b"),
-        ("hierarchical_categorical_k20.yaml", [], "categorical-k20"),
-        ("hierarchical_continual_b.yaml", [], "categorical-k5"),
-    ):
-        invocation = [*argv[:-1], str(path.with_name(name)), "--adaptive-duration", *flags]
-        monkeypatch.setattr(sys, "argv", invocation)
-        adapter.main()
-        assert f"EXPERIMENT_ID=hierarchical-adaptive-duration-{suffix}\n" in capsys.readouterr().out
+    assert "EXPERIMENT_ID=hierarchical-composition\n" in capsys.readouterr().out
     spec = sweeps.read_spec(path, adapter.REPO)
     assert spec["seeds"] == [42]
     spec["seeds"] = [20043]  # Inside the expanded per-map held-out seed range.
@@ -738,6 +687,6 @@ def test_default_scenario_adaptation_preserves_pretraining_seed_axis(tmp_path, t
     cfg = architecture_settings(tmp_path, tune, algorithm="mappo", parameters={"network": choice(["mlp_base"])},
                                 source_manifest=str(manifest), pretraining_seeds=[7, 8])
     spec = deepcopy(cfg["sweep"])
-    spec["scenario"] = str(adapter.REPO / "scenarios/mappo_2v2_completion_lora.yaml")
+    spec["scenario"] = str(adapter.REPO / "configs/scenarios/mappo_2v2_completion_lora.yaml")
     plan = sweeps.generate_plan(spec, tune)
     assert [e["pretraining_seed"] for e in plan] == [7, 8]

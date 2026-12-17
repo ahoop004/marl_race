@@ -11,19 +11,15 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 
 REPO = Path(__file__).resolve().parents[2]
 RUNTIME = ["bash", str(REPO / "scripts/hpc/runtime.sh")]
-SUITE_MODES = {
-    "smoke": ("serial", "strong", "mappo", "adaptation"),
-    "core": ("serial", "collector", "strong", "weak", "mappo", "adaptation"),
-    "full": ("serial", "collector", "density", "strong", "weak", "gpu", "mappo", "adaptation",
-             "container", "transfers"),
-    "nodes": ("strong", "weak"),
-    "workers": ("collector",),
-}
-LEGACY_PROFILES = {"w04_n1g1": "collector_cuda_4", "w08_n1g1": "collector_cuda_8", "w16_n1g1": "strong_n1",
-                   "n02_g1": "strong_n2", "n03_g1": "strong_n3"}
+sys.path.insert(0, str(REPO / "src"))
+from marl_race.execution.resources import required_cpus, trial_slots
+
+MODES = ("serial", "collector", "density", "strong", "weak", "gpu", "mappo", "adaptation",
+         "container", "transfers")
 
 
 def integers(value):
@@ -40,8 +36,8 @@ def arguments():
     action.add_argument("--dry-run", action="store_true", help="Preflight every configuration and print Slurm commands")
     action.add_argument("--plan-only", action="store_true", help="Generate configurations without training dependency imports")
     parser.add_argument("--config", type=Path, default=REPO / "configs/hpc_matrix.json")
-    parser.add_argument("--suite", choices=SUITE_MODES, default="core")
-    parser.add_argument("--mode", action="append", choices=SUITE_MODES["full"])
+    parser.add_argument("--suite", default="core", help="Suite name in the matrix configuration")
+    parser.add_argument("--mode", action="append", choices=MODES)
     parser.add_argument("--profile")
     parser.add_argument("--tag", default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
     parser.add_argument("--output-root", type=Path, default=Path(os.getenv("PROFILE_MATRIX_ROOT", REPO / "outputs/hpc_profile_matrix")))
@@ -81,16 +77,20 @@ def selected_runtime(name):
 
 
 def profiles(args, config):
-    config = dict(config)
+    if args.suite not in config["suites"]:
+        raise ValueError(f"Unknown suite {args.suite!r}. Choose from {sorted(config['suites'])}")
+    modes = args.mode or config["suites"][args.suite]
+    if not isinstance(modes, list) or not modes or any(mode not in MODES for mode in modes):
+        raise ValueError(f"Invalid modes for suite {args.suite}: {modes}")
+    smoke = args.suite == "smoke"
+    config = {**config, **(config["smoke"] if smoke else {})}
     for key in config:
         if key != "repetitions" and getattr(args, key, None) is not None:
             config[key] = getattr(args, key)
-    modes = args.mode or SUITE_MODES[args.suite]
-    smoke = args.suite == "smoke"
     workers, envs = config["workers"], config["envs_per_worker"]
     cpus, gpus = config["cpus_per_node"], config["gpus_per_node"]
-    nodes = sorted(config["nodes"]) if not smoke or args.nodes is not None else [2]
-    total = config["trials"] if not smoke or args.trials is not None else 2
+    nodes = sorted(config["nodes"])
+    total = config["trials"]
     seeds = config["seeds"]
     runtime = selected_runtime(args.runtime)
     repetitions = args.repetitions if args.repetitions is not None else config["repetitions"].get(args.suite, 1)
@@ -113,17 +113,15 @@ def profiles(args, config):
                 pretrained=primary_source, environment=runtime, validation=False):
         if not validation and trials > len(seeds):
             raise ValueError(f"{key} needs {trials} distinct --seeds")
-        minimum = 1 if w * e == 1 else w + reserved
+        minimum = required_cpus(w, e, reserved)
         requested = args.cpus_per_trial if args.cpus_per_trial is not None else minimum
         if requested < minimum:
             raise ValueError(f"{key} needs {minimum} CPUs/trial")
-        if args.cpus_per_node is None and mode in {"collector", "density", "gpu", "container", "legacy"}:
+        if args.cpus_per_node is None and mode in {"collector", "density", "gpu", "container"}:
             c = max(c, requested * max(1, g))
         if requested > c and not validation:
             raise ValueError(f"{key} needs at least {requested} --cpus-per-node")
-        per_node = c // requested
-        if device == "cuda":
-            per_node = min(per_node, g)
+        per_node = trial_slots({"cpu": requested, "gpu": int(device == "cuda")}, [{"cpu": c, "gpu": g}])
         if not per_node and not validation:
             raise ValueError(f"{key} has no trial capacity")
         row = dict(profile=key, modes=[mode], algorithm=kind, scenario=scenario, learner=device, runtime=environment,
@@ -157,9 +155,9 @@ def profiles(args, config):
                 profile(f"density_{device}_{density}", "density", device, 1, cpus, comparison_gpus(device), workers, density, 1)
     if "strong" in modes:
         for n in nodes:
-            profile(f"strong_n{n}", "strong", distributed_device, n, (args.cpus_per_node or 6) if smoke else cpus,
-                    gpus if distributed_device == "cuda" else 0, (args.workers or 2) if smoke else workers,
-                    (args.envs_per_worker or 1) if smoke else envs, total)
+            profile(f"strong_n{n}", "strong", distributed_device, n, cpus,
+                    gpus if distributed_device == "cuda" else 0, workers,
+                    envs, total)
     if "weak" in modes:
         for n in nodes:
             trials = n * config["weak_trials_per_node"]
@@ -173,41 +171,32 @@ def profiles(args, config):
         for g in config["gpu_counts"]:
             profile(f"gpu_g{g}", "gpu", "cuda", 1, args.cpus_per_node or cpus * g, g, workers, envs, concurrency_trials)
     representative_device = "cpu" if smoke and learner != "cuda" else distributed_device
-    representative_cpus = args.cpus_per_node or (6 if smoke else cpus)
-    representative_workers = (args.workers or 2) if smoke else workers
-    representative_envs = (args.envs_per_worker or 1) if smoke else envs
     if "mappo" in modes:
-        profile("mappo_pretrained", "mappo", representative_device, 1, representative_cpus,
-                int(representative_device == "cuda"), representative_workers, representative_envs, 1,
+        profile("mappo_pretrained", "mappo", representative_device, 1, cpus,
+                int(representative_device == "cuda"), workers, envs, 1,
                 kind="mappo", scenario=config["mappo_scenario"], pretrained=source)
     if "adaptation" in modes:
         for arm, scenario in (("lora", config["lora_scenario"]), ("finetune", config["finetune_scenario"])):
-            profile(f"ppo_{arm}", "adaptation", representative_device, 1, representative_cpus,
-                    int(representative_device == "cuda"), representative_workers, representative_envs, 1,
+            profile(f"ppo_{arm}", "adaptation", representative_device, 1, cpus,
+                    int(representative_device == "cuda"), workers, envs, 1,
                     kind="ppo", scenario=scenario, pretrained=source)
     if "container" in modes:
         runtimes = list(dict.fromkeys(args.overhead_runtimes.split(",")))
         if any(r not in {"native", "crun", "apptainer"} for r in runtimes):
             raise ValueError("--overhead-runtimes must contain native, crun or apptainer")
         for run in runtimes:
-            profile(f"container_{run}", "container", representative_device, 1, representative_cpus,
-                    int(representative_device == "cuda"), representative_workers, representative_envs, 1, environment=run)
+            profile(f"container_{run}", "container", representative_device, 1, cpus,
+                    int(representative_device == "cuda"), workers, envs, 1, environment=run)
     if "transfers" in modes:
         profile("ray_transfers", "transfers", "cpu", max(2, min(n for n in nodes if n > 1) if max(nodes) > 1 else 2),
                 cpus, 0, 1, 1, 0, validation=True)
 
-    if args.profile in {"n02_g2", "n03_g2"}:
-        n = int(args.profile[1:3])
-        profile(args.profile, "legacy", "cuda", n, cpus, 2, 8, 8, config["trials"])
-    key = LEGACY_PROFILES.get(args.profile, args.profile)
-    if args.suite == "workers" and args.profile == "w16_n1g1":
-        key = "collector_cuda_16"
+    key = args.profile
     rows = [row for row in rows if key is None or row["profile"] == key or
             key == f"weak_n{row['nodes']}" and "weak" in row["modes"]]
     if not rows:
         raise ValueError("No configurations match the chosen suite, mode and profile")
-    settings = {key: args_value if (args_value := getattr(args, key)) is not None else
-                config[f"smoke_{'frames' if key == 'frames_per_batch' else key}"] if smoke else config[key]
+    settings = {key: config[key]
                 for key in ("steps", "frames_per_batch", "n_steps", "batch_size", "epochs")}
     if min(settings.values()) <= 0:
         raise ValueError("Training budget and optimizer settings must be positive")
@@ -236,7 +225,7 @@ def sweep(args, row, experiment_id):
     if row["source"]:
         bench["source_checkpoint"] = row["source"]
     if row["profile"] in {"ppo_lora", "ppo_finetune"}:
-        overrides.append("maps=generated_straight")
+        overrides.append("maps.family=straight")
     rate = .001 if row["algorithm"] == "ppo" and not row["source"] else .0001
     tags = ["hpc", args.suite, row["algorithm"], *row["modes"], row["runtime"], row["learner"],
             f"nodes-{row['nodes']}", f"cpus-{row['cpus_per_node']}", f"gpus-{row['gpus_per_node']}",
@@ -298,7 +287,7 @@ def main():
     if args.submit:
         if shutil.which("sbatch") is None:
             raise ValueError("sbatch unavailable")
-        tracked = ["src", "configs", "scenarios", "scripts", "run.py", "Dockerfile", ".dockerignore", "pyproject.toml", "requirements.txt"]
+        tracked = ["src", "configs", "scripts", "run.py", "Dockerfile", ".dockerignore", "pyproject.toml", "requirements.txt"]
         if subprocess.check_output(["git", "status", "--porcelain", "--", *tracked], text=True).strip():
             raise ValueError("Submit from a reviewed, clean checkout")
     if args.transfer_repeats < 1 or args.checkpoint_steps is not None and args.checkpoint_steps < 1:

@@ -190,7 +190,7 @@ def worker_collection_report():
     if first.measure_stages:
         packet["inference"] = inference_profile()
     process = _worker_telemetry(packet["collection_seconds"]) if first.telemetry else {}
-    if first.telemetry or policy.pipeline:
+    if first.telemetry or policy.worker_timing:
         process["cpu_seconds"] = time.process_time()
         if resource is not None:
             process["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (
@@ -370,8 +370,8 @@ class RaceEnvFactory:
     def _make_env(self, environment_id, seed):
         scenario = deepcopy(self.scenario)
         scenario["experiment"]["seed"] = seed
-        unified = scenario.get("protocol") == "ppo-unified-v1"
-        cls = RecoverableRaceEnv if unified else NativeRaceTorchRLEnv
+        restore_workers = scenario.get("experiment", {}).get("restore_workers", False)
+        cls = RecoverableRaceEnv if restore_workers else NativeRaceTorchRLEnv
         env = cls.from_scenario(
             scenario, scenario_dir=self.scenario_dir, environment_id=environment_id,
             reward_mode=self.agent_options["reward_mode"],
@@ -383,7 +383,7 @@ class RaceEnvFactory:
                 agent_options=self.agent_options, transitions=self.transitions,
                 focal_id=self.focal_id, profiling=self.profiling, collection_device=self.collection_device,
                 logging_policy=self.logging_policy)
-            if unified:
+            if restore_workers:
                 params = scenario["training_defaults"]
                 reports.batch_index = 0
                 # Variable updates may end at any synchronous wave.

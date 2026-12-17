@@ -119,7 +119,7 @@ def training_command(args, frames, destination, mask=None, *, backend="process",
     source_root = getattr(args, "source_root", PROJECT_ROOT)
     workers = args.workers if workers is None else workers
     envs_per_worker = args.envs_per_worker if envs_per_worker is None else envs_per_worker
-    command = [sys.executable, str(source_root / "run.py"), "--scenario", f"scenarios/{scenario}",
+    command = [sys.executable, str(source_root / "run.py"), "--scenario", f"configs/scenarios/{scenario}",
                "--total-steps", str(args.total_steps), "--seed", "42", "--no-wandb", "--no-render",
                "--torch-threads", str(args.torch_threads), "--output-dir", str(destination),
                "--run-id", destination.name, "--quiet"]

@@ -133,7 +133,7 @@ def collect_map_protocols(environment: Mapping[str, Any]) -> Dict[str, Dict[str,
     return protocols
 
 
-EXPERIMENT_SOURCE_PATHS = ("src", "configs", "scenarios", "scripts", "run.py",
+EXPERIMENT_SOURCE_PATHS = ("src", "configs", "scripts", "run.py",
                            "Dockerfile", ".dockerignore", "pyproject.toml", "requirements.txt")
 
 

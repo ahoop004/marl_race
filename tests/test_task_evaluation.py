@@ -36,7 +36,7 @@ def test_standalone_p1_selection_replays_training_seed_map_pairs(tmp_path):
     from training.algorithms import create_learner, learner_params
     from training.selection import create_selection_evaluator
 
-    source = ROOT / "scenarios/ppo_p1.yaml"
+    source = ROOT / "configs/scenarios/ppo_multitask.yaml"
     scenario = load_and_expand_scenario(source, overrides=[
         "execution.params.device=cpu", "evaluation.max_steps=1", "wandb.enabled=false"])
     task = create_race_task(scenario)
@@ -72,7 +72,7 @@ def test_standalone_team_evaluation_writes_summary_from_final_checkpoint_directo
     from training.algorithms import create_learner, learner_params
 
     monkeypatch.setenv("PYGLET_HEADLESS", "true")
-    source = ROOT / "scenarios/mappo_2v2_completion_scratch.yaml"
+    source = ROOT / "configs/scenarios/mappo_2v2_completion_scratch.yaml"
     scenario = load_and_expand_scenario(str(source), overrides=["execution.params.device=cpu"])
     scenario["evaluation"]["max_steps"] = 1
     checkpoint_dir = tmp_path / "run"
@@ -104,7 +104,7 @@ def test_solo_actor_extraction_preserves_identity_and_native_deterministic_actio
     from core.task_builder import create_race_task
     from training.algorithms import learner_params, create_learner
 
-    ppo_config = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml",
+    ppo_config = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_pretrain.yaml",
         overrides=["network=mlp_base", "environment.lidar_beams=108"])
     with_task = create_race_task(ppo_config)
     try:
@@ -119,7 +119,7 @@ def test_solo_actor_extraction_preserves_identity_and_native_deterministic_actio
         config, policy, checkpoint = ppo_config, ppo, source
         ids = ["car_0"]
     else:
-        config = load_and_expand_scenario("scenarios/mappo_2v2_completion_scratch.yaml",
+        config = load_and_expand_scenario("configs/scenarios/mappo_2v2_completion_scratch.yaml",
             overrides=["network=mlp_base", "environment.lidar_beams=108", f"adaptation={adaptation}"])
         task = create_race_task(config)
         try:
@@ -182,7 +182,7 @@ def test_solo_actor_extraction_preserves_identity_and_native_deterministic_actio
     folder = tmp_path / "solo_report"
     evaluator.run_evaluation(evaluation_config, SimpleNamespace(checkpoint=str(checkpoint), eval_actor=ids[-1],
         eval_protocol="final", eval_episodes=1, max_steps=2, scenario=config["_configuration"]["source"], run_id="solo-test", output_dir=str(folder)),
-        ConsoleLogger(verbose=False), ROOT / "scenarios")
+        ConsoleLogger(verbose=False), ROOT / "configs" / "scenarios")
     report = json.loads((folder / "evaluation_report.json").read_text())
     assert report["checkpoint_sha256"] == payload["_identity"]["sha256"]
     assert report["actor_identity"]["source_actor"] == ids[-1]
@@ -329,10 +329,10 @@ def test_task_creation_does_not_depend_on_learner_algorithm_or_global_rng(monkey
     from core.task_builder import create_race_task
 
     monkeypatch.setenv("PYGLET_HEADLESS", "true")
-    config = load_and_expand_scenario(str(ROOT / "scenarios/ppo_lap_completion_pretrain.yaml"))
+    config = load_and_expand_scenario(str(ROOT / "configs/scenarios/ppo_lap_completion_pretrain.yaml"))
     config["agents"]["car_0"]["algorithm"] = "future_learner"
     state = torch.random.get_rng_state().clone()
-    task = create_race_task(config, scenario_dir=ROOT / "scenarios",
+    task = create_race_task(config, scenario_dir=ROOT / "configs" / "scenarios",
                             roles=AgentRoles(("car_0",), ()))
     try:
         assert task.possible_agents == ("car_0",)
@@ -363,18 +363,18 @@ def test_selection_evaluator_repeats_fixed_seed_races_and_keeps_training_task_is
     from training.selection import create_selection_evaluator
 
     monkeypatch.setenv("PYGLET_HEADLESS", "true")
-    config = load_and_expand_scenario(str(ROOT / "scenarios/mappo_2v2_completion_scratch.yaml"))
+    config = load_and_expand_scenario(str(ROOT / "configs/scenarios/mappo_2v2_completion_scratch.yaml"))
     config["environment"]["max_steps"] = 2
     config["evaluation"].update(max_steps=2, episodes=3)
     config["evaluation"].pop("protocols", None)
     config["training_defaults"].update(hidden_dims=[4], device="cpu")
-    training_task = create_race_task(config, scenario_dir=ROOT / "scenarios")
+    training_task = create_race_task(config, scenario_dir=ROOT / "configs" / "scenarios")
     evaluator = None
     try:
         spec = training_task.spec
         params = learner_params(config, spec, "mappo")
         policy = create_learner("mappo", spec, params, training=False)
-        evaluator = create_selection_evaluator("mappo", config, ROOT / "scenarios", spec, params).bind_agent(policy)
+        evaluator = create_selection_evaluator("mappo", config, ROOT / "configs" / "scenarios", spec, params).bind_agent(policy)
         expected = evaluator.evaluate()
         assert expected == evaluator.evaluate()
         assert len(expected["episode_results"]) == 3

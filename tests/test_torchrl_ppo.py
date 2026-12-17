@@ -168,7 +168,7 @@ def test_serial_trainers_stop_after_update_and_keep_evaluated_weights(algorithm,
     from core.scenario import load_and_expand_scenario
     from core.task_builder import create_race_task
 
-    scenarios = Path(__file__).resolve().parents[1] / "scenarios"
+    scenarios = Path(__file__).resolve().parents[1] / "configs" / "scenarios"
     filename = "ppo_lap_completion_pretrain.yaml" if algorithm == "ppo" else "mappo_2v2_completion_scratch.yaml"
     overrides = [f"algorithm.backend=torchrl",
                  "experiment.total_steps=7", "environment.max_steps=10", "evaluation.enabled=false",

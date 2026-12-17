@@ -173,8 +173,6 @@ def evaluation_scenario(scenario, protocol):
     if ("episodes_per_map" in protocol or protocol.get("require_map_coverage") or
             (protocol["name"] == "final" and "map_bundles" in (result["evaluation"].get("final_test") or {}))):
         env.update(map_cycle="per_episode", map_pick="round_robin", epoch_shuffle=False)
-    elif protocol["name"] == "selection" and result.get("protocol") == "ppo-unified-v1":
-        env["epoch_shuffle"] = False
     if "lineup" in protocol or "agent_teams" in protocol or "opponents" in protocol:
         from core.scenario import validate_scenario
         validate_scenario(result)

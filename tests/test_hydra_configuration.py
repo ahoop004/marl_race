@@ -14,9 +14,9 @@ from training.algorithms import resolve_training_params
 from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol
 
 
-PRETRAIN = "scenarios/ppo_lap_completion_pretrain.yaml"
-TEAM = "scenarios/mappo_2v2_completion_scratch.yaml"
-REPRODUCTION = "scenarios/ppo_historical_reproduction.yaml"
+PRETRAIN = "configs/scenarios/ppo_lap_completion_pretrain.yaml"
+TEAM = "configs/scenarios/mappo_2v2_completion_scratch.yaml"
+REPRODUCTION = "configs/scenarios/ppo_historical_reproduction.yaml"
 
 
 def test_historical_reproduction_configuration_tasks_and_lr_horizon():
@@ -69,7 +69,7 @@ def test_historical_reproduction_configuration_tasks_and_lr_horizon():
         for key, value in params.items():
             assert effective_params[key] == value
         assert task.spec.observation_dims["car_0"] == 158
-        evaluator = create_selection_evaluator("ppo", config, PROJECT_ROOT / "scenarios",
+        evaluator = create_selection_evaluator("ppo", config, PROJECT_ROOT / "configs" / "scenarios",
                                                task.spec, effective_params)
         for constructed in (task, evaluator.task):
             components = constructed.reward_composers["car_0"]._components
@@ -153,16 +153,16 @@ def digest(value):
 # The retired migration fingerprints belong to 8e325d0 (available through Git).
 # Current configurations intentionally include subsequent vehicle and LoRA changes.
 COMPLETION_PRESETS = [
-    "scenarios/mappo_2v2_completion_lora.yaml",
-    "scenarios/mappo_2v2_completion_pretrained.yaml",
-    "scenarios/mappo_2v2_completion_pretrained_shared.yaml",
+    "configs/scenarios/mappo_2v2_completion_lora.yaml",
+    "configs/scenarios/mappo_2v2_completion_pretrained.yaml",
+    "configs/scenarios/mappo_2v2_completion_pretrained_shared.yaml",
     TEAM, PRETRAIN,
-    "scenarios/ppo_lap_completion_transfer.yaml",
-    "scenarios/ppo_lap_completion_transfer_3lap.yaml",
+    "configs/scenarios/ppo_lap_completion_transfer.yaml",
+    "configs/scenarios/ppo_lap_completion_transfer_3lap.yaml",
 ]
 
 
-@pytest.mark.parametrize("path", [*COMPLETION_PRESETS, "scenarios/render/racing_mpc.yaml"])
+@pytest.mark.parametrize("path", [*COMPLETION_PRESETS, "configs/scenarios/render/racing_mpc.yaml"])
 def test_current_presets_preserve_effective_configuration_when_frozen(path, tmp_path):
     config = load_and_expand_scenario(path)
     validate_experiment_scenario(config)
@@ -272,7 +272,7 @@ def test_hydra_merge_list_null_deletion_and_addition_semantics(tmp_path):
 
 
 def test_explicit_consumer_field_overrides_take_precedence_over_group_defaults():
-    config = load_and_expand_scenario("scenarios/ppo_lap_completion_transfer.yaml", overrides=[
+    config = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_transfer.yaml", overrides=[
         "++experiment.checkpoint=../outputs/custom/best.pt", "++training_defaults.learning_rate=0.002",
     ])
     assert config["experiment"]["checkpoint"] == str(PROJECT_ROOT / "outputs/custom/best.pt")
@@ -303,13 +303,13 @@ def test_source_map_checkpoint_and_output_paths_ignore_cwd(tmp_path, monkeypatch
     from core.environment_config import resolve_environment_config
 
     monkeypatch.chdir(tmp_path)
-    path = "scenarios/ppo_lap_completion_transfer.yaml"
+    path = "configs/scenarios/ppo_lap_completion_transfer.yaml"
     config = load_and_expand_scenario(path, overrides=["maps.root=maps"])
     assert source_path(path) == PROJECT_ROOT / path
     assert config["experiment"]["checkpoint"] == str(PROJECT_ROOT / "outputs/pretrain/best.pt")
     assert config["paths"]["source_root"] == str(PROJECT_ROOT / "src")
     assert config["paths"]["output_root"] == str(PROJECT_ROOT / "outputs")
-    env = resolve_environment_config(config, mode="eval", scenario_dir=PROJECT_ROOT / "scenarios")
+    env = resolve_environment_config(config, mode="eval", scenario_dir=PROJECT_ROOT / "configs" / "scenarios")
     assert env["map_dir"] == str(PROJECT_ROOT / "maps")
     assert Path(env["map_dir"], env["map_yaml"]).is_file()
     assert Path.cwd() == tmp_path
@@ -432,7 +432,7 @@ def test_resolved_config_and_choices_are_saved_with_experiments(tmp_path):
 def test_serial_profiling_presets_keep_production_settings_separate(algorithm, target, rate):
     production_path = PRETRAIN if algorithm == "ppo" else TEAM
     production = load_and_expand_scenario(production_path)
-    config = load_and_expand_scenario(f"scenarios/{algorithm}_serial_profile.yaml")
+    config = load_and_expand_scenario(f"configs/scenarios/{algorithm}_serial_profile.yaml")
     validate_experiment_scenario(config)
     values = resolve_training_params(config["agents"]["car_0"], config)
     assert values["n_steps"] == target and values["frames_per_batch"] == 256
@@ -465,7 +465,7 @@ def test_serial_profiling_presets_keep_production_settings_separate(algorithm, t
         if not agent["trainable"]:
             assert agent["params"]["max_speed"] == 8.
     assert production["environment"]["friction"]["train"] == dict(mode="gaussian", relative_std=.02)
-    overridden = load_and_expand_scenario(f"scenarios/{algorithm}_serial_profile.yaml", overrides=[
+    overridden = load_and_expand_scenario(f"configs/scenarios/{algorithm}_serial_profile.yaml", overrides=[
         "experiment.total_steps=9", "experiment.measure_mpc=true", "execution.params.device=cuda"])
     assert overridden["experiment"]["measure_mpc"] is True
     assert overridden["experiment"]["total_steps"] == 9
@@ -509,7 +509,7 @@ def test_adaptation_arms_resolve_one_configurable_checkpoint_outside_cwd(tmp_pat
         config = load_and_expand_scenario(TEAM, overrides=[f"adaptation={adaptation}",
             "paths.pretrained_checkpoint=outputs/shared-source/best.pt"])
         assert config["training_defaults"]["pretrained_actor_checkpoint"] == str(PROJECT_ROOT / "outputs/shared-source/best.pt")
-    config = load_and_expand_scenario("scenarios/ppo_lap_completion_transfer.yaml", overrides=[
+    config = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_transfer.yaml", overrides=[
         "paths.pretrained_checkpoint=outputs/shared-source/best.pt", "reward=solo_transfer_metres"])
     assert config["experiment"]["checkpoint"] == str(PROJECT_ROOT / "outputs/shared-source/best.pt")
     assert config["agents"]["car_0"]["reward"]["reward"]["progress_delta_bonus"]["units"] == "metres"
@@ -517,7 +517,7 @@ def test_adaptation_arms_resolve_one_configurable_checkpoint_outside_cwd(tmp_pat
 
 @pytest.mark.parametrize("value", ["1", "null", "yes"])
 def test_mpc_profiling_requires_boolean(value):
-    config = load_and_expand_scenario("scenarios/mappo_serial_profile.yaml", overrides=[
+    config = load_and_expand_scenario("configs/scenarios/mappo_serial_profile.yaml", overrides=[
         f"experiment.measure_mpc={value}"])
     with pytest.raises(ScenarioError, match="measure_mpc must be boolean"):
         validate_experiment_scenario(config)
@@ -525,14 +525,14 @@ def test_mpc_profiling_requires_boolean(value):
 
 @pytest.mark.parametrize("value", ["-1", "33", "true", "1.5"])
 def test_detail_profiling_requires_bounded_sample_budget(value):
-    config = load_and_expand_scenario("scenarios/ppo_serial_profile.yaml", overrides=[
+    config = load_and_expand_scenario("configs/scenarios/ppo_serial_profile.yaml", overrides=[
         f"++experiment.profiling_detail_samples={value}"])
     with pytest.raises(ScenarioError, match="profiling_detail_samples"):
         validate_experiment_scenario(config)
 
 
 def test_detail_profiling_hydra_override():
-    config = load_and_expand_scenario("scenarios/ppo_serial_profile.yaml", overrides=[
+    config = load_and_expand_scenario("configs/scenarios/ppo_serial_profile.yaml", overrides=[
         "++experiment.measure_stages=true", "++experiment.profiling_detail_samples=8"])
     validate_experiment_scenario(config)
     assert config["experiment"]["profiling_detail_samples"] == 8
@@ -541,7 +541,7 @@ def test_detail_profiling_hydra_override():
 @pytest.mark.parametrize("scenario", ["ppo_lap_completion_transfer", "ppo_lap_completion_transfer_3lap",
                                       "ppo_generated_finetune", "ppo_generated_lora"])
 def test_transfer_selection_covers_each_track_once(scenario):
-    config = load_and_expand_scenario(f"scenarios/{scenario}.yaml")
+    config = load_and_expand_scenario(f"configs/scenarios/{scenario}.yaml")
     selection = resolve_evaluation_protocol(config, "selection")
     assert config["environment"]["map_pick"] == "round_robin"
     assert selection["episodes"] == len(selection["map_bundles"])

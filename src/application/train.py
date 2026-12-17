@@ -41,7 +41,7 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     trainer.initialization_seconds = time.perf_counter() - initialization_started
     if setup.recovery_state is not None:
         trainer.restore_training_state(setup.recovery_state)
-    elif scenario.get("protocol") == "ppo-unified-v1":
+    elif scenario.get("experiment", {}).get("restore_workers", False):
         recovery_checkpoint = next(h for h in hooks if isinstance(h, CheckpointHook))
         selection = next((h for h in hooks if isinstance(h, EvaluationCheckpointHook)), None)
         trainer.total_steps, trainer.n_episodes = total_steps, 0
@@ -60,12 +60,8 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         trainer.train(training_episodes, total_steps=total_steps)
     if primary:
         # Include end-of-run service work, especially latest/final checkpoint saves.
-        extra = {}
-        if phase := scenario.get("phase2"):
-            extra["checkpoint_bytes"] = {p.name: p.stat().st_size for p in Path(output_dir).glob("*.pt")}
-            extra["phase2"] = phase
         csv_logger.flush()
-        csv_logger.save_summary({**extra, **trainer.checkpoint_progress(), **trainer.service_metrics(),
+        csv_logger.save_summary({**trainer.checkpoint_progress(), **trainer.service_metrics(),
                                  **trainer.performance_metrics(),
                                  **({"mpc_profile": trainer.mpc_summary()} if trainer.measure_mpc else {}),
                                  **({"hybrid_profile": trainer.hybrid_summary()} if trainer.measure_hybrid else {})})

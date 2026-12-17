@@ -15,7 +15,7 @@ from env.spaces import SpaceSpec
 from env.types import GlobalState
 
 
-SCENARIOS = Path(__file__).resolve().parents[1] / "scenarios"
+SCENARIOS = Path(__file__).resolve().parents[1] / "configs" / "scenarios"
 
 
 def ppo_scenario():

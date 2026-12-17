@@ -126,8 +126,8 @@ def test_ppo_lora_resume_restores_optimizer_scheduler_and_continues(tmp_path):
 
 @pytest.mark.parametrize("family", [None, "straight", "sweeper", "hairpin", "chicane", "s_curve"])
 def test_generated_ppo_scenarios_preserve_splits_and_adapter_params(family):
-    overrides = [] if family is None else [f"maps=generated_{family}"]
-    config = load_and_expand_scenario("scenarios/ppo_generated_lora.yaml", overrides=overrides)
+    overrides = [] if family is None else [f"maps.family={family}"]
+    config = load_and_expand_scenario("configs/scenarios/ppo_generated_lora.yaml", overrides=overrides)
     validate_experiment_scenario(config)
     assert config["training_defaults"]["lora"]["mode"] == "shared"
     maps = config["maps"]
@@ -137,7 +137,7 @@ def test_generated_ppo_scenarios_preserve_splits_and_adapter_params(family):
     from core.map_selection import resolve_bundle_yaml
     from pathlib import Path
     assert all(resolve_bundle_yaml(Path(maps["root"]), p).is_file() for p in maps["available"])
-    full = load_and_expand_scenario("scenarios/ppo_generated_finetune.yaml", overrides=overrides)
+    full = load_and_expand_scenario("configs/scenarios/ppo_generated_finetune.yaml", overrides=overrides)
     validate_experiment_scenario(full)
     assert full["environment"] == config["environment"]
     assert full["agents"] == config["agents"]
@@ -146,7 +146,7 @@ def test_generated_ppo_scenarios_preserve_splits_and_adapter_params(family):
 
 def test_cli_checkpoint_override_retains_ppo_lora():
     from application.cli import apply_cli_overrides, parse_args
-    path = "scenarios/ppo_generated_lora.yaml"
+    path = "configs/scenarios/ppo_generated_lora.yaml"
     args = parse_args(["--scenario", path, "--checkpoint", "/tmp/source.pt"])
     config = apply_cli_overrides(load_and_expand_scenario(path), args)
     validate_experiment_scenario(config)

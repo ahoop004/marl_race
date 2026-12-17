@@ -27,8 +27,8 @@ from support.ppo import Capture, trainer as ppo_trainer
 from support.mappo import BOUNDS, IDS, params as mappo_params
 
 
-PRETRAIN = "scenarios/ppo_lap_completion_pretrain.yaml"
-TEAM = "scenarios/mappo_2v2_completion_scratch.yaml"
+PRETRAIN = "configs/scenarios/ppo_lap_completion_pretrain.yaml"
+TEAM = "configs/scenarios/mappo_2v2_completion_scratch.yaml"
 PRESETS = {"mlp": [256, 256], "mlp_small": [128, 128], "mlp_base": [256, 256],
            "mlp_wide": [512, 512], "mlp_deep": [256] * 4, "resmlp_base": None}
 

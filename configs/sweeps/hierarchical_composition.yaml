@@ -1,0 +1,24 @@
+name: Hierarchical composition
+experiment_id: hierarchical-composition
+algorithm: ppo
+scenario: configs/scenarios/ppo_hierarchical_composition.yaml
+continual: true
+total_steps: 57344000
+seeds: [42]
+sweep_seed: 2026
+search:
+  method: grid
+  parameters:
+    composition_distribution:
+      type: choice
+      values: [dirichlet, logistic_normal, positive_gaussian, signed_gaussian]
+    # Each schedule sets the decision interval, collector layout and PPO batch sizes together.
+    composition_schedule:
+      type: choice
+      values: [k5, k20]
+max_concurrent_trials: 2
+# Reserve enough CPUs for the largest schedule in the grid.
+resources_per_trial: {cpu: 38, gpu: 1}
+fixed_overrides: []
+evaluation: {seed: 10042, episodes: 10, max_steps: 8000}
+wandb: {mode: disabled}

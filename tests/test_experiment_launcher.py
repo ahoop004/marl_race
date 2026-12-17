@@ -8,12 +8,12 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from marl_race.experiments import launch_experiment as launch
+from marl_race.execution import launch_experiment as launch
 
 
 def arguments(root, **kwargs):
-    values = dict(root=root, scenario="scenarios/ppo_lora_families.yaml", source=None,
-                  overrides=[], seed=None, profile=None, steps_per_task=None, workers=None,
+    values = dict(root=root, scenario="configs/scenarios/ppo_lora_families.yaml", source=None,
+                  overrides=[], seed=None, workers=None,
                   envs_per_worker=None, reserved_cpus=None, resume=False, prepare_only=False)
     values.update(kwargs)
     return Namespace(**values)
@@ -39,6 +39,71 @@ def test_rank_striding_executes_every_family_once(tasks, family_configs, tmp_pat
         assert executions[0] == ["straight", "s_curve"]
     if tasks == 5:
         assert all(len(names) == 1 for names in executions.values())
+
+
+def test_local_tasks_isolate_cpus_and_continue_after_failure(tmp_path, monkeypatch):
+    from threading import Barrier
+
+    items = {"a": {}, "b": {}, "c": {}}
+    monkeypatch.setattr(launch, "task_identity", lambda: (0, 1, [2, 3, 6, 7]))
+    monkeypatch.delenv("SLURM_PROCID", raising=False)
+    monkeypatch.setattr(launch, "prepare_manifest", lambda args, cpus: {"items": items})
+    started = Barrier(2)
+    cpus = {}
+
+    def run(args, name, config, identity):
+        cpus[name] = identity[2]
+        if name != "c":
+            started.wait(timeout=5)
+        if name == "a":
+            raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(launch, "run_item", run)
+    with pytest.raises(SystemExit, match="Failed work items: a"):
+        launch.main(["--root", str(tmp_path), "--scenario", "unused.yaml", "--tasks", "2"])
+    assert cpus == {"a": [2, 3], "b": [6, 7], "c": [2, 3]}
+
+
+@pytest.mark.parametrize("edges", [{"a": ["missing"]}, {"a": ["b", "b"]}, {"a": ["b"], "b": ["a"]}])
+def test_invalid_dependencies_fail_before_launch(edges):
+    with pytest.raises(ValueError):
+        launch.dependency_order({"a": [], "b": [], **edges})
+
+
+def test_dependencies_verify_artifacts_and_isolate_failure(tmp_path, monkeypatch):
+    edges = {"join": ["a", "b"], "child": ["join"]}
+    items = {name: {"launch": {"depends": edges}, "_launch": {"run_id": name, "trial_key": name}}
+             for name in ("child", "join", "a", "b", "other")}
+    monkeypatch.setattr(launch, "task_identity", lambda: (0, 1, [0, 1, 2, 3]))
+    monkeypatch.delenv("SLURM_PROCID", raising=False)
+    monkeypatch.setattr(launch, "prepare_manifest", lambda *args: {"items": items})
+    calls = []
+
+    def run(args, name, config, identity, *, inputs):
+        out = args.root / name
+        assert set(inputs) == set(edges.get(name, []))
+        if not out.exists():
+            out.mkdir()
+            calls.append(name)
+            (out / "final.pt").write_bytes(name.encode())
+            (out / "run_summary.json").write_text("{}")
+        return launch.completion_receipt(out, config, inputs)
+
+    monkeypatch.setattr(launch, "run_item", run)
+    command = ["--root", str(tmp_path), "--tasks", "2"]
+    launch.main([*command, "--scenario", "unused.yaml"])
+    assert sorted(calls) == sorted(items)
+    assert calls.index("join") > max(calls.index("a"), calls.index("b"))
+    assert calls.index("child") > calls.index("join")
+    summary, = (tmp_path / ".dispatch").glob("*/_summary.json")
+    assert set(json.loads(summary.read_text())) == set(items)
+    (tmp_path / "a/final.pt").write_bytes(b"changed")
+    with pytest.raises(SystemExit, match="Failed work items"):
+        launch.main([*command, "--resume"])
+    attempt, = [d for d in (tmp_path / ".dispatch").iterdir() if d != summary.parent]
+    states = {f.stem: json.loads(f.read_text())["state"] for f in attempt.glob("*.json")}
+    assert states == {"a": "failed", "b": "completed", "other": "completed",
+                      "join": "blocked", "child": "blocked"}
 
 
 def test_affinity_workers_alignment_and_explicit_overrides(family_configs):
@@ -67,7 +132,7 @@ def test_scenario_budget_and_continual_conditions(tmp_path):
     assert all(c["experiment"]["episodes"] == 19 for c in configs.values())
     assert all(not c["environment"].get("no_progress") for c in configs.values())
     for profile, steps in (("pilot", 2000000), ("full", 10000000)):
-        configs, _ = launch.prepare_configs(arguments(tmp_path, scenario="scenarios/ppo_continual.yaml", profile=profile), 16)
+        configs, _ = launch.prepare_configs(arguments(tmp_path, scenario="configs/scenarios/ppo_continual.yaml", overrides=[f"continual={profile}"]), 16)
         assert list(configs) == ["full_finetune", "ppo_lora"]
         assert {c["adaptation"]["mode"] for c in configs.values()} == {"full_finetune", "lora"}
         assert all(c["experiment"]["total_steps"] == steps * len(c["continual"]["families"]) for c in configs.values())
@@ -173,7 +238,7 @@ def test_task_gpu_visibility_is_relative_and_preserved(family_configs, monkeypat
         launch.validate_gpu(family_configs["straight"])
 
 
-def test_cpu_preflight_assigns_one_family_per_node(tmp_path, monkeypatch, capsys):
+def test_cpu_preflight_checks_every_assigned_item(tmp_path, monkeypatch, capsys):
     import torch
     from support.ppo import agent
 
@@ -184,23 +249,32 @@ def test_cpu_preflight_assigns_one_family_per_node(tmp_path, monkeypatch, capsys
     agent().save_checkpoint(source)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     monkeypatch.setattr(launch.os, "sched_getaffinity", lambda pid: set(range(32)))
-    for key, value in {"SLURM_NTASKS": "5", "SLURM_JOB_NUM_NODES": "5", "SLURM_LOCALID": "0",
+    for key, value in {"SLURM_NTASKS": "2", "SLURM_JOB_NUM_NODES": "2", "SLURM_LOCALID": "0",
                        "SLURM_CPUS_PER_TASK": "32", "SLURM_JOB_ID": "local-preflight"}.items():
         monkeypatch.setenv(key, value)
-    command = ["--scenario", "scenarios/ppo_lora_families.yaml", "--root", str(root), "--source", str(source),
+    command = ["--scenario", "configs/scenarios/ppo_lora_families.yaml", "--root", str(root), "--source", str(source),
                "--workers", "24", "--reserved-cpus", "8", "--independent-cpu", "--verify-allocation",
                "--shared-token", "shared", "--set", "execution.params.device=cpu",
                "--set", "execution.params.collection_device=cpu", "--set", "evaluation.enabled=true",
                "--set", "experiment.async_evaluation=true"]
-    for rank, family in enumerate(("straight", "sweeper", "hairpin", "chicane", "s_curve")):
+    launch.main([*command, "--plan", "--tasks", "2", "--plan-cpus", "32"])
+    preview = yaml.safe_load(capsys.readouterr().out)
+    assert preview["assignment"] == {0: ["straight", "hairpin", "s_curve"], 1: ["sweeper", "chicane"]}
+    assert preview["max_concurrent_items"] == 2
+    assert not (root / "launch_manifest.yaml").exists()
+    for rank, families in preview["assignment"].items():
         monkeypatch.setenv("SLURM_PROCID", str(rank))
         monkeypatch.setenv("SLURMD_NODENAME", f"simulated-{rank}")
         launch.main(command)
         output = capsys.readouterr().out
-        assert f"Verified {family}: rank={rank} node=simulated-{rank} cpus=32 collectors=24x4" in output
-        assert "eval_workers=1 cuda=0" in output
+        assert output.count("Verified ") == len(families)
+        for family in families:
+            assert f"Verified {family}: rank={rank} node=simulated-{rank} cpus=32 collectors=24x4" in output
+        assert "eval_workers=1 device=cpu" in output
     manifest = yaml.safe_load((root / "launch_manifest.yaml").read_text())
     assert manifest["source"]["sha256"] == launch.sha256(source)
+    assert preview["trial_keys"] == {n: c["_launch"]["trial_key"] for n, c in manifest["items"].items()}
+    assert len(set(preview["trial_keys"].values())) == len(manifest["items"])
     assert all(config["experiment"]["episodes"] == 30000 for config in manifest["items"].values())
     assert len({config["_launch"]["run_id"] for config in manifest["items"].values()}) == 5
     assert all(set(config["maps"]["selection"]).isdisjoint(config["maps"]["final_test"])
@@ -239,7 +313,7 @@ def test_slurm_runtime_inherits_allocation_and_propagates_failure(tmp_path):
                     "sys.exit(int(os.environ.get('LAUNCH_EXIT', '0')))\n")
     srun.chmod(0o755)
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", CRUN="/bin/true",
-               REPO_DIR=str(launch.REPO), RUN_ROOT=str(tmp_path / "run"), SLURM_JOB_ID="test",
+               REPO_DIR=str(launch.REPO), SCENARIO="configs/scenarios/parallel_example.yaml", RUN_ROOT=str(tmp_path / "run"), SLURM_JOB_ID="test",
                SLURM_NTASKS="5", SLURM_CPUS_PER_TASK="32", SLURM_GPUS_PER_TASK="1",
                SLURM_GPUS_ON_NODE="1", SLURM_JOB_GPUS="", LAUNCH_ARGUMENTS=str(tmp_path / "args.json"))
     script = launch.REPO / "scripts/hpc/experiment.sbatch"
@@ -255,13 +329,15 @@ def test_slurm_runtime_inherits_allocation_and_propagates_failure(tmp_path):
     scontrol = bindir / "scontrol"
     scontrol.symlink_to("/bin/true")
     cpu_script = launch.REPO / "scripts/hpc/experiment_cpu.sbatch"
-    assert "#SBATCH --partition=main" in cpu_script.read_text()
+    assert "#SBATCH --partition=" not in cpu_script.read_text()
     assert "--gpus" not in cpu_script.read_text()
     result = subprocess.run(["bash", str(cpu_script)], env=dict(env, SLURM_JOB_NUM_NODES="5", SLURM_GPUS_PER_TASK="0",
                             SLURM_GPUS_ON_NODE="0",
                             SLURM_JOB_PARTITION="main", PREFLIGHT_ONLY="1"), capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     command = json.loads((tmp_path / "args.json").read_text())
+    assert "--workers" not in command and "--reserved-cpus" not in command
+    assert "experiment.async_evaluation=true" not in command
     assert "--independent-cpu" in command and "--verify-allocation" in command
     assert "--ntasks=5" in command and "--ntasks-per-node=1" in command and "--cpus-per-task=32" in command
     assert not any(arg.startswith(("--gpu-bind", "--gpus", "--gres")) for arg in command)

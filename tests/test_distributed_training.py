@@ -220,7 +220,7 @@ def _collector_worker(rank, rendezvous, directory, backend):
     try:
         for algorithm in ("ppo", "mappo"):
             name = "ppo_lap_completion_pretrain.yaml" if algorithm == "ppo" else "mappo_2v2_completion_scratch.yaml"
-            scenario_path = PROJECT_ROOT / "scenarios" / name
+            scenario_path = PROJECT_ROOT / "configs" / "scenarios" / name
             scenario = load_and_expand_scenario(scenario_path, overrides=[
                 "experiment.distributed=true", "experiment.parallel_envs=2", "experiment.envs_per_worker=2",
                 f"++experiment.collection_backend={backend}", "experiment.total_steps=16",

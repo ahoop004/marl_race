@@ -24,7 +24,7 @@ def modular_transfer_pair(preset="cnn1d_base", head="mlp", actor_mode="shared", 
                 choices += ["network.actor.encoder.num_blocks=1"]
         if head == "resmlp":
             choices += ["network.actor.architecture=resmlp", "++network.actor.width=16", "++network.actor.num_blocks=2"]
-        config = load_and_expand_scenario(f"scenarios/{path}.yaml", overrides=choices)
+        config = load_and_expand_scenario(f"configs/scenarios/{path}.yaml", overrides=choices)
         configs.append(config)
         composers.append(ObservationComposer.from_config(config["agents"]["car_0"]["observation"], config["environment"]))
     source_config, target_config = configs

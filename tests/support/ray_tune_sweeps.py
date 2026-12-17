@@ -3,11 +3,13 @@ import sys
 from types import ModuleType, SimpleNamespace
 import pytest
 import yaml
-from marl_race.experiments import ray_tune_trials as adapter
+from marl_race.execution import ray_tune_trials as adapter
 
 
 @pytest.fixture
 def tune(monkeypatch):
+    # Let TorchRL discover installed backends before tests replace ray in sys.modules.
+    import torchrl  # noqa: F401
     # Lightweight stand-ins exercise orchestration without installing Ray.
     class Domain:
         def __init__(self, kind, *values):
@@ -42,7 +44,7 @@ def tune(monkeypatch):
 
 
 def spec_file(tmp_path, **updates):
-    spec = yaml.safe_load((adapter.REPO / "scripts/sweeps/ppo_lr_smoke.yaml").read_text())
+    spec = yaml.safe_load((adapter.REPO / "configs/sweeps/ppo_lr_smoke.yaml").read_text())
     spec.update(updates)
     path = tmp_path / "sweep.yaml"
     path.write_text(yaml.safe_dump(spec))

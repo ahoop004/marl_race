@@ -292,7 +292,7 @@ def optimize_ppo(agent, data, *, group=None):
                 with detail("sampled_gradient_clipping") if detail else nullcontext():
                     norm = torch.nn.utils.clip_grad_norm_(agent._optim_parameters, agent.max_grad_norm,
                                                          error_if_nonfinite=getattr(agent,'require_finite',False))
-                    if report and getattr(agent, "unified_metrics", False):
+                    if report and getattr(agent, "map_metrics", False):
                         norms.append(norm.detach())
                 with detail("sampled_optimizer_step") if detail else nullcontext():
                     agent.optimizer.step()

@@ -379,7 +379,7 @@ def test_logging_profiles_preserve_training_and_flush_partial_interval(tmp_path,
     from training.runtime import preserve_random_state
     from utils.torch_io import validate_checkpoint_compatibility
 
-    source = PROJECT_ROOT / "scenarios/ppo_lap_completion_pretrain.yaml"
+    source = PROJECT_ROOT / "configs/scenarios/ppo_lap_completion_pretrain.yaml"
     config = load_and_expand_scenario(source, overrides=[
         "wandb.enabled=false", "execution.params.device=cpu", "experiment.parallel_envs=1",
         "experiment.envs_per_worker=1", "experiment.total_steps=12", "environment.max_steps=2",
@@ -456,18 +456,18 @@ def test_compact_laps_keep_valid_denominators_without_histories(monkeypatch):
     assert totals["valid_laps"] == 2 and totals["lap_time"] == 1.
 
 
-@pytest.mark.parametrize("profile,pipeline", [("standard", False), ("off", True)])
-def test_unified_worker_keeps_recovery_without_building_races(monkeypatch, profile, pipeline):
+@pytest.mark.parametrize("profile,worker_timing", [("standard", False), ("off", True)])
+def test_process_worker_keeps_recovery_without_building_races(monkeypatch, profile, worker_timing):
     from core.scenario import load_and_expand_scenario
     from support.environments import zero_policy
     from training import process_collection as collection
     from training.runtime import preserve_random_state
 
-    scenario = load_and_expand_scenario("scenarios/ppo_p0.yaml", overrides=[
+    scenario = load_and_expand_scenario("configs/scenarios/ppo_recoverable_circle.yaml", overrides=[
         "wandb.enabled=false", "environment.max_steps=1", "diagnostics.training_aggregates=false",
         f"logging.profile={profile}", "algorithm.params.frames_per_batch=2", "algorithm.params.n_steps=2"])
-    if pipeline:
-        scenario["pipeline"] = {"id": "fixture"}
+    if worker_timing:
+        scenario["logging"]["worker_timing"] = True
 
     def unexpected(*args, **kwargs):
         pytest.fail("disabled diagnostics were collected")
@@ -489,7 +489,7 @@ def test_unified_worker_keeps_recovery_without_building_races(monkeypatch, profi
             packet = collection.worker_collection_report()
             assert "inference" not in packet and "collection_seconds" not in packet
             assert "routing" not in packet
-            assert ("process" in packet) == pipeline
+            assert ("process" in packet) == worker_timing
             assert set(packet.get("process", {})) <= {"cpu_seconds", "peak_rss_bytes"}
             assert packet["recovery"]["slots"][0]["actions"].shape[0] == 1
             bundle = scenario["maps"]["train"][0]

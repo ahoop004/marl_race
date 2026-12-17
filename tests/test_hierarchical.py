@@ -209,7 +209,7 @@ def test_layerwise_cpu_ppo_checkpoint_and_trajectory(tmp_path):
     from training.evaluation import run_evaluation_episode
 
     torch.set_num_threads(1)
-    source = 'scenarios/ppo_hierarchical_composition.yaml'
+    source = 'configs/scenarios/ppo_hierarchical_composition.yaml'
     overrides = ['composition_distribution=logistic_normal']
     global_config = load_and_expand_scenario(source, overrides=overrides)
     config = load_and_expand_scenario(source, overrides=[*overrides, '++hierarchical.composition.granularity=layerwise'])
@@ -358,7 +358,7 @@ def test_action_mixture_cpu_update_and_checkpoint_contract(tmp_path, kind):
     from training.evaluation import run_evaluation_episode
 
     torch.set_num_threads(1)
-    source = 'scenarios/ppo_hierarchical_composition.yaml'
+    source = 'configs/scenarios/ppo_hierarchical_composition.yaml'
     h2 = load_and_expand_scenario(source, overrides=[f'composition_distribution={kind}'])
     h3 = load_and_expand_scenario(source, overrides=[
         f'composition_distribution={kind}', 'hierarchical.composition.backend=action_mixture'])
@@ -451,7 +451,7 @@ def test_dirichlet_native_spec_and_deterministic_sampling(tmp_path):
     from training.algorithms import create_learner, learner_params
     from training.evaluation import run_evaluation_episode
 
-    scenario = load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml')
+    scenario = load_and_expand_scenario('configs/scenarios/ppo_hierarchical_composition.yaml')
     scenario['environment']['max_steps'] = 8
     task = create_race_task(scenario)
     env = NativeRaceTorchRLEnv(task)
@@ -557,7 +557,7 @@ def test_layerwise_dirichlet_native_collector_update_and_checkpoint(tmp_path):
     from training.algorithms import create_learner, learner_params
 
     torch.set_num_threads(1)
-    source = 'scenarios/ppo_hierarchical_composition.yaml'
+    source = 'configs/scenarios/ppo_hierarchical_composition.yaml'
     layerwise = '++hierarchical.composition.granularity=layerwise'
     scenario = load_and_expand_scenario(source, overrides=[layerwise])
     scenario['environment']['max_steps'] = 8
@@ -721,7 +721,7 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
     from training.evaluation import hierarchical_return_means, run_evaluation_episode
 
     torch.set_num_threads(1)
-    source = 'scenarios/ppo_hierarchical_composition.yaml'
+    source = 'configs/scenarios/ppo_hierarchical_composition.yaml'
     h2 = ['composition_distribution=logistic_normal', 'composition_schedule=k20']
     cost = .0005
     coefficient_costs = {'temporal_cost': .001, 'sparsity_cost': .002, 'magnitude_cost': .003}
@@ -950,7 +950,7 @@ def test_generalized_adaptive_actions_and_cpu_update(kind, architecture, width, 
                            if architecture == 'layerwise' else {'routing_entropy_coef': 0., 'duration_entropy_coef': .02})
         overrides.extend(f'++hierarchical.regularization.{key}={str(value).lower()}'
                          for key, value in entropy_weights.items())
-    scenario = load_and_expand_scenario(f'scenarios/{source}.yaml', overrides=overrides)
+    scenario = load_and_expand_scenario(f'configs/scenarios/{source}.yaml', overrides=overrides)
     scenario['environment']['max_steps'] = scenario['evaluation']['max_steps'] = 8
     scenario['hierarchical']['record_trajectory'] = True
     task = create_race_task(scenario)
@@ -1181,7 +1181,7 @@ def test_final_protocol_uses_expanded_seed_range_for_categorical_and_composition
 
     protocols = []
     for scenario_name in ('ppo_hierarchical_continual', 'ppo_hierarchical_composition'):
-        scenario = load_and_expand_scenario(f'scenarios/{scenario_name}.yaml')
+        scenario = load_and_expand_scenario(f'configs/scenarios/{scenario_name}.yaml')
         scenario['evaluation'].update(seed=110, episodes=1)
         scenario['evaluation']['final_test'].update(seed=106, episodes=1)
         with pytest.raises(ScenarioError, match='seed ranges must be disjoint'):
@@ -1541,7 +1541,7 @@ def test_standalone_composition_baseline_matches_categorical_evaluation_protocol
     )
     reports, protocols = [], []
     for number, (name, overrides) in enumerate(scenarios):
-        source = PROJECT_ROOT / 'scenarios' / f'{name}.yaml'
+        source = PROJECT_ROOT / 'configs' / 'scenarios' / f'{name}.yaml'
         config = load_and_expand_scenario(str(source), overrides=overrides)
         config['maps']['selection'] = config['maps']['selection'][:1]
         config['maps']['final_test'] = config['maps']['final_test'][:1]
@@ -1620,7 +1620,7 @@ def test_macro_trajectory_and_specs(bank, cost):
     from hierarchical.task import HierarchicalTask
     from adapters.native_torchrl import NativeRaceTorchRLEnv
     from torchrl.envs.utils import check_env_specs
-    scenario = load_and_expand_scenario('scenarios/ppo_circle_pretrain_20k.yaml')
+    scenario = load_and_expand_scenario('configs/scenarios/ppo_circle_pretrain_20k.yaml')
     scenario['environment']['max_steps'] = 7
     task = create_race_task(scenario)
     config = {'interval': 5, 'gamma': .99, 'record_trajectory': True}
@@ -1682,7 +1682,7 @@ def test_fixed_composition_coefficient_penalties(distribution, variant, gamma):
     overrides = [f'composition_distribution={distribution}']
     if variant:
         overrides.append(f'++hierarchical.composition.{variant}')
-    scenario = load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml', overrides=overrides)
+    scenario = load_and_expand_scenario('configs/scenarios/ppo_hierarchical_composition.yaml', overrides=overrides)
     scenario['environment']['max_steps'] = 7
     costs = {'temporal_cost': .01, 'sparsity_cost': .02, 'magnitude_cost': .03}
     scenario['hierarchical'].update(gamma=gamma, regularization=costs, record_trajectory=True)
@@ -1756,7 +1756,7 @@ def test_invalid_decision_cost_in_scenario(value):
     from core.scenario import ScenarioError, load_and_expand_scenario
 
     with pytest.raises(ScenarioError, match='decision_cost must be finite and nonnegative'):
-        load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml',
+        load_and_expand_scenario('configs/scenarios/ppo_hierarchical_composition.yaml',
                                  overrides=[f'++hierarchical.regularization.decision_cost={value}'])
 
 
@@ -1768,10 +1768,10 @@ def test_coefficient_cost_configuration():
         with pytest.raises(ValueError, match=key):
             high_level_reward_contract({'regularization': {key: value}})
     with pytest.raises(ScenarioError, match='continuous composition'):
-        load_and_expand_scenario('scenarios/ppo_hierarchical_continual.yaml',
+        load_and_expand_scenario('configs/scenarios/ppo_hierarchical_continual.yaml',
                                  overrides=['++hierarchical.regularization.temporal_cost=0.1'])
     with pytest.raises(ScenarioError, match='learned selector'):
-        load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml',
+        load_and_expand_scenario('configs/scenarios/ppo_hierarchical_composition.yaml',
                                  overrides=['++hierarchical.selector.type=fixed_composition',
                                             '++hierarchical.regularization.sparsity_cost=0.1'])
 
@@ -1791,7 +1791,7 @@ def test_invalid_hierarchical_entropy_settings(scenario, overrides, message):
     from core.scenario import ScenarioError, load_and_expand_scenario
 
     with pytest.raises(ScenarioError, match=message):
-        load_and_expand_scenario(f'scenarios/{scenario}.yaml', overrides=overrides)
+        load_and_expand_scenario(f'configs/scenarios/{scenario}.yaml', overrides=overrides)
 
 
 @pytest.mark.parametrize('k', [1, 5, 10, 20])
@@ -1822,7 +1822,7 @@ def test_categorical_training_checkpoint_resume(bank, tmp_path):
     from agents.torchrl_ppo import TorchRLPPOAgent
     from agents.common.checkpoints import capture_rng, RESUME_BOUNDARY, optimization_contract
     from torchrl.envs.utils import set_exploration_type, ExplorationType
-    scenario = load_and_expand_scenario('scenarios/ppo_circle_pretrain_20k.yaml')
+    scenario = load_and_expand_scenario('configs/scenarios/ppo_circle_pretrain_20k.yaml')
     scenario['environment']['max_steps'] = 11
     config = {'enabled': True, 'interval': 5, 'gamma': .99, 'regularization': {'routing_entropy_coef': 0.},
               'bank': {'skills': [{k:v for k,v in e.items() if k != 'sha256'} for e in bank.manifest]}}
@@ -1887,7 +1887,7 @@ def test_real_selector_evaluation(selector):
     from core.task_builder import create_race_task
     from core.scenario import load_and_expand_scenario
     from training.evaluation import run_evaluation_episode
-    scenario = load_and_expand_scenario('scenarios/ppo_hierarchical.yaml')
+    scenario = load_and_expand_scenario('configs/scenarios/ppo_hierarchical.yaml')
     scenario['environment']['max_steps'] = scenario['evaluation']['max_steps'] = 7
     scenario['hierarchical']['record_trajectory'] = True
     scenario['hierarchical']['selector']['type'] = selector
@@ -1942,7 +1942,7 @@ def test_early_terminal_and_reset_ownership(bank, monkeypatch):
     from core.task_builder import create_race_task
     from core.scenario import load_and_expand_scenario
     from hierarchical.task import HierarchicalTask
-    scenario = load_and_expand_scenario('scenarios/ppo_circle_pretrain_20k.yaml')
+    scenario = load_and_expand_scenario('configs/scenarios/ppo_circle_pretrain_20k.yaml')
     task = create_race_task(scenario)
     wrapper = HierarchicalTask(task, bank, {'interval': 20, 'gamma': .99})
     original = task.step
@@ -1969,7 +1969,7 @@ def test_dwell_returns_and_selector_reset_stream(bank):
     from core.task_builder import create_race_task
     from core.scenario import load_and_expand_scenario
     from hierarchical.task import HierarchicalTask
-    scenario = load_and_expand_scenario('scenarios/ppo_circle_pretrain_20k.yaml')
+    scenario = load_and_expand_scenario('configs/scenarios/ppo_circle_pretrain_20k.yaml')
     scenario['environment']['max_steps'] = 12
     scenario['environment']['action_repeat'] = 2
     task = HierarchicalTask(create_race_task(scenario), bank,
@@ -2015,7 +2015,7 @@ def test_extended_preview_contract_and_invalid_scales(bank):
     from core.task_builder import create_race_task
     from core.scenario import load_and_expand_scenario
     from hierarchical.task import HierarchicalTask
-    scenario = load_and_expand_scenario('scenarios/ppo_circle_pretrain_20k.yaml')
+    scenario = load_and_expand_scenario('configs/scenarios/ppo_circle_pretrain_20k.yaml')
     task = create_race_task(scenario)
     try:
         with pytest.raises(ValueError, match='dwell_time_scale_seconds'):
@@ -2041,7 +2041,7 @@ def test_training_diagnostics_leave_macro_actions_rewards_and_updates_unchanged(
     from training.runtime import preserve_random_state, seed_process
     from utils.torch_io import validate_checkpoint_compatibility
 
-    config = load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml', overrides=[
+    config = load_and_expand_scenario('configs/scenarios/ppo_hierarchical_composition.yaml', overrides=[
         f'composition_distribution={distribution}', '++hierarchical.composition.granularity=layerwise',
         'environment.max_steps=7', 'wandb.enabled=false'])
     config['hierarchical']['regularization'] = dict(temporal_cost=.01, sparsity_cost=.02, magnitude_cost=.03)

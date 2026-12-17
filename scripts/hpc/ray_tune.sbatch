@@ -25,7 +25,7 @@ export MARL_SCRATCH="${MARL_SCRATCH:-/tmp/mr-$(id -u)-${SLURM_JOB_ID:?Run with s
 export MARL_RUNTIME="${MARL_RUNTIME:-auto}"
 revision_cmd='from core.provenance import source_revision; from pathlib import Path; print(source_revision(Path.cwd(), require_clean=True)["commit"])'
 revision="$(git rev-parse HEAD)"
-[[ -z "$(git status --porcelain --untracked-files=all -- src configs scenarios scripts run.py Dockerfile .dockerignore pyproject.toml requirements.txt)" ]] || {
+[[ -z "$(git status --porcelain --untracked-files=all -- src configs scripts run.py Dockerfile .dockerignore pyproject.toml requirements.txt)" ]] || {
   echo "Use a clean source checkout" >&2; exit 2;
 }
 if [[ -n "${MARL_SIF:-}" && "$MARL_RUNTIME" =~ ^(auto|apptainer)$ ]]; then

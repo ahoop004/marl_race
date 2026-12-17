@@ -1,4 +1,4 @@
-"""Phase 2 diagnostics at the policy snapshot, before asynchronous evaluation."""
+"""Transfer diagnostics at the policy snapshot, before asynchronous evaluation."""
 import torch
 
 from core.provenance import learner_parameter_counts
@@ -39,7 +39,7 @@ def adaptation_metrics(agent, base, progress, seconds):
             metrics[f"{name}/change_norm"] = norm
             metrics[f"{name}/relative_change"] = norm / max(original.norm().item(), 1e-12)
     if not progress["updates"] and total:
-        raise RuntimeError("Initial deterministic actor differs from P0")
+        raise RuntimeError("Initial deterministic actor differs from source checkpoint")
     metrics["deterministic_change_norm"] = total**.5
     return metrics
 

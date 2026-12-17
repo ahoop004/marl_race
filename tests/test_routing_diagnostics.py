@@ -44,7 +44,7 @@ def test_pool_before_weighting():
 
 @pytest.mark.parametrize('selector', ['fixed', 'preview_geometry'])
 def test_routing_export_parity(tmp_path, selector):
-    config = load_and_expand_scenario('scenarios/ppo_hierarchical.yaml')
+    config = load_and_expand_scenario('configs/scenarios/ppo_hierarchical.yaml')
     config['environment']['max_steps'] = config['evaluation']['max_steps'] = 37
     config['hierarchical']['selector']['type'] = selector
     config['hierarchical']['interval'] = 20

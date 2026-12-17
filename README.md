@@ -2,8 +2,12 @@
 
 Reinforcement learning experiments for racing.
 
-See the [workflow inventory and offline reports](reports/training_outputs.md#experiment-and-replay-inventory)
-for launch commands, replay inputs and statistical comparisons.
+Start with [the parallel example](#launch-experiments-locally-or-on-slurm).
+Copy [its scenario](configs/scenarios/parallel_example.yaml) into
+`configs/scenarios/`, choose a base scenario in `defaults`, and set the
+budget and jobs. Shared Hydra groups live in `configs/`. Ray search spaces
+live in `configs/sweeps/`. Use the original checkout for historical plans
+that reference retired commands or configuration paths.
 
 For fast local feedback, use the first command. The second runs the full suite.
 
@@ -60,7 +64,7 @@ from the MAPPO actors, removes centerline features from the critic and commands
 wheel speed directly. Drop any override to retain that scenario default.
 
 ```bash
-python3 run.py --scenario scenarios/mappo_2v2_completion_scratch.yaml \
+python3 run.py --scenario configs/scenarios/mappo_2v2_completion_scratch.yaml \
   --set observation=solo --set state=no_centerline --set action=wheel_speed \
   --resolve-config
 ```
@@ -99,10 +103,10 @@ height. Pin `chassis` when switching dynamics. For example, resolve both
 models with the same footprint, LiDAR inputs, nominal grip and seed.
 
 ```bash
-python3 run.py --scenario scenarios/ppo_serial_profile.yaml --resolve-config \
+python3 run.py --scenario configs/scenarios/ppo_serial_profile.yaml --resolve-config \
   --set chassis=f1tenth --set observation=lidar --set environment.friction=null \
   --set experiment.seed=42 --set vehicle=combined_slip --set action=wheel_speed
-python3 run.py --scenario scenarios/ppo_serial_profile.yaml --resolve-config \
+python3 run.py --scenario configs/scenarios/ppo_serial_profile.yaml --resolve-config \
   --set chassis=f1tenth --set observation=lidar --set environment.friction=null \
   --set experiment.seed=42 --set vehicle=default --set action=direct
 ```
@@ -118,11 +122,11 @@ Use `compose_vehicle("combined_slip", chassis="compact")` from
 require Hydra composition. Ray grids can also vary `chassis` as a choice
 alongside `observation`, `state` and `action`.
 
-With Ray installed, validate the [eight-trial CPU grid](scripts/sweeps/mappo_ablations_cpu.yaml)
+With Ray installed, validate the [eight-trial CPU grid](configs/sweeps/mappo_ablations_cpu.yaml)
 before training. Its eight steps per trial and single seed only check execution.
 
 ```bash
-python3 scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/mappo_ablations_cpu.yaml --preflight-only
+python3 scripts/ray_tune_trials.py --sweep-spec configs/sweeps/mappo_ablations_cpu.yaml --preflight-only
 ```
 
 ## Local PPO and MAPPO
@@ -134,19 +138,19 @@ to inspect a scenario and its overrides before training.
 
 ```bash
 # Solo PPO pretraining
-python run.py --scenario scenarios/ppo_lap_completion_pretrain.yaml \
+python run.py --scenario configs/scenarios/ppo_lap_completion_pretrain.yaml \
   --output-dir outputs/pretrain
 
 # PPO full fine-tuning on the transfer map set
-python run.py --scenario scenarios/ppo_lap_completion_transfer.yaml \
+python run.py --scenario configs/scenarios/ppo_lap_completion_transfer.yaml \
   --checkpoint outputs/pretrain/best.pt --output-dir outputs/transfer
 
 # MAPPO from scratch
-python run.py --scenario scenarios/mappo_2v2_completion_scratch.yaml \
+python run.py --scenario configs/scenarios/mappo_2v2_completion_scratch.yaml \
   --output-dir outputs/mappo_scratch
 
 # MAPPO transfer with per-agent LoRA
-python run.py --scenario scenarios/mappo_2v2_completion_lora.yaml \
+python run.py --scenario configs/scenarios/mappo_2v2_completion_lora.yaml \
   --pretrained-actor outputs/pretrain/best.pt --output-dir outputs/mappo_lora
 ```
 
@@ -178,7 +182,7 @@ and final protocols use the scenario’s configured maps and seeds.
 `latest.pt` holds restart state, `best.pt` holds the policy selected on
 validation races and `final.pt` holds the policy at the end of training.
 Use `checkpoint.every_steps` or `checkpoint.every_updates` to set the recovery
-interval. Set either to `null` to disable that trigger. Unified saves every
+interval. Set either to `null` to disable that trigger. The recoverable PPO preset saves every
 update by default. Logging frequency has no effect on these saves.
 
 Use `--set 'checkpoint.milestones=[10000,20000]'` to retain two additional
@@ -244,331 +248,34 @@ aggregate groups are `specialists`, `duration`, `routing_entropy`, `composition`
 geometry groups in standard and detailed runs. Each group accepts an explicit
 `false`. Use `curriculum`, `adaptation` and `learning_rate` under the same
 prefix to control progress and dashboard metrics. Curriculum gates and
-selection records still retain the data needed to verify results. Unified V2
-keeps worker CPU time and peak memory for its separate resource report.
+selection records still retain the data needed to verify results.
 
 Use `--set wandb.mode=offline` with W&B enabled to keep a run local. Sync a
 chosen run later with `wandb sync <offline-run-directory>`. Training sends
 scalar updates through the configured W&B filters. Uploads of checkpoints,
 artifacts and media require a separate action.
 
-### Matched hierarchical composition controls
+### Hierarchical policies
 
-CL-B is the learned K5 categorical control. The matched K20 control is
-`scripts/sweeps/hierarchical_categorical_k20.yaml` and requests 38 CPUs and one GPU.
+Start with [the hierarchical scenario](configs/scenarios/ppo_hierarchical.yaml)
+or [the composition scenario](configs/scenarios/ppo_hierarchical_composition.yaml).
+The [hierarchical configuration group](configs/hierarchical/) defines the skill
+bank and selector. The [composition sweep](configs/sweeps/hierarchical_composition.yaml)
+crosses four distributions with two schedules. Each schedule sets the decision
+interval, collector layout and batch sizes. Adjust the choice lists to narrow
+the grid. For a small CPU example use [the smoke sweep](configs/sweeps/hierarchical_ray_smoke.yaml).
 
-For a nonlearned composition baseline, use the composition scenario and omit
-`--checkpoint`. The evaluator loads the pinned adapter bank.
+Set model options in the sweep's `fixed_overrides`. For example, to learn
+decision durations with a per-decision cost, use the following settings.
 
-```bash
-python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
-  --eval --eval-protocol selection --output-dir outputs/composition_uniform_k20 \
-  --set composition_schedule=k20 --set hierarchical.selector.type=uniform_all
+```yaml
+fixed_overrides:
+  - ++hierarchical.duration_mode=learned
+  - ++hierarchical.regularization.decision_cost=0.0005
 ```
 
-Use `uniform_specialists` for equal specialist weights with a zero base coefficient.
-Use `random_composition` with any H2 `composition_distribution` preset to sample
-from its initial distribution. For `fixed_composition`, name every skill with
-`--set '++hierarchical.selector.coefficients={base:1,straight:0,sweeper:0,hairpin:0,chicane:0,s_curve:0}'`.
-This example drives the base alone under the default Dirichlet preset. Independent
-positive and signed presets require a zero base slot. Select fixed weights using
-the selection protocol, then use the chosen weights for final evaluation.
-
-For learned H2 inference, use the checkpoint's training scenario, composition
-distribution, and decision interval. This example uses a Dirichlet K20 checkpoint.
-
-```bash
-python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
-  --eval --eval-protocol selection --checkpoint "$H2_CHECKPOINT" \
-  --output-dir outputs/h2_mc8_selection --set composition_schedule=k20 \
-  --set hierarchical.composition.inference_strategy=monte_carlo \
-  --set hierarchical.composition.inference_samples=8
-```
-
-Under `hierarchical.composition`, use `inference_strategy=representative` (the
-default), `stochastic`, or `monte_carlo`. For Monte Carlo use
-`inference_samples=8`, `32`, or `128`. For representative inference try
-`inference_top_k=1` or `2`. For logistic-normal checkpoints try
-`inference_temperature=0.5` or `2.0`. Give each run its own output directory. Use
-selection maps to choose settings and `--eval-protocol final` for the chosen
-settings or planned final comparisons.
-
-```bash
-PYTHONPATH=src python -m hierarchical.reporting outputs/h2_*_selection/evaluation_report.json \
-  --output outputs/h2_inference_comparison
-```
-
-On a Ray allocation that fits the selected sweep, append
-`--training-seeds 42,43,44` to replicate its configuration. For example, use
-`hierarchical_continual_b.yaml` for H1 K5 or `hierarchical_composition_b.yaml`
-for H2 K20. Use `hierarchical_categorical_k20.yaml` for the matched H1 K20
-control. The default experiment IDs are suffixed with the seed list. Repeat the
-same seed list when restoring. Add more comma-separated seeds to expand the set.
-
-```bash
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_b.yaml \
-  --training-seeds 42,43,44 --trial-timeout 0
-PYTHONPATH=src python -m hierarchical.reporting --multi-seed \
-  outputs/ray_tune_hierarchical-composition-b-seeds-42-43-44/results.json \
-  --output outputs/h2_seed_summary
-```
-
-Pass Ray `results.json` files to include trial outcomes in the report, or pass
-native `continual_results.json` files directly. The summary uses one observation
-per completed training seed and keeps the individual seed values in a separate CSV.
-
-### H3 action-space composition
-
-Use `--action-mixture` with an existing H2 sweep to run its matched H3 arm.
-H3 gets its own `hierarchical-action-mixture-*` experiment IDs, output directories,
-and W&B group. Repeat the flag and any `--training-seeds` when restoring.
-
-| Distribution | K5 sweep suffix | K20 sweep suffix |
-| --- | --- | --- |
-| Dirichlet | `a` (H3-A) | `b` (H3-B) |
-| Logistic-normal | `c` (H3-C) | `d` (H3-D) |
-| Positive Gaussian | `e` (H3-E) | `f` (H3-F) |
-| Signed Gaussian | `g` (H3-G) | `h` (H3-H) |
-
-```bash
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_a.yaml \
-  --action-mixture --trial-timeout 0
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_b.yaml \
-  --action-mixture --trial-timeout 0 --training-seeds 42,43,44
-```
-
-For checkpoint or baseline evaluation, add `--set hierarchical.composition.backend=action_mixture`
-to the corresponding command above and choose an H3 output directory. For a
-checkpoint, match its distribution and interval. The following examples
-evaluate a learned logistic-normal K20 checkpoint and a Dirichlet K5 baseline.
-
-```bash
-python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
-  --eval --eval-protocol selection --checkpoint "$H3_CHECKPOINT" \
-  --output-dir outputs/h3_logistic_k20_selection --set composition_schedule=k20 \
-  --set composition_distribution=logistic_normal --set hierarchical.composition.backend=action_mixture
-python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
-  --eval --eval-protocol selection --output-dir outputs/h3_uniform_k5_selection \
-  --set composition_schedule=k5 --set hierarchical.composition.backend=action_mixture \
-  --set hierarchical.selector.type=uniform_all
-```
-
-H3 evaluates each active policy at the current LL observation. Dense convex
-or residual coefficients typically require six policy evaluations per LL
-decision. Convex composition evaluates only policies with nonzero coefficients.
-Residual action composition evaluates the base plus specialists with nonzero
-coefficients. The individual policies use more bank tensor storage than H2's
-shared base and LoRA factors. Clipping fraction counts LL decisions where either
-control is clipped. Mean pre-clipping excess averages the largest component
-overshoot per decision, including zeros. Layer influence sampling uses the shared
-residual backend.
-
-### H4 layer-wise LoRA composition
-
-Add `--layerwise` to an H2 sweep to run its matched H4 arm.
-Use suffixes `a` and `b` for Dirichlet, `c` and `d` for logistic-normal, `e` and
-`f` for positive Gaussian, or `g` and `h` for signed Gaussian. The first suffix
-in each pair uses K5 and the second uses K20. Outputs and W&B runs use the
-`hierarchical-layerwise` prefix.
-Repeat `--layerwise` and the same `--training-seeds` when restoring.
-
-```bash
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_a.yaml \
-  --layerwise --trial-timeout 0
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_b.yaml \
-  --layerwise --trial-timeout 0 --training-seeds 42,43,44
-```
-
-The default granularity is `global`. For H4 evaluation, set
-`++hierarchical.composition.granularity=layerwise` and use the checkpoint's
-distribution and decision interval. All inference options above apply per layer
-where relevant, including top-k selection and logistic-normal temperature.
-Layer-wise Dirichlet uses a separate simplex for each adapted layer.
-
-```bash
-python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
-  --eval --eval-protocol selection --checkpoint "$H4_CHECKPOINT" \
-  --output-dir outputs/h4_dirichlet_k20_selection --set composition_schedule=k20 \
-  --set composition_distribution=dirichlet --set '++hierarchical.composition.granularity=layerwise'
-python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
-  --eval --eval-protocol selection --output-dir outputs/h4_uniform_k5_selection \
-  --set composition_distribution=dirichlet --set '++hierarchical.composition.granularity=layerwise' \
-  --set hierarchical.selector.type=uniform_all
-```
-
-Uniform and fixed controls broadcast skill weights across layers. A fixed
-control can also map each adapted layer name to a complete skill-weight map
-under `hierarchical.selector.coefficients`. Random controls draw independently
-for each layer. For layer-wise runs, the dwell feature tracks changes in the
-skill with the highest mean absolute coefficient across layers, with ties
-resolved in manifest order. Reports show dominant routing for each layer and
-measure disagreement as the mean pairwise L1 distance between layer coefficient vectors.
-
-### H5 learned decision intervals
-
-Use `--adaptive-duration` with any H2 composition sweep, or combine it with
-`--action-mixture` for adaptive H3 or `--layerwise` for adaptive H4. For
-categorical routing, use `hierarchical_categorical_k20.yaml` or the K5
-`hierarchical_continual_b.yaml` control. Each run inherits its control's
-collection and PPO batching schedule and chooses a macro duration from
-`[1,5,10,20,40]` in low-level decisions. Experiment IDs and W&B groups
-distinguish the routing architecture. Repeat the flags and any training
-seed list when restoring.
-
-```bash
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
-  --adaptive-duration --trial-timeout 0 --training-seeds 42,43,44
-
-python run.py --scenario scenarios/ppo_hierarchical_composition.yaml \
-  --eval --eval-protocol selection --checkpoint "$H5_CHECKPOINT" \
-  --output-dir outputs/h5_d_selection --set composition_schedule=k20 \
-  --set composition_distribution=logistic_normal --set '++hierarchical.duration_mode=learned'
-```
-
-For adaptive H3 and H4 checkpoints, also select the matching backend or
-granularity. For the categorical K20 checkpoint, use
-`scenarios/ppo_hierarchical_continual_k20.yaml` with
-`++hierarchical.duration_mode=learned`. Use the checkpoint's ordered
-`hierarchical.duration_choices` list when it differs from the default.
-Representative and Monte Carlo composition inference use the duration mode.
-Stochastic inference samples the routing action and duration. Categorical
-routing supports representative and stochastic inference. Top-k applies to
-continuous coefficients, and temperature applies to logistic-normal. Training and
-reports use executed low-level decisions for budgets, rewards and discounts.
-The duration histograms count macro decisions. Execution and geometry
-utilization count actual low-level decisions attributed to the requested choice.
-
-### H6a high-level decision cost
-
-Set `--decision-cost` on a matched hierarchical sweep. A nonzero value gets
-its own experiment ID, output root and W&B group. The flag combines with
-`--adaptive-duration`, `--action-mixture`, `--layerwise` and `--training-seeds`
-where supported by the base sweep. Repeat the same flags on restoration. A
-cost of zero uses the original experiment ID. Costs such as `0.0001`,
-`0.0005` and `0.001` are provisional trial values.
-
-```bash
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
-  --decision-cost 0.0005 --training-seeds 42,43,44 --trial-timeout 0
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
-  --adaptive-duration --decision-cost 0.0005 --training-seeds 42,43,44 --trial-timeout 0
-
-python run.py --scenario "$H6_RUN/resolved_config.yaml" \
-  --eval --eval-protocol selection --checkpoint "$H6_RUN" \
-  --output-dir outputs/h6_d_selection --set '++checkpoint.resume=null'
-```
-
-Use the native training output directory for `H6_RUN`. Its resolved
-configuration carries the architecture and evaluation protocol for either
-duration mode. Standalone evaluation inherits the checkpoint's cost when a
-scenario leaves it unspecified. Set
-`++hierarchical.regularization.decision_cost=0.0005` through `--set` to specify
-the objective directly in a native run. Use physical racing metrics and raw
-LL returns for comparisons across costs. Reserve the final protocol for
-evaluation after selecting the cost.
-
-Each executed macro subtracts the cost once from its internally discounted
-LL reward sum. The cost is discounted globally by the number of LL decisions
-before the macro. The existing `return_macro_discounted_sum` and both raw LL
-returns continue to measure racing rewards. The `return_macro_regularized_sum`
-matches the reward summed by `episode/reward`, `training_return` and standalone
-`mean_episode_reward`. Reports include positive cumulative cost, globally
-discounted cost, cost per LL decision, and the globally discounted regularized
-return. Decision rates per metre use positive forward centerline progress.
-The same LL budget can produce different numbers of HL samples and PPO updates.
-
-### H6b composition coefficient regularization
-
-Set `--temporal-cost`, `--sparsity-cost`, or `--magnitude-cost` on a matched
-learned continuous sweep. They default to zero and can be combined with each
-other and with `--decision-cost`. Native runs accept the same weights under
-`hierarchical.regularization`. The example weights below are illustrative.
-
-```bash
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
-  --action-mixture --sparsity-cost 0.0005 --trial-timeout 0
-
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
-  --adaptive-duration --layerwise --training-seeds 42,43 --trial-timeout 0 \
-  --decision-cost 0.0005 --temporal-cost 0.0005 --magnitude-cost 0.001
-```
-
-Temporal cost applies at macro start using the L1 change in executed
-coefficients, including the base slot. It starts at zero after each reset.
-Convex sparsity uses `1 - sum(c**2)` including the base. Independent-positive
-and signed sparsity use the mean absolute specialist coefficient. These soft
-incentives can encourage concentration or smaller coefficients. Magnitude uses
-the mean squared specialist coefficient and measures coefficient size.
-Layer-wise penalties average the per-layer values.
-
-Sparsity and magnitude accrue across the actual LL decisions in the macro.
-Each term is discounted within the macro and then globally from macro start.
-Episode diagnostics under `regularization/` report unweighted penalty means,
-undiscounted costs, internally discounted macro costs, globally discounted
-costs and undiscounted cost per LL decision. H6a decision-cost fields retain
-their original accounting. Use the H6a evaluation command with the H6b run
-directory. Each unspecified evaluation weight inherits from the checkpoint,
-and the report records the checkpoint's original training objective.
-
-### H6c routing and duration entropy
-
-`--routing-entropy-coef` and `--duration-entropy-coef` set the PPO entropy
-weights independently. An omitted weight inherits `ent_coef`. An explicit
-zero disables that bonus. Duration overrides require learned duration.
-`--normalize-layer-entropy` divides the routing entropy used in the bonus by
-the number of adapted layers. Native runs accept these settings under
-`hierarchical.regularization`.
-
-```bash
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_categorical_k20.yaml \
-  --adaptive-duration --routing-entropy-coef 0 --duration-entropy-coef 0.02 --trial-timeout 0
-
-python scripts/ray_tune_trials.py --sweep-spec scripts/sweeps/hierarchical_composition_d.yaml \
-  --adaptive-duration --layerwise --normalize-layer-entropy --training-seeds 42,43 \
-  --routing-entropy-coef 0.015 --duration-entropy-coef 0 --trial-timeout 0
-```
-
-The example weights are illustrative. The entropy flags combine with the
-existing reward cost flags and compatible routing options. Repeat the same
-flags on restoration. `train/optimizer_entropy/` reports the entropy terms
-and bonuses from the PPO minibatches. `train/entropy` retains raw policy
-entropy, including duration for adaptive policies. Restore checks the
-effective entropy objective. The H6a standalone evaluation command works
-with the H6c run directory and preserves the training objective in checkpoint
-provenance.
-
-## Circle PPO pretraining for 20,000 episodes on HPC
-
-`scenarios/ppo_circle_pretrain_20k.yaml` keeps the usual circle-track task,
-network, PPO settings, 64 workers × 8 environments, CUDA learning, CPU collection,
-and W&B logging. Its budget is 20,000 completed training episodes instead of
-120M decisions. The linear learning-rate schedule follows the episode budget.
-Parallel collection can finish a few additional episodes in its final batch.
-
-Submit from the repository on the HPC login node:
-
-```bash
-RUN_DIR="$PWD/outputs/circle_20k" sbatch --export=ALL --chdir="$PWD" scripts/hpc/ppo_circle_pretrain_20k.sbatch
-```
-
-The job uses the existing reserved partition, QoS, node, and container environment
-from the other PPO launchers. Override Slurm resources at submission if required
-by the cluster. Checkpoints and logs are saved in `RUN_DIR`. On successful completion, the selected
-`best.pt` is atomically copied to `pretrained_models/mlp_base_ppo_seed42_best.pt`.
-The run's `final.pt` and `latest.pt` remain in its directory.
-The bundled circle checkpoint records LiDAR v2 and a modified checkout at
-`b172dcd`. Its weights are available for transfer. A current LiDAR v4 run
-requires a fresh `RUN_DIR` for training.
-The archived race and physics episode logs remain available at `d7f5484`.
-
-To recover the same run after a walltime limit or interruption:
-
-```bash
-RUN_DIR="$PWD/outputs/circle_20k" RESUME=1 sbatch --export=ALL --chdir="$PWD" scripts/hpc/ppo_circle_pretrain_20k.sbatch
-```
-
-`REPO_DIR`, `ENV_PATH`, `CRUN`, and `RUN_DIR` may be overridden in the submission
-environment. A fresh submission refuses to overwrite an existing run directory.
+Use a distinct `experiment_id` for each new sweep and follow the
+[Ray launcher instructions](#ray-tune-sweeps).
 
 ## Ray Tune sweeps
 
@@ -581,30 +288,31 @@ environment, and shared output paths on its workers.
 ```bash
 # Local CPU-only smoke sweep (two CPUs per trial)
 CUDA_VISIBLE_DEVICES='' python scripts/ray_tune_trials.py \
-  --sweep-spec scripts/sweeps/architectures_cpu_smoke.yaml
+  --sweep-spec configs/sweeps/architectures_cpu_smoke.yaml
 
 # Local GPU sweep (use 0 for one GPU, or 0,1 for two)
 CUDA_VISIBLE_DEVICES=0,1 python scripts/ray_tune_trials.py \
-  --sweep-spec scripts/sweeps/ppo_lr_smoke.yaml
+  --sweep-spec configs/sweeps/ppo_lr_smoke.yaml
 ```
 
 Submit one Slurm task per node and set the CPUs available to each Ray node
 with `--cpus-per-task`. Use a per-node GPU request such as `--gres=gpu:2`, or
 omit the GPU request for a CPU-only sweep. These Wahab examples use the same
 sweep as the local GPU example. Choose the partition, account and matching QoS
-at submission. Set `VENV` for a shared Python environment and `CRUN` when using a
+at submission. The examples use `SLURM_ACCOUNT`, `SINGLE_PARTITION` and
+`SINGLE_QOS` from your shell. Set `VENV` for a shared Python environment and `CRUN` when using a
 container wrapper. The launcher detects the existing Wahab wrapper when present.
 
 ```bash
 # One node, two GPUs on the reserved partition
-sbatch --partition=reserved-q1wang --account=q1wang --qos=q1wang --time=01:00:00 \
+sbatch --partition=${SINGLE_PARTITION} --account=${SLURM_ACCOUNT} --qos=${SINGLE_QOS} --time=01:00:00 \
   --nodes=1 --ntasks-per-node=1 --cpus-per-task=16 --gres=gpu:2 \
-  scripts/hpc/ray_tune.sbatch --sweep-spec scripts/sweeps/ppo_lr_smoke.yaml
+  scripts/hpc/ray_tune.sbatch --sweep-spec configs/sweeps/ppo_lr_smoke.yaml
 
 # Two nodes, one GPU per node on the public partition
-sbatch --partition=gpu --account=q1wang --qos=normal --time=01:00:00 \
+sbatch --partition=gpu --account=${SLURM_ACCOUNT} --qos=normal --time=01:00:00 \
   --nodes=2 --ntasks-per-node=1 --cpus-per-task=8 --gres=gpu:1 \
-  scripts/hpc/ray_tune.sbatch --sweep-spec scripts/sweeps/ppo_lr_smoke.yaml
+  scripts/hpc/ray_tune.sbatch --sweep-spec configs/sweeps/ppo_lr_smoke.yaml
 ```
 
 Tune schedules each trial on one node, up to the sweep’s `max_concurrent_trials`.
@@ -622,6 +330,9 @@ options can change as long as one node can fit a trial and any fixed layout is
 satisfied. Resume uses the frozen trial configurations, checkpoints, and W&B IDs.
 
 ## PPO → MAPPO pipeline
+
+Stage templates, checkpoint frequency and evaluation settings live in
+[configs/ppo_mappo.yaml](configs/ppo_mappo.yaml).
 
 Create the pipeline once from a clean checkout. Creation freezes the PPO and
 MAPPO sweeps and verifies the PPO configuration. These commands use the project’s
@@ -650,15 +361,15 @@ On Wahab, run the same Python command through the project container, for example
 
 ```bash
 python scripts/ppo_mappo_pipeline.py --submit --root "$PIPELINE" \
-  --sbatch-option ppo=--partition=reserved-q1wang --sbatch-option ppo=--account=q1wang \
-  --sbatch-option ppo=--qos=q1wang --sbatch-option ppo=--cpus-per-task=24 \
-  --sbatch-option mappo=--partition=gpu --sbatch-option mappo=--account=q1wang \
+  --sbatch-option ppo=--partition=${SINGLE_PARTITION} --sbatch-option ppo=--account=${SLURM_ACCOUNT} \
+  --sbatch-option ppo=--qos=${SINGLE_QOS} --sbatch-option ppo=--cpus-per-task=24 \
+  --sbatch-option mappo=--partition=gpu --sbatch-option mappo=--account=${SLURM_ACCOUNT} \
   --sbatch-option mappo=--qos=normal --sbatch-option mappo=--nodes=2 \
   --sbatch-option mappo=--cpus-per-task=24 --sbatch-option mappo=--gres=gpu:2
 
 # After terminal failure, resume just MAPPO on one GPU.
 python scripts/ppo_mappo_pipeline.py --submit --resume "$PIPELINE" --stage mappo \
-  --sbatch-option mappo=--partition=gpu --sbatch-option mappo=--account=q1wang \
+  --sbatch-option mappo=--partition=gpu --sbatch-option mappo=--account=${SLURM_ACCOUNT} \
   --sbatch-option mappo=--qos=normal --sbatch-option mappo=--time=08:00:00
 
 # After training and any previous evaluation jobs have exited, run finals locally.
@@ -677,22 +388,68 @@ walltime, and effective concurrency can change between compatible attempts.
 Keep the frozen absolute paths accessible on every host. Historical version 1
 manifests require their original revision and fixed Slurm layout.
 
+The pipeline publishes one verified PPO source. MAPPO evaluation directories
+use the frozen trial key, with the actor ID appended for solo runs. Use the
+report paths in `summary.json` to find results. Seed variation is grouped by
+network and adaptation method. Use the original checkout for older runs.
+
 `summary.json` links per-attempt resource records, including Slurm
 `allocation.tsv` and `allocation_timing.tsv`. Cumulative trainer time, Slurm
 allocation and batch wall time, and queue delay are reported separately where available.
 
-## Independent single-node GPU experiments
+## Launch experiments locally or on Slurm
+
+Define a named list of Hydra overrides for each training job under
+`launch.work_items`. For a local smoke check, run the following commands in
+Bash from the repository root. The first two jobs can run together. The
+third waits for both to finish and starts from its own scenario settings.
+
+```bash
+ROOT="$PWD/outputs/local-smoke"
+args=(--scenario configs/scenarios/parallel_example.yaml --root "$ROOT" --tasks 2)
+
+python3 scripts/launch_experiment.py "${args[@]}" --plan
+python3 scripts/launch_experiment.py "${args[@]}"
+python3 scripts/launch_experiment.py --root "$ROOT" --resume --tasks 1
+```
+
+Use a fresh root for a new experiment. Preview shows trial keys, dependencies
+or fixed work queues, output directories, CPU capacity and worker counts
+without writing files. Linux `taskset` divides local CPUs among concurrent tasks.
+Use `--plan --tasks N --plan-cpus C` to preview N Slurm tasks with C CPUs each.
+On Slurm, omit `--tasks` and request the task count with `sbatch --ntasks`.
+
+Omit `launch.depends` for independent jobs assigned in rank order. With
+dependencies, any available task can claim a ready job. Each prerequisite
+gates execution on the verified hashes of its final checkpoint and training
+summary. Weight transfer still requires an explicit source. A failed job
+blocks its descendants while other branches continue. Resume rechecks
+completed jobs and keeps the frozen collector settings.
+
+Inspect `launch_manifest.yaml` and each job's `train.log`, `run_summary.json`,
+`final.pt` and `completed.json`. Dependency runs record job outcomes in
+`.dispatch/<attempt>/` and print the path to `_summary.json` on success.
+This report combines training metrics. The smoke scenario disables evaluation.
+The launcher checks trial keys against the frozen settings and dependencies
+on resume. Changes to the number of concurrent tasks preserve these keys.
+A preview with a missing source checkpoint cannot include its content hash.
+Preview again once the checkpoint is available to see the final trial keys.
+
+### Slurm allocation
 
 Scenarios own budgets, task choices, and ordered `launch.work_items` (output names
 mapped to Hydra override lists). `configs/` owns reusable algorithm, adaptation,
-reward, checkpoint, and execution profiles. Slurm alone owns hardware allocation.
-Use `scripts/hpc/experiment.sbatch` to start the independent work items
-defined by the scenario.
+reward, checkpoint, and execution profiles. Slurm owns hardware allocation.
+Submit from the checkout root or set `REPO_DIR`. Set `SCENARIO` on new
+submissions. Resume reads the existing manifest from `RUN_ROOT`. Supply
+site-specific options with `sbatch` and set `WANDB_ENTITY` for your workspace.
+Use `scripts/hpc/experiment.sbatch` for GPU jobs and
+`scripts/hpc/experiment_cpu.sbatch` for multi-node CPU jobs.
 
-`scenarios/ppo_lora_families.yaml` retains **30,000 episodes** per family,
+`configs/scenarios/ppo_lora_families.yaml` retains **30,000 episodes** per family,
 with no-progress termination disabled. Continual learning defaults
 to the pilot profile with independent full-fine-tuning and LoRA conditions;
-`PROFILE=full` selects the full scenario budget. Stage transitions, evaluations,
+`--set continual=full` selects the full scenario budget. Stage transitions, evaluations,
 and metrics remain owned by `src/training/continual.py`.
 
 The `single_node_gpu` profile reserves four affinity CPUs per learner and
@@ -700,9 +457,10 @@ defaults to four environments per worker. It chooses the largest worker count
 that fits CPU affinity and divides the scenario’s PPO batches exactly. Set
 `WORKERS`, `ENVS_PER_WORKER`, or `RESERVED_CPUS` to specify the layout.
 
-Examples from the repository on Wahab (submission examples only):
+Examples for a GPU allocation
 
 ```bash
+export SCENARIO=configs/scenarios/ppo_lora_families.yaml
 # Four GPUs, 64 CPUs: straight then s_curve on rank 0; one family on each other rank.
 REPO_DIR="$PWD" sbatch --ntasks=4 --cpus-per-task=16 --gpus-per-task=1 \
   scripts/hpc/experiment.sbatch
@@ -712,31 +470,30 @@ REPO_DIR="$PWD" sbatch --ntasks=5 --cpus-per-task=32 --gpus-per-task=1 \
   scripts/hpc/experiment.sbatch
 
 # Two independent continual pilot conditions, each with one GPU and 16 CPUs.
-REPO_DIR="$PWD" SCENARIO=scenarios/ppo_continual.yaml PROFILE=pilot sbatch --ntasks=2 --cpus-per-task=16 \
+REPO_DIR="$PWD" SCENARIO=configs/scenarios/ppo_continual.yaml sbatch --ntasks=2 --cpus-per-task=16 \
   scripts/hpc/experiment.sbatch
 
 # Resume with fewer GPU tasks; keep enough CPUs/task for each frozen collector.
 REPO_DIR="$PWD" RUN_ROOT="$PWD/outputs/ORIGINAL_RUN" RESUME=1 \
   sbatch --ntasks=2 --cpus-per-task=32 scripts/hpc/experiment.sbatch
 
-# Generic launcher, including scratch PPO pretraining without checkpoint export.
-REPO_DIR="$PWD" SCENARIO=scenarios/ppo_circle_pretrain_20k.yaml \
+# Circle pretraining. The selected checkpoint stays in RUN_ROOT/train/best.pt.
+REPO_DIR="$PWD" SCENARIO=configs/scenarios/ppo_circle_pretrain_20k.yaml \
   sbatch --ntasks=1 --cpus-per-task=16 scripts/hpc/experiment.sbatch \
   --set execution=single_node_gpu
 ```
 
-The launcher assigns work items in rank order and freezes every resolved
-configuration, source hash, and W&B identity in `launch_manifest.yaml`.
+The launcher freezes each configuration, trial key, source hash and W&B
+identity in `launch_manifest.yaml`. Set the training budget before launch.
+The budget stays fixed on resume.
 `RESUME=1` reuses the original root and resumes unfinished items from
 `latest.pt`, or from the frozen source if an item has no checkpoint.
 Ensure the allocation fits each frozen collector. Recovery requires the
 original manifest and its `source_code_sha256`. Review any source changes
-before using `--allow-code-change`. Use the original checkout for older
-manifest-free runs. The separate PPO-to-MAPPO launcher reads schema 2
+before using `--allow-code-change`. Use the original checkout for runs without
+frozen trial keys. The separate PPO-to-MAPPO launcher reads schema 2
 of `pipeline.json`.
 
-Inspect the local assignment with
-`python scripts/launch_experiment.py --scenario scenarios/ppo_lora_families.yaml --root /tmp/example --plan`.
 `--prepare-only` freezes a real run root without training. Pass repeatable
 `--set` flags after the batch script name to override settings on a fresh run.
 
@@ -746,8 +503,8 @@ Use `maps=manifest` to read `manifest.json` from `maps.root` in manifest order.
 For example, inspect the existing straight specialist without copying map paths.
 
 ```bash
-python3 run.py --scenario scenarios/ppo_l1.yaml --resolve-config \
-  --set maps=manifest --set maps.family=straight
+python3 run.py --scenario configs/scenarios/ppo_multitask.yaml --resolve-config \
+  --set maps.family=straight
 ```
 
 Omit `maps.family` for the full dataset. Each accepted row needs a unique
@@ -755,35 +512,33 @@ Omit `maps.family` for the full dataset. Each accepted row needs a unique
 test), and a `generation_mode`. Specialist rows use `target_family`. The
 resolved configuration records the map paths, dataset ID and manifest SHA-256.
 
-For Unified PPO, copy [the dataset preset](configs/dataset/generated.yaml)
+For multitask PPO, copy [the dataset preset](configs/dataset/generated.yaml)
 under `configs/dataset/` and choose it with `--set dataset=<name>`. Set
 `maps.root` to the new dataset directory. Match the split counts to the
 manifest. For curricula, list families in teaching order including `null`
 for composite maps. The [shared circle preset](configs/dataset/circle.yaml)
 explicitly allows training and validation on the same map.
 
-### Unified V2
+### Reusable PPO presets
 
-For a new plan, edit a copy of [the study preset](configs/unified_v2.yaml)
-and pass it with `--config`. Set `dataset_root` relative to the checkout.
-Its manifest must match the exported Stage A preset. Set `backbone` separately
-to select P0 training and validation maps. For a smaller bank, change the
-ordered list in the study preset, for example
+Use `configs/scenarios/ppo_multitask.yaml` for shuffled training or
+`configs/scenarios/ppo_recoverable_circle.yaml` for a single map. Both
+use `configs/training/recoverable_ppo.yaml` for worker recovery. For transfer,
+add `--set adaptation=ppo_lora` or `--set adaptation=full_finetune` and
+supply the source checkpoint with the experiment launcher's `--source`.
 
-```yaml
-specialists: [straight, hairpin, chicane]
+The curriculum scenario defaults to gated progression. Choose
+`continual=sequential` for a fixed budget per map or `continual=strict`
+to require mastery before advancing.
+
+```bash
+python3 run.py --scenario configs/scenarios/ppo_curriculum.yaml --resolve-config \
+  --set continual=strict --set continual.rehearsal=0.2
 ```
-
-This creates paired LoRA and full fine-tuning jobs for each family. The bank
-waits for the pinned P0 and all three LoRA jobs. Adapter IDs follow list order,
-starting at one. Each family needs training and validation maps, and the
-evaluation episode budget must divide evenly across its validation maps.
-Keep `benchmark.heldout_features` fixed to compare different banks on the
-same maneuvers. Generate a fresh plan when changing dataset or bank membership.
 
 ## Solo PPO adaptation on generated maps
 
-`scenarios/ppo_generated_lora.yaml` trains one shared actor-head adapter against
+`configs/scenarios/ppo_generated_lora.yaml` trains one shared actor-head adapter against
 an immutable PPO base. Hidden linear layers receive low-rank residuals; the
 base head and driving encoder stay frozen. The local critic is initialized from
 the source and fully trained. Exploration (`log_std`) is trainable by default;
@@ -793,20 +548,20 @@ The existing MAPPO per-agent LoRA preset remains separate.
 ```bash
 # One independent adapter run for each map family, using the same base checkpoint.
 for family in straight sweeper hairpin chicane s_curve; do
-  python run.py --scenario scenarios/ppo_generated_lora.yaml \
+  python run.py --scenario configs/scenarios/ppo_generated_lora.yaml \
     --checkpoint /absolute/path/to/pretrained/best.pt \
-    --set maps=generated_${family} \
+    --set maps.family=${family} \
     --output-dir outputs/ppo_lora_${family}
 done
 
 # Full fine-tuning control across all generated training maps.
-python run.py --scenario scenarios/ppo_generated_finetune.yaml \
+python run.py --scenario configs/scenarios/ppo_generated_finetune.yaml \
   --checkpoint /absolute/path/to/pretrained/best.pt \
   --output-dir outputs/ppo_generated_finetune
 ```
 
-`maps=generated` retains the frozen 40/8/12 train/validation/test split.
-Each family preset uses four training maps, one validation map, and one test
+`maps=manifest` retains the frozen 40/8/12 train/validation/test split.
+Each selected family uses four training maps, one validation map, and one test
 map. Training cycles round-robin through training maps; checkpoint selection
 uses validation maps. Match the map preset, seeds, budget, and task settings
 between adaptation methods. Scenarios default to 4,096,000 decisions, constant
@@ -834,19 +589,18 @@ to use the GPU assigned to each task by the standard Slurm launcher. With direct
 `execution.params.device=cuda:0` for the learner and `experiment.async_evaluation_device=cuda:1`
 for evaluation on the second visible GPU. The simulator runs on CPU in either case.
 
-On Wahab, `scripts/hpc/experiment_cpu.sbatch` assigns one PPO family per node in
-`main`. Each task requests 32 CPUs and runs 24 collectors with four environments
-each, one single-threaded learner, and one single-threaded CPU evaluator. Check
-the partition and your account association on the login node before choosing
-any account, QoS, memory or time overrides.
+The CPU launcher runs one task per node and defaults to one node with
+32 CPUs. Use matching `--nodes=2 --ntasks=2` for two concurrent jobs.
+Collector settings come from the scenario and the CPU allocation. For
+automatic sizing, set `execution.collector.workers` to `null`.
 
 ```bash
-scontrol -o show partition main
-sinfo -N -p main -o '%N %c %m %t'
+export SCENARIO=configs/scenarios/ppo_lora_families.yaml
+sinfo -N -o '%N %c %m %t'
 sacctmgr -n -P show assoc where user="$USER" format=Account,Partition,QOS,DefaultQOS
 sbatch --test-only scripts/hpc/experiment_cpu.sbatch
 REPO_DIR="$PWD" PREFLIGHT_ONLY=1 sbatch scripts/hpc/experiment_cpu.sbatch
-REPO_DIR="$PWD" sbatch scripts/hpc/experiment_cpu.sbatch
+REPO_DIR="$PWD" sbatch --nodes=2 --ntasks=2 scripts/hpc/experiment_cpu.sbatch
 REPO_DIR="$PWD" RESUME=1 RUN_ROOT="$PWD/outputs/ppo_lora_families_JOBID" \
   sbatch scripts/hpc/experiment_cpu.sbatch
 ```
@@ -857,7 +611,7 @@ assets, CPU affinity and family assignment on every node. Production retains the
 after training reaches its budget and its validation-selected `best.pt` passes
 verification.
 
-To compare 16 and 24 workers on Wahab, run three PPO updates for the straight
+To compare 16 and 24 workers, run three PPO updates for the straight
 family with each layout. Each submission gets a separate run directory.
 
 ```bash
@@ -876,11 +630,11 @@ original source file is not needed to evaluate or resume. Automatic switching
 between family adapters and adapter-only exports are not implemented.
 
 ```bash
-python run.py --scenario scenarios/ppo_generated_lora.yaml \
-  --set maps=generated_straight --resume outputs/ppo_lora_straight
+python run.py --scenario configs/scenarios/ppo_generated_lora.yaml \
+  --set maps.family=straight --resume outputs/ppo_lora_straight
 
-python run.py --scenario scenarios/ppo_generated_lora.yaml \
-  --set maps=generated_straight --eval --eval-protocol final \
+python run.py --scenario configs/scenarios/ppo_generated_lora.yaml \
+  --set maps.family=straight --eval --eval-protocol final \
   --checkpoint outputs/ppo_lora_straight \
   --output-dir outputs/ppo_lora_straight_test
 ```
@@ -899,8 +653,8 @@ Select Racing MPC with `--set controllers=racing_mpc`. Use the same controller
 and overrides across comparison arms.
 
 ```bash
-python run.py --scenario scenarios/render/hybrid_pp_ftg.yaml
-python run.py --scenario scenarios/render/racing_mpc.yaml
+python run.py --scenario configs/scenarios/render/hybrid_pp_ftg.yaml
+python run.py --scenario configs/scenarios/render/racing_mpc.yaml
 
 PYTHONPATH=src PYGLET_HEADLESS=true python -m application.benchmark_controllers \
   --controllers hybrid_pp_ftg racing_mpc --maps circle_map --seeds 42 \
@@ -920,7 +674,7 @@ each repetition.
 
 ```bash
 for device in cpu cuda; do
-  python3 run.py --scenario scenarios/ppo_serial_profile.yaml \
+  python3 run.py --scenario configs/scenarios/ppo_serial_profile.yaml \
     --set execution.params.device="$device" \
     --set execution.experiment.measure_stages=false \
     --seed 42 --torch-threads 1 --total-steps 16384 \
@@ -928,7 +682,7 @@ for device in cpu cuda; do
 done
 
 for device in cpu cuda; do
-  python3 run.py --scenario scenarios/mappo_hybrid_serial_profile.yaml \
+  python3 run.py --scenario configs/scenarios/mappo_hybrid_serial_profile.yaml \
     --set execution.params.device="$device" \
     --set execution.experiment.measure_stages=false \
     --set experiment.measure_hybrid=false \
@@ -946,11 +700,11 @@ python3 scripts/compare_profile_runs.py \
 reads `run_summary.json`, `update_metrics.csv`, and `config_snapshot.json`
 and writes paired throughput and workload comparisons as CSV and JSON.
 
-For detailed hybrid timing, run `scenarios/mappo_hybrid_serial_profile.yaml`.
+For detailed hybrid timing, run `configs/scenarios/mappo_hybrid_serial_profile.yaml`.
 For detailed MPC timing, use the serial MAPPO preset with the MPC controller.
 
 ```bash
-python run.py --scenario scenarios/mappo_serial_profile.yaml \
+python run.py --scenario configs/scenarios/mappo_serial_profile.yaml \
   --set controllers=racing_mpc --set experiment.measure_mpc=true \
   --set execution.experiment.measure_stages=true \
   --output-dir outputs/mappo_mpc_profile
@@ -1016,7 +770,7 @@ mkdir -p outputs
 mounts=(--mount "type=bind,src=$PWD/maps,dst=/opt/marl/maps,readonly"
         --mount "type=bind,src=$PWD/outputs,dst=/opt/marl/outputs")
 docker run --rm --read-only --user "$(id -u):$(id -g)" --shm-size=2g --tmpfs /tmp:exec,mode=1777 \
-  "${mounts[@]}" "$IMAGE" python run.py --scenario scenarios/ppo_serial_profile.yaml \
+  "${mounts[@]}" "$IMAGE" python run.py --scenario configs/scenarios/ppo_serial_profile.yaml \
   --total-steps 512 --no-wandb --output-dir outputs/docker-cpu-smoke
 docker run --rm --gpus all --read-only --user "$(id -u):$(id -g)" --shm-size=2g --tmpfs /tmp:exec,mode=1777 \
   "${mounts[@]}" "$IMAGE" python -c 'import torch; print(torch.cuda.get_device_name(0))'
@@ -1037,19 +791,17 @@ under `/tmp`). Persistent W&B data stays with each benchmark trial. Set
 
 ### Verify a Slurm allocation
 
-Set the site flags for the selected cluster. On Wahab, `main` was observed
-for CPU jobs, `gpu` for homogeneous GPU jobs, and `reserved-q1wang` for
-larger single-node layouts. Check current eligibility with
+Set the site flags for the selected cluster. Check current eligibility with
 `sinfo -o '%P %a %D %c %m %G'` and use the appropriate account and QoS.
 
 ```bash
 export MARL_RUNTIME=apptainer
-SITE=(--cpu-partition main --gpu-partition gpu --single-partition reserved-q1wang
-      --account q1wang --gpu-qos normal --single-qos q1wang --mem 48G)
+SITE=(--cpu-partition main --gpu-partition gpu --single-partition ${SINGLE_PARTITION}
+      --account ${SLURM_ACCOUNT} --gpu-qos normal --single-qos ${SINGLE_QOS} --mem 48G)
 bash scripts/hpc/runtime.sh python scripts/hpc/validate_cluster.py --local "$PWD/outputs/hardware-local.json"
 MARL_VALIDATE_ONLY=1 MARL_VALIDATION_ROOT="$PWD/outputs/cluster-validation" \
   MARL_HOMOGENEOUS_GPUS=1 MARL_RAY_TRANSFERS=5 MARL_RAY_OBJECT_MIB=512 \
-  sbatch --partition=gpu --account=q1wang --qos=normal --mem=16G --time=00:20:00 \
+  sbatch --partition=gpu --account=${SLURM_ACCOUNT} --qos=normal --mem=16G --time=00:20:00 \
   --nodes=2 --ntasks=2 --ntasks-per-node=1 --cpus-per-task=8 --gres=gpu:1 scripts/hpc/ray_tune.sbatch
 ```
 
@@ -1073,16 +825,16 @@ Only `--submit` enqueues jobs. Use distinct tags for each command.
 
 ```bash
 for suite in smoke core full; do
-  bash scripts/hpc/submit_ppo_matrix.sh --suite "$suite" --dry-run --tag "$suite-preflight" "${SITE[@]}"
+  python3 scripts/hpc/submit_ppo_matrix.py --suite "$suite" --dry-run --tag "$suite-preflight" "${SITE[@]}"
 done
 
 # Submit each level when ready.
-bash scripts/hpc/submit_ppo_matrix.sh --suite smoke --submit --tag smoke-run --walltime 00:30:00 "${SITE[@]}"
-bash scripts/hpc/submit_ppo_matrix.sh --suite core  --submit --tag core-run  "${SITE[@]}"
-bash scripts/hpc/submit_ppo_matrix.sh --suite full  --submit --tag full-run  "${SITE[@]}"
+python3 scripts/hpc/submit_ppo_matrix.py --suite smoke --submit --tag smoke-run --walltime 00:30:00 "${SITE[@]}"
+python3 scripts/hpc/submit_ppo_matrix.py --suite core  --submit --tag core-run  "${SITE[@]}"
+python3 scripts/hpc/submit_ppo_matrix.py --suite full  --submit --tag full-run  "${SITE[@]}"
 
 # Run strong and weak scaling alone, with six seeds and a shared six-node point.
-bash scripts/hpc/submit_ppo_matrix.sh --suite core --mode strong --mode weak \
+python3 scripts/hpc/submit_ppo_matrix.py --suite core --mode strong --mode weak \
   --nodes 1,2,3,6 --tag ppo-scaling --submit "${SITE[@]}"
 ```
 
@@ -1118,7 +870,7 @@ resume a short CPU run without interrupting a Slurm job manually.
 
 ```bash
 RECOVERY="$PWD/outputs/recovery-smoke"
-common=(run.py --scenario scenarios/ppo_serial_profile.yaml --no-wandb --total-steps 1024
+common=(run.py --scenario configs/scenarios/ppo_serial_profile.yaml --no-wandb --total-steps 1024
   --set algorithm.params.n_steps=512 --set algorithm.params.frames_per_batch=256
   --set algorithm.params.batch_size=128 --set checkpoint.every_steps=512 --output-dir "$RECOVERY")
 bash scripts/hpc/runtime.sh python "${common[@]}" --set ++experiment.stop_after_steps=512

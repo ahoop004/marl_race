@@ -62,9 +62,9 @@ def materialize_configuration(config):
         return config
     algorithm, execution, adaptation = (
         config["algorithm"], config["execution"], config["adaptation"])
-    if config.get("protocol") == "ppo-unified-v1":
-        from core.map_selection import unified_maps
-        unified_maps(config)
+    if config.get("dataset"):
+        from core.map_selection import validate_dataset
+        validate_dataset(config)
     if adaptation["checkpoint"] is not None:
         adaptation["checkpoint"] = str(source_path(adaptation["checkpoint"]))
     config["experiment"] = OmegaConf.to_container(OmegaConf.merge(
@@ -222,8 +222,6 @@ def validate_configuration(config):
         if lora["mode"] != expected_mode:
             raise ScenarioError(f"{algorithm['name'].upper()} LoRA requires {expected_mode} adapters")
     for key in ("train", "selection", "final_test"):
-        if key == "final_test" and config.get("pipeline") and not config["evaluation"].get("final_test"):
-            continue
         value = config["maps"].get(key)
         if not isinstance(value, list) or not value or any(not isinstance(v, str) or not v for v in value):
             raise ScenarioError(f"maps.{key} must be a nonempty list of map bundles")

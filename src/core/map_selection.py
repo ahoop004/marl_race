@@ -219,14 +219,6 @@ def apply_map_split(
 SPLITS = {"train": "train", "selection": "validation", "final_test": "test"}
 
 
-def specialist_names(names):
-    if (not isinstance(names, list) or not names
-            or any(not isinstance(n, str) or not n.strip() or n != n.strip() or n == "base" for n in names)
-            or len(set(names)) != len(names)):
-        raise ValueError("Expected unique ordered specialist names excluding base")
-    return names
-
-
 def manifest_rows(root, maps):
     """Validate the complete inventory before selecting any family or split."""
     root = root.resolve()
@@ -275,32 +267,18 @@ def populate_manifest_maps(maps):
     del maps.from_manifest
 
 
-def unified_maps(config):
+def validate_dataset(config):
     """Pin manifest membership and measured curriculum order at composition time."""
     maps, env, dataset = config["maps"], config["environment"], config["dataset"]
-    phase = config.get("phase2")
     if env["map_bundles_train"] != maps["train"] or env["map_bundles_eval"] != maps["selection"]:
         raise ValueError("Environment splits differ from map preset")
     if "shared_bundles" in dataset:
         bundles = dataset["shared_bundles"]
-        if (not bundles or phase is not None or config.get("continual")
+        if (not bundles or config.get("continual")
                 or any(maps[key] != bundles for key in (*SPLITS, "available"))):
-            raise ValueError("Shared dataset requires the configured bundles and no curriculum or transfer")
+            raise ValueError("Shared dataset requires the configured bundles and no curriculum")
         return
-    family = None
-    if phase is not None:
-        code = phase.get("id", "")
-        names = specialist_names(dataset["specialists"])
-        expected = {f"{prefix}{i}": name for prefix in "LF" for i, name in enumerate(names, 1)}
-        expected.update(dict.fromkeys(dataset["generalized_runs"]))
-        family = phase["family"]
-        mode = "lora" if code.startswith("L") else "full_finetune"
-        if (code not in expected or family != expected[code] or config["adaptation"]["mode"] != mode
-                or config["evaluation"].get("final_test") is not None):
-            raise ValueError("Invalid Phase 2 identity, adaptation or map protocol")
-        if family and (config.get("continual") or not env["epoch_shuffle"]
-                       or env["map_pick"] != "round_robin" or env["map_cycle"] != "per_episode"):
-            raise ValueError("Specialists require shuffled per-episode round robin")
+    family = maps.get("family")
     root = Path(env["map_dir"])
     rows = manifest_rows(root, maps)
     for split, counts in dataset["splits"].items():
@@ -319,7 +297,7 @@ def unified_maps(config):
         if (paths != maps[key] or not paths
                 or family and len(paths) != dataset["specialist_counts"][SPLITS[key]]):
             raise ValueError(f"Generated {SPLITS[key]} maps disagree with manifest")
-    if config.get("continual"):
+    if "order" in (config.get("continual") or {}):
         order_curriculum(config["continual"], dataset["curriculum"], root, rows)
 
 

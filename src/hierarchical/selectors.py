@@ -63,7 +63,7 @@ class SequenceSelector:
 
 
 class GeometrySelector:
-    """Phase5 V2 arc-length annotations; unsupported corners/support/transition use fallback.
+    """Track arc-length annotations; unsupported corners/support/transition use fallback.
 
     Look ahead along the periodic centerline by anticipation metres. This is a
     rule-based comparison, never an optimal oracle or a learned observation.
@@ -107,7 +107,7 @@ class GeometrySelector:
 class PreviewGeometrySelector:
     """Classify the first significant turn or turn pair in a centerline preview."""
 
-    # Starting points measured on the Phase5 V2 specialist training tracks.
+    # Starting points measured on the specialist training tracks.
     DEFAULT_THRESHOLDS = {
         'turn_curvature_inv_m': .04,
         'straight_max_heading_rad': .18,

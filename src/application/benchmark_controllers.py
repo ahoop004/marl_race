@@ -59,7 +59,7 @@ def _obstacle_poses(env):
 
 def run_case(controller, map_id, seed, case, *, max_steps=8000, laps=1,
              max_speed=8., warmup_steps=20, overrides=()):
-    config = load_and_expand_scenario("scenarios/render/hybrid_pp_ftg.yaml", overrides=[
+    config = load_and_expand_scenario("configs/scenarios/render/hybrid_pp_ftg.yaml", overrides=[
         f"controllers={controller}", f"controllers.{controller}.max_speed={max_speed}",
         "environment.render=false", "environment.centerline_render=false",
         f"environment.max_speed={max_speed}", f"environment.max_steps={max_steps}",
@@ -70,7 +70,7 @@ def run_case(controller, map_id, seed, case, *, max_steps=8000, laps=1,
     count = {"solo": 1, "traffic": 4, "stationary": 2}[case]
     template = config["agents"]["car_0"]
     config["agents"] = {f"car_{i}": deepcopy(template) for i in range(count)}
-    env, controllers = create_environment_setup(config, scenario_dir=PROJECT_ROOT / "scenarios", mode="eval")
+    env, controllers = create_environment_setup(config, scenario_dir=PROJECT_ROOT / "configs" / "scenarios", mode="eval")
     if case == "stationary":
         controllers["car_1"] = StationaryController()
     timed = {aid: TimedController(value) for aid, value in controllers.items()

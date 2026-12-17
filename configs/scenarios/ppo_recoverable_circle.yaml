@@ -1,0 +1,13 @@
+# @package _global_
+defaults:
+- ppo_multitask
+- override /maps: solo_pretrain
+- override /dataset: circle
+- _self_
+experiment:
+  name: circle-s${experiment.seed}
+  total_steps: 18432000
+environment:
+  epoch_shuffle: false
+evaluation:
+  episodes: 20

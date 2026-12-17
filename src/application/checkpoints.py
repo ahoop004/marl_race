@@ -39,10 +39,11 @@ def validate_resume_experiment(metadata, scenario):
     from utils.torch_io import validate_checkpoint_compatibility
     from copy import deepcopy
     stored = deepcopy(metadata["configuration"])
-    if stored.get("phase2") != scenario.get("phase2"):
-        raise ValueError("Recovery requires the same Phase 2 experiment, family and P0 hash")
     if not stored:
         raise ValueError("Application resume requires a fully resolved experiment configuration")
+    restore_workers = scenario.get("experiment", {}).get("restore_workers", False)
+    if stored.get("experiment", {}).get("restore_workers", False) != restore_workers:
+        raise ValueError("Recovery requires the same worker restoration setting")
     recorded = metadata["provenance"].get("behavior_contracts")
     if not isinstance(recorded, dict):
         raise ValueError("Recovery requires checkpoint behavior_contracts. Use transfer for older weights.")
@@ -61,13 +62,12 @@ def validate_resume_experiment(metadata, scenario):
         expected["continual"].pop("stop_after_task", None)
     validate_checkpoint_compatibility(stored, expected)
     validate_checkpoint_compatibility(stored["experiment"], {"seed": scenario["experiment"].get("seed")})
-    if scenario.get("continual"):
+    if restore_workers or scenario.get("continual"):
+        fields = ["parallel_envs", "envs_per_worker", "collection_backend"]
+        if scenario.get("continual"):
+            fields.append("total_steps")
         validate_checkpoint_compatibility(stored["experiment"], {
-            key: scenario["experiment"].get(key) for key in
-            ("total_steps", "parallel_envs", "envs_per_worker", "collection_backend")})
-    if scenario.get("protocol") == "ppo-unified-v1":
-        validate_checkpoint_compatibility(stored["experiment"], {
-            k: scenario["experiment"][k] for k in ("parallel_envs", "envs_per_worker", "collection_backend")})
+            key: scenario["experiment"].get(key) for key in fields})
     current_maps = collect_map_protocols(scenario["environment"])
     validate_checkpoint_compatibility(metadata["provenance"], {"map_protocols": current_maps})
 

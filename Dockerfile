@@ -35,7 +35,6 @@ RUN awk '/^(pip|setuptools|wheel|packaging)==/' /tmp/container-requirements.lock
 
 COPY src/ src/
 COPY configs/ configs/
-COPY scenarios/ scenarios/
 COPY scripts/ scripts/
 COPY run.py README.md LICENSE ./
 RUN printf '%s\n' "$REVISION" > .marl-revision \

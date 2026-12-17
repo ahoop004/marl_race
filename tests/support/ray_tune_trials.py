@@ -1,4 +1,4 @@
-from marl_race.experiments import ray_tune_trials as adapter
+from marl_race.execution import ray_tune_trials as adapter
 
 
 def settings(tmp_path, mode="online"):

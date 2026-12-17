@@ -68,7 +68,7 @@ class RaceTrainingReports:
         self.start_policy = t._updates
         self.steps = self.physics_steps = self.ll_steps = 0
         self.reward = 0.0
-        self.unified = hasattr(t.env, "exposure")
+        self.track_exposure = hasattr(t.env, "exposure")
         self.completion_reward = 0.
         if self.details:
             self.spawn_ids = {aid: metadata.spawn_id(aid) for aid in self.task.physical_agents}
@@ -94,7 +94,7 @@ class RaceTrainingReports:
         self.trainer._physics_steps += 1
         if not self.details and not self.aggregate:
             return
-        speed = self.unified or self.aggregate
+        speed = self.track_exposure or self.aggregate
         update_agent_step_facts(self.facts, step_idx=self.physics_steps,
                                infos=substep.facts.info,
                                terminations=substep.facts.terminations,
@@ -114,8 +114,8 @@ class RaceTrainingReports:
         if self.details or self.aggregate:
             rewards = t.env.last_rewards
             self.reward += next(iter(rewards.values()), 0.0) if t.algorithm == "mappo" else sum(rewards.values())
-            if self.unified and self.aggregate:
-                # Preserve Unified's historical clean-completion indicator without
+            if self.track_exposure and self.aggregate:
+                # Preserve the clean-completion indicator without
                 # retaining a reward breakdown or the full race for each worker.
                 self.completion_reward += result.decisions[t.focal_id].reward_components.get("terminal/completion", 0.)
             if self.details:
@@ -175,7 +175,7 @@ class RaceTrainingReports:
         if self.aggregate:
             totals = metrics["_episode_totals"] = training_episode_totals(
                 self.facts, self.reward, self.task.timestep, self.task.episode_limits, self.logging.groups)
-            if self.unified:
+            if self.track_exposure:
                 agent = self.facts.agents[self.trainer.focal_id]
                 totals.update(clean_completion_rate=int(self.completion_reward > 0),
                               track_limit_rate=int(agent.terminal_reason == "track_boundary"),
@@ -267,7 +267,7 @@ class RaceTrainingReports:
         self.pending_episodes.clear()
 
 
-def unified_metrics(bundles, exposure, races):
+def map_metrics(bundles, exposure, races):
     """Cumulative slot exposure and means over races ending in this update."""
     from pathlib import Path
     metrics = {}

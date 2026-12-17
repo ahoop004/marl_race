@@ -103,7 +103,7 @@ class CheckpointHook(_CheckpointWriter):
             return
         if self._trainer.checkpoint_ready and (self._due or self._policy_version > self._latest_update):
             self.save_recovery()
-        if self._trainer.budget_reached() and not self._configuration.get("pipeline"):
+        if self._trainer.budget_reached():
             self._save(self._dir / "final.pt")
 
 
@@ -169,19 +169,13 @@ class EvaluationCheckpointHook(_CheckpointWriter):
         self._start_evaluation()
         while self._pending:
             self._collect_evaluation(wait=True)
-        # Unified recovery carries the completed queue to the next attempt.
-        if (draining and self._configuration.get("protocol") == "ppo-unified-v1"
+        # Worker recovery carries the completed queue to the next attempt.
+        if (draining and self._configuration.get("experiment", {}).get("restore_workers", False)
                 and self._recovery_checkpoint is not None and self._trainer is not None and self._trainer.checkpoint_ready):
             self._recovery_checkpoint.save_recovery()
         if self._background is not None and self._trainer is not None and self._trainer.budget_reached():
             if self._best_score is None or not (self._dir / "best.pt").is_file():
                 raise RuntimeError("Training reached its budget without a validation-selected best.pt")
-            if self._configuration.get("pipeline"):
-                with self._history_path.open() as stream:
-                    last = json.loads(list(stream)[-1])
-                if (last["environment_steps"], last["policy_version"]) != (self._environment_steps, self._policy_version):
-                    raise ValueError("Missing final evaluation")
-                self._save(self._dir / "final.pt", selection=last)
 
     def state_dict(self):
         return {"best_score": self._best_score, "evaluation_count": self._evaluation_count,

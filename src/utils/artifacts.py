@@ -11,6 +11,16 @@ def file_sha256(path: str | Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def verify_artifacts(result):
+    out = Path(result['output'])
+    if not result['files']:
+        raise ValueError('Empty artifact receipt')
+    for file, expected in result['files'].items():
+        path = out / file
+        if path.is_symlink() or file_sha256(path) != expected:
+            raise ValueError(f'Missing or changed artifact {path}')
+
+
 def source_hash(repo: Path) -> str:
     """Hash ordered relative names and bytes of the launcher and training sources."""
     digest = hashlib.sha256()

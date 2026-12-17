@@ -1,8 +1,9 @@
-"""P1 instrumentation must preserve the committed simulation contract exactly."""
+"""Profiling must preserve the committed simulation contract exactly."""
 from pathlib import Path
 from math import ceil
 
 import numpy as np
+from core.configuration import compose_vehicle
 import pytest
 
 from physics.profiling import COUNTERS, SerialPhysicsProfile
@@ -74,3 +75,42 @@ def test_nested_region_accounting_is_exclusive(monkeypatch):
     profile.clear()
     assert not profile.seconds and not profile.calls
     np.testing.assert_array_equal(profile.counters, np.zeros(len(COUNTERS)))
+
+
+@pytest.mark.parametrize("finish_x", [2.05, 2.3])
+def test_finish_root_counts_preserve_finish_collision_chronology(tmp_path, finish_x):
+    from support.swept_collision import finish_env
+    params = compose_vehicle("combined_slip")
+    results = []
+    for enabled in (False, True):
+        env = finish_env(tmp_path, params, finish_x=finish_x)
+        try:
+            profile = SerialPhysicsProfile()
+            if enabled:
+                with profile.attach(env.sim, environment=env, detail=True):
+                    output = env.step({"car_0": np.array([0., 100.])})
+                assert profile.finish_counts[2] > 0
+                if finish_x == 2.05:
+                    assert profile.finish_counts[5] > 0
+                    assert profile.calls["finish_polyroots"] == profile.finish_counts[5]
+            else:
+                output = env.step({"car_0": np.array([0., 100.])})
+            results.append(bench.digest((output, env.sim.collision_times,
+                                        env.sim.agents[0].physics_state)).hexdigest())
+            assert output[2]["car_0"]
+            assert output[4]["car_0"]["terminal_reason"] == ("race_complete" if finish_x == 2.05 else "collision")
+        finally:
+            env.close()
+    assert results[0] == results[1]
+
+
+def test_detach_copy_counts_respect_alias_memo_and_readonly_arrays():
+    from tasks.race_task import _detach
+    array = np.arange(8, dtype=np.float64)
+    array.setflags(write=False)
+    counts = np.zeros(4, dtype=np.int64)
+    source = {"left": array, "right": array}
+    copied = _detach(source, counters=counts)
+    assert copied["left"] is copied["right"] and copied["left"] is not array
+    assert not copied["left"].flags.writeable
+    np.testing.assert_array_equal(counts, [1, array.nbytes, 1, 1])

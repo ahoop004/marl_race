@@ -1,0 +1,18 @@
+task:
+  name: clean_progress
+reward:
+  progress_delta_bonus:
+    enabled: true
+    units: lap_fraction
+    weight: 1.0
+    positive_only: false
+    max_delta: 0.025
+  step_time_penalty:
+    enabled: true
+    per_second: -0.00025
+    apply_on_terminal: true
+  terminal_outcome:
+    enabled: true
+    completion: 2.0
+    failure: -2.0
+    timeout: -1.0

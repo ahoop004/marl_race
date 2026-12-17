@@ -17,7 +17,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from marl_race.experiments.ray_tune_trials import REPO, atomic_json, cluster_nodes, current_revision, visible_resources
+from marl_race.execution.ray_tune_trials import REPO, atomic_json, cluster_nodes, current_revision, visible_resources
 
 MIB = 1024**2
 TRANSFER_SIZES = (1024, MIB, 16 * MIB, 64 * MIB, 256 * MIB)

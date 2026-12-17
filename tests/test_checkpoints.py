@@ -28,7 +28,7 @@ def test_async_selection_preserves_training_budget(tmp_path, monkeypatch, total_
     from loggers.console import ConsoleLogger
     from training.runtime import preserve_random_state
 
-    source = PROJECT_ROOT / "scenarios/ppo_lap_completion_pretrain.yaml"
+    source = PROJECT_ROOT / "configs/scenarios/ppo_lap_completion_pretrain.yaml"
     scenario = load_and_expand_scenario(source, overrides=[
         "wandb.enabled=false", "execution.params.device=cpu", "experiment.async_evaluation=true",
         "experiment.parallel_envs=1", "experiment.envs_per_worker=1", "environment.max_steps=2",
@@ -152,7 +152,7 @@ def test_checkpoint_cadence_and_retained_milestones_share_update_boundaries(tmp_
 
 
 @pytest.mark.slow
-def test_unified_recovery_records_pending_and_drained_selection_at_same_update(tmp_path, monkeypatch):
+def test_worker_recovery_records_pending_and_drained_selection_at_same_update(tmp_path, monkeypatch):
     from agents.common.checkpoints import checkpoint_sha256
 
     class Background:
@@ -171,7 +171,7 @@ def test_unified_recovery_records_pending_and_drained_selection_at_same_update(t
             pass
 
     training, _ = trainer(Capture(False))
-    config = {"protocol": "ppo-unified-v1"}
+    config = {"experiment": {"restore_workers": True}}
     recovery = CheckpointHook(training.agent, tmp_path, configuration=config, save_every_updates=1)
     selection = EvaluationCheckpointHook(training.agent, tmp_path, None, 100, evaluate_every_steps=4,
         background=Background(), configuration=config, recovery_checkpoint=recovery, selection_strategy="lap_time")
@@ -272,7 +272,7 @@ def test_application_recovery_rejects_changed_map_yaml_hashes(asset):
     from core.provenance import behavior_contracts, collect_map_protocols
     from core.scenario import load_and_expand_scenario
 
-    scenario = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml")
+    scenario = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_pretrain.yaml")
     metadata = {"configuration": scenario, "provenance": {
         "behavior_contracts": behavior_contracts(scenario), "map_protocols": collect_map_protocols(scenario["environment"])}}
     validate_resume_experiment(metadata, scenario)
@@ -289,7 +289,7 @@ def test_application_recovery_requires_matching_final_protocol():
     from core.provenance import behavior_contracts, collect_map_protocols
     from core.scenario import load_and_expand_scenario
 
-    scenario = load_and_expand_scenario("scenarios/ppo_hierarchical_composition.yaml")
+    scenario = load_and_expand_scenario("configs/scenarios/ppo_hierarchical_composition.yaml")
     metadata = {"configuration": scenario, "provenance": {
         "behavior_contracts": behavior_contracts(scenario),
         "map_protocols": collect_map_protocols(scenario["environment"])}}
@@ -516,7 +516,7 @@ def test_observation_expansion_rejects_a_changed_driving_prefix(tmp_path):
     from agents.torchrl_mappo import TorchRLMAPPOAgent
     from support.mappo import BOUNDS, IDS, params
 
-    directory = Path(__file__).resolve().parents[1] / "scenarios"
+    directory = Path(__file__).resolve().parents[1] / "configs" / "scenarios"
     contracts = [ObservationComposer.from_config(config["agents"]["car_0"]["observation"], config["environment"]).contract
                  for config in [load_and_expand_scenario(str(directory / f"{name}.yaml")) for name in
                                 ("ppo_lap_completion_pretrain", "mappo_2v2_completion_scratch")]]
@@ -961,7 +961,7 @@ def test_resume_rejects_changed_lidar_behavior():
     from core.provenance import behavior_contracts, collect_map_protocols
     from core.scenario import load_and_expand_scenario
 
-    scenario = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml")
+    scenario = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_pretrain.yaml")
     contracts = behavior_contracts(scenario)
     metadata = {"configuration": scenario, "provenance": {
         "behavior_contracts": contracts, "map_protocols": collect_map_protocols(scenario["environment"])}}

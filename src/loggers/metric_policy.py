@@ -59,7 +59,7 @@ class TrainingLogPolicy:
         experiment = scenario.get("experiment", {})
         profiling = experiment.get("measure_stages") or experiment.get("measure_collector_startup", False)
         self.telemetry = option("telemetry", self.debug or profiling)
-        self.pipeline = bool(scenario.get("pipeline"))
+        self.worker_timing = bool(scenario.get("logging", {}).get("worker_timing"))
         self.episode_update_metrics = settings.get("episode_update_metrics", False)
         overrides = settings.get("groups", {})
         defaults = dict.fromkeys(self._routing, self.debug or (
@@ -174,12 +174,12 @@ class MetricPolicy:
         async_eval = (("eval/evaluation_*",)
                       if scenario.get("experiment", {}).get("async_evaluation") else ())
         patterns = (*CORE, *profiling, *continual, *async_eval, *(LAP_COMPLETION if self.lap_completion else RACING))
-        if scenario.get("protocol") == "ppo-unified-v1":
+        if scenario.get("experiment", {}).get("restore_workers", False):
             patterns += ("train/physics_steps", "train/explained_variance",
                          "train/map/*", "eval/map/*", "eval/best_*",
                          "eval/policy_version", "eval/clean_completion_rate", "eval/earned_normalized_progress",
                          "eval/successful_lap_time_s")
-        if scenario.get("phase2"):
+        if scenario.get("adaptation", {}).get("mode") in ("lora", "full_finetune"):
             patterns += ("adaptation/*", "transfer/*")
         self._names = set(patterns)
         self._patterns = tuple(pattern for pattern in patterns if "*" in pattern)

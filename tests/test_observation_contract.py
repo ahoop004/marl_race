@@ -44,7 +44,7 @@ def race_env(request, monkeypatch):
     monkeypatch.chdir(ROOT)
     monkeypatch.setenv("PYGLET_HEADLESS", "true")
     scenario = load_and_expand_scenario(
-        str(ROOT / "scenarios/mappo_2v2_completion_scratch.yaml")
+        str(ROOT / "configs/scenarios/mappo_2v2_completion_scratch.yaml")
     )
     config = apply_map_split(scenario["environment"], scenario["experiment"], "train")
     if request.param == "legacy_st":

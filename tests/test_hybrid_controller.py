@@ -101,18 +101,18 @@ def test_bad_config_fails_at_construction(config):
 
 
 def test_experiment_arms_share_opponents_and_mpc_remains_selectable():
-    arms = [load_and_expand_scenario(f"scenarios/mappo_2v2_completion_{arm}.yaml")
+    arms = [load_and_expand_scenario(f"configs/scenarios/mappo_2v2_completion_{arm}.yaml")
             for arm in ("scratch", "pretrained", "pretrained_shared", "lora")]
     for config in arms:
         for aid in ("car_2", "car_3"):
             assert config["agents"][aid] == arms[0]["agents"][aid]
             assert config["agents"][aid]["algorithm"] == "hybrid_pp_ftg"
             assert config["agents"][aid]["params"]["max_speed"] == 8.
-    reference = load_and_expand_scenario("scenarios/mappo_2v2_completion_scratch.yaml",
+    reference = load_and_expand_scenario("configs/scenarios/mappo_2v2_completion_scratch.yaml",
                                          overrides=["controllers=racing_mpc"])
     assert reference["agents"]["car_2"]["algorithm"] == "racing_mpc"
     assert reference["agents"]["car_3"]["params"] == reference["controllers"]["racing_mpc"]
-    lower = load_and_expand_scenario("scenarios/mappo_2v2_completion_scratch.yaml", overrides=[
+    lower = load_and_expand_scenario("configs/scenarios/mappo_2v2_completion_scratch.yaml", overrides=[
         "controllers.hybrid_pp_ftg.max_speed=4."])
     assert lower["environment"]["max_speed"] == 8.
     assert lower["agents"]["car_2"]["params"]["max_speed"] == 4.

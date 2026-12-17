@@ -53,14 +53,14 @@ def test_small_sequence_recovery_and_collector_overshoot(tmp_path, condition):
         'algorithm.params.frames_per_batch=4', 'algorithm.params.n_steps=4',
         'algorithm.params.n_epochs=1', 'algorithm.params.batch_size=4',
         'network.actor_hidden_dims=[8,8]', 'network.critic_hidden_dims=[8,8]']
-    scenario = load_and_expand_scenario(PROJECT_ROOT / 'scenarios/ppo_continual.yaml', overrides=overrides)
+    scenario = load_and_expand_scenario(PROJECT_ROOT / 'configs/scenarios/ppo_continual.yaml', overrides=overrides)
     scenario['adaptation']['checkpoint'] = str(tmp_path / 'source.pt')
     output = tmp_path / 'run'
     old_threads = torch.get_num_threads()
     torch.set_num_threads(1)
 
     def setup(config, resume=None):
-        task = create_race_task(config, scenario_dir=PROJECT_ROOT / 'scenarios')
+        task = create_race_task(config, scenario_dir=PROJECT_ROOT / 'configs' / 'scenarios')
         params = learner_params(config, task.spec, 'ppo')
         learner = create_learner('ppo', task.spec, params)
         if resume is None:
@@ -72,10 +72,10 @@ def test_small_sequence_recovery_and_collector_overshoot(tmp_path, condition):
             state, _ = learner.resume_training(resume)
         checkpoint = CheckpointHook(learner, output, configuration=config, save_every_updates=1,
             provenance={'version': '2.0', 'behavior_contracts': behavior_contracts(config), 'map_protocols': collect_map_protocols(config['environment'])})
-        continual = ContinualHook(config, PROJECT_ROOT / 'scenarios', task.spec, params, output)
+        continual = ContinualHook(config, PROJECT_ROOT / 'configs' / 'scenarios', task.spec, params, output)
         capture = Capture()
         training = create_trainer('ppo', task, learner, hooks=[continual, checkpoint, capture],
-            scenario=config, scenario_dir=PROJECT_ROOT / 'scenarios', parallel_envs=1, envs_per_worker=2,
+            scenario=config, scenario_dir=PROJECT_ROOT / 'configs' / 'scenarios', parallel_envs=1, envs_per_worker=2,
             collection_device='cpu')
         if resume:
             training.restore_training_state(state)

@@ -53,7 +53,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 # Do not load unrelated plugins from the shared WSL Python installation.
 addopts = "--disable-plugin-autoload"
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 markers = [
     "slow: training and end-to-end scenarios",

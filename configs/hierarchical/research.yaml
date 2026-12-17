@@ -13,10 +13,10 @@ methods:
   B6: {selector: fixed, skill: validation_selected, selection: completion_progress}
   B7: {selector: random}
   B8: {selector: geometry, privileged: true}
-  B9: {scenario: scenarios/ppo_composite_scratch.yaml}
-  B10: {scenario: scenarios/ppo_composite_lora.yaml}
-  H1: {scenario: scenarios/ppo_hierarchical.yaml}
-primary_sweep: scripts/sweeps/hierarchical_intervals.yaml
+  B9: {scenario: configs/scenarios/ppo_composite_scratch.yaml}
+  B10: {scenario: configs/scenarios/ppo_composite_lora.yaml}
+  H1: {scenario: configs/scenarios/ppo_hierarchical.yaml}
+primary_sweep: configs/sweeps/hierarchical_intervals.yaml
 later_sweeps:
   algorithm.params.learning_rate: [0.0001, 0.0003, 0.001]
   algorithm.params.ent_coef: [0.0, 0.005, 0.01, 0.02]

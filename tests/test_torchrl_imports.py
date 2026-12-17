@@ -57,7 +57,7 @@ from adapters import NativeRaceTorchRLEnv
 from torchrl.envs import EnvBase
 from torchrl.objectives import ClipPPOLoss
 
-directory = Path("scenarios")
+directory = Path("configs/scenarios")
 scenario = load_and_expand_scenario(str(directory / "ppo_lap_completion_pretrain.yaml"))
 scenario["environment"]["max_steps"] = 2
 task = create_race_task(scenario, scenario_dir=directory)

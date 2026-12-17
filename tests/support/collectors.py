@@ -21,7 +21,7 @@ def check_collection_devices(
     scenario_name = ("mappo_2v2_completion_scratch.yaml" if algorithm == "mappo" and envs_per_worker > 1
                      else f"{algorithm}_serial_profile.yaml")
     scenario = load_and_expand_scenario(
-        PROJECT_ROOT / "scenarios" / scenario_name, overrides=[
+        PROJECT_ROOT / "configs" / "scenarios" / scenario_name, overrides=[
             f"experiment.parallel_envs={workers}", "environment.max_steps=12",
             f"experiment.envs_per_worker={envs_per_worker}",
             "algorithm.params.n_steps=16", f"++algorithm.params.frames_per_batch={7 if envs_per_worker > 1 else 8}",
@@ -33,7 +33,7 @@ def check_collection_devices(
     process = workers * envs_per_worker > 1 or collection_backend == "centralized"
     previous_threads = torch.get_num_threads()
     torch.set_num_threads(1)
-    task = create_race_task(scenario, scenario_dir=PROJECT_ROOT / "scenarios")
+    task = create_race_task(scenario, scenario_dir=PROJECT_ROOT / "configs" / "scenarios")
     params = learner_params(scenario, task.spec, algorithm)
     policy = create_learner(algorithm, task.spec, params)
     initial = {key: value.clone() for key, value in policy.actor.state_dict().items()}

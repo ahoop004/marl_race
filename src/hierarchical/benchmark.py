@@ -106,20 +106,10 @@ def run_group(job):
     counts = Counter()
     aid = task.possible_agents[0]
     try:
-        learner = None
-        descriptor = scenario.get('_benchmark_policy')
-        if descriptor and descriptor.get('checkpoint'):
-            from agents.common.inference import read_inference
-            from training.algorithms import create_learner, learner_params
-            params = learner_params(scenario, task.spec, 'ppo')
-            learner = create_learner('ppo', task.spec, dict(params, device='cpu'), training=False)
-            checkpoint = read_inference(descriptor['checkpoint'], expected_sha256=descriptor['sha256'])
-            learner.load_for_evaluation(checkpoint)
-            learner.actor.eval()
         for trial in trials:
             expected = None
             for policy in policies:
-                skill = descriptor or task.bank.manifest[policy]
+                skill = task.bank.manifest[policy]
                 key = digest([trial, skill['sha256']])
                 dest = root/key
                 report = dest/'evaluation_report.json'
@@ -135,15 +125,11 @@ def run_group(job):
                             raise ValueError(f'Incomplete artifacts in {dest}')
                     counts['resumed'] += 1
                     continue
-                if not descriptor:
-                    task.config['selector'].update(type='fixed', skill=policy)
-                    scenario['hierarchical']['selector'].update(type='fixed', skill=policy)
+                task.config['selector'].update(type='fixed', skill=policy)
+                scenario['hierarchical']['selector'].update(type='fixed', skill=policy)
                 options = spawn(track, trial['start_m'], trial['lateral'], trial['heading'], trial['speed'])
                 info = dict(**trial, policy=skill['name'], skill_id=policy, checkpoint=skill['sha256'],
-                            trial_id=key, spawn=options, training_seed=(scenario['experiment']['seed']
-                                if descriptor else task.bank.training_seeds[policy]))
-                if descriptor:
-                    info.update(experiment=descriptor['name'], family=descriptor.get('family'),condition=digest(trial))
+                            trial_id=key, spawn=options, training_seed=task.bank.training_seeds[policy])
                 monitor = None
 
                 def start(snapshot):
@@ -169,7 +155,7 @@ def run_group(job):
 
                 def actions(ids, obs):
                     before = time.perf_counter()
-                    action = learner.evaluation_actions(ids, obs) if learner else {aid: np.array([policy or 0])}
+                    action = {aid: np.array([policy or 0])}
                     info['inference_seconds'] += time.perf_counter() - before
                     return action
 
@@ -180,7 +166,7 @@ def run_group(job):
                         seed_process(trial['seed'])
                         with preserve_random_state():
                             info['inference_seconds'] = 0.
-                            result = run_evaluation_episode(task, actions, inference_policy=learner,
+                            result = run_evaluation_episode(task, actions, inference_policy=None,
                                 episode=0, seed=trial['seed'], reset_options=options, on_reset=start,
                                 stop_after_ll=boundary if controlled else None,
                                 trace_context=dict(output=folder, run_id=key, checkpoint=skill['sha256'],
@@ -207,28 +193,6 @@ def run_group(job):
     finally:
         task.close()
     return counts
-
-
-def run_policy(root, scenario, profile, workers):
-    """Each map/mode group owns one task and policy. Completed shards survive retries."""
-    root.mkdir(parents=True, exist_ok=True)
-    scenario = deepcopy(scenario)
-    scenario['diagnostics'].update(characteristics=True, evaluation_traces=True)
-    groups = {}
-    for trial in enumerate_trials(profile):
-        if trial['split'] != 'validation':
-            raise ValueError('V2 benchmarks only accept generated validation maps')
-        groups.setdefault((trial['map'],trial['mode']), []).append(trial)
-    if not groups:
-        raise ValueError('No benchmark trials')
-    jobs = [(root, scenario, rows, [None], True) for rows in groups.values()]
-    if workers == 1:
-        results = list(map(run_group, jobs))
-    else:
-        with ProcessPoolExecutor(min(workers,len(jobs)), mp_context=multiprocessing.get_context('spawn'),
-                                 initializer=initialize) as pool:
-            results = list(pool.map(run_group, jobs))
-    return dict(sum(results, Counter()))
 
 
 def main():
@@ -259,7 +223,7 @@ def main():
     if workers > int(os.environ.get('SLURM_CPUS_PER_TASK', os.cpu_count() or 1)):
         parser.error('Worker count exceeds CPU allocation')
     from core.scenario import load_and_expand_scenario
-    scenario = load_and_expand_scenario(str(ROOT/'scenarios/ppo_hierarchical.yaml'))
+    scenario = load_and_expand_scenario(str(ROOT/'configs/scenarios/ppo_hierarchical.yaml'))
     scenario['diagnostics'].update(characteristics=True, evaluation_traces=True)
     bank = scenario['hierarchical']['bank']['skills']
     names = [r['name'] for r in bank]

@@ -370,7 +370,7 @@ def test_short_grouped_collector_cosine_training(algorithm, collection_backend):
     from training.on_policy import OnPolicyTrainer
 
     name = "ppo_lap_completion_pretrain" if algorithm == "ppo" else "mappo_2v2_completion_scratch"
-    scenario = load_and_expand_scenario(f"scenarios/{name}.yaml", overrides=[
+    scenario = load_and_expand_scenario(f"configs/scenarios/{name}.yaml", overrides=[
         "execution.params.device=cpu", "experiment.envs_per_worker=2", "experiment.total_steps=8",
         "environment.max_steps=3", "evaluation.enabled=false", "wandb.enabled=false",
         "algorithm.params.n_steps=4", "algorithm.params.n_epochs=1", "algorithm.params.batch_size=4",
@@ -380,7 +380,7 @@ def test_short_grouped_collector_cosine_training(algorithm, collection_backend):
     validate_experiment_scenario(scenario)
     previous_threads = torch.get_num_threads()
     torch.set_num_threads(1)
-    task = create_race_task(scenario, scenario_dir=PROJECT_ROOT / "scenarios")
+    task = create_race_task(scenario, scenario_dir=PROJECT_ROOT / "configs" / "scenarios")
     try:
         policy = create_learner(algorithm, task.spec, learner_params(scenario, task.spec, algorithm))
         capture = Capture(False)
@@ -411,13 +411,13 @@ def test_short_grouped_collector_cosine_training(algorithm, collection_backend):
     (["algorithm.critic_loss=bogus"], "Unsupported critic_loss"),
 ])
 def test_invalid_configuration_fails_at_application_boundary(overrides, message):
-    scenario = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml", overrides=overrides)
+    scenario = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_pretrain.yaml", overrides=overrides)
     with pytest.raises(ScenarioError, match=message):
         validate_experiment_scenario(scenario)
 
 
 def test_hydra_selection_reaches_learner_and_wandb_metadata_and_metric_names(monkeypatch):
-    scenario = load_and_expand_scenario("scenarios/ppo_lap_completion_pretrain.yaml", overrides=[
+    scenario = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_pretrain.yaml", overrides=[
         "algorithm.optimizer=adamw", "+algorithm.optimizer_kwargs.weight_decay=0.02",
         "algorithm.params.lr_schedule=cosine", "algorithm.critic_loss=smooth_l1"])
     validate_experiment_scenario(scenario)

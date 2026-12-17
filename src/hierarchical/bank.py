@@ -72,9 +72,7 @@ class _FrozenBank(nn.Module):
                 split = metadata["provenance"].get("map_split", {})
                 config = metadata["configuration"]
                 maps = config["maps"]
-                if "phase2" in config:
-                    matches = config["phase2"]["family"] == family
-                elif maps.get("family") and maps.get("manifest_sha256"):
+                if maps.get("family") and maps.get("manifest_sha256"):
                     matches = maps["family"] == family
                 else:
                     # Independent launches record the selected map preset in their work items.
