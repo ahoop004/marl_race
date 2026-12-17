@@ -5,7 +5,7 @@ import json
 import math
 from statistics import mean
 
-from ray_tune_trials import atomic_json
+from utils.artifacts import atomic_json
 
 FIELDS = ("environment_steps", "policy_version", "snapshot_sha256", "clean_completion_rate",
           "earned_normalized_progress", "successful_lap_time_s", "collision_rate", "timeout_rate",

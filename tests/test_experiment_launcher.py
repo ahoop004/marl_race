@@ -271,7 +271,8 @@ def test_slurm_runtime_inherits_allocation_and_propagates_failure(tmp_path):
     srun.chmod(0o755)
     env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", CRUN="/bin/true",
                REPO_DIR=str(launch.REPO), RUN_ROOT=str(tmp_path / "run"), SLURM_JOB_ID="test",
-               SLURM_NTASKS="5", SLURM_CPUS_PER_TASK="32", LAUNCH_ARGUMENTS=str(tmp_path / "args.json"))
+               SLURM_NTASKS="5", SLURM_CPUS_PER_TASK="32", SLURM_GPUS_PER_TASK="1",
+               SLURM_GPUS_ON_NODE="1", SLURM_JOB_GPUS="", LAUNCH_ARGUMENTS=str(tmp_path / "args.json"))
     script = launch.REPO / "scripts/hpc/experiment.sbatch"
     assert "#SBATCH --mem=" not in script.read_text()
     result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
@@ -287,7 +288,8 @@ def test_slurm_runtime_inherits_allocation_and_propagates_failure(tmp_path):
     cpu_script = launch.REPO / "scripts/hpc/experiment_cpu.sbatch"
     assert "#SBATCH --partition=main" in cpu_script.read_text()
     assert "--gpus" not in cpu_script.read_text()
-    result = subprocess.run(["bash", str(cpu_script)], env=dict(env, SLURM_JOB_NUM_NODES="5",
+    result = subprocess.run(["bash", str(cpu_script)], env=dict(env, SLURM_JOB_NUM_NODES="5", SLURM_GPUS_PER_TASK="0",
+                            SLURM_GPUS_ON_NODE="0",
                             SLURM_JOB_PARTITION="main", PREFLIGHT_ONLY="1"), capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     command = json.loads((tmp_path / "args.json").read_text())

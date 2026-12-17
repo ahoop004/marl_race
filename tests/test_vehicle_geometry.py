@@ -7,7 +7,7 @@ import yaml
 
 from physics.collision_models import VehicleGeometry, collision, get_vertices
 from physics.laser_models import check_ttc_jit, get_range
-from physics.simulaton import ENV_COLLISION_IDX, Simulator
+from physics.simulation import ENV_COLLISION_IDX, Simulator
 from physics.vehicle import RaceCar
 
 

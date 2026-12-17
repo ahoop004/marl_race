@@ -7,6 +7,7 @@ import numpy as np
 import torch
 import torchrl
 
+from utils.artifacts import file_sha256 as checkpoint_sha256
 from utils.torch_io import atomic_save, safe_load, validate_checkpoint_compatibility
 
 SCHEMA_VERSION = 1
@@ -106,11 +107,6 @@ def save_checkpoint(policy, path, *, provenance=None, configuration=None, traini
                "models": {"actor": policy.actor.state_dict(), "critic": policy.critic.state_dict()},
                "training": training_state}
     atomic_save(_plain(payload), path)
-
-
-def checkpoint_sha256(path):
-    with Path(path).open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def read_checkpoint(path):

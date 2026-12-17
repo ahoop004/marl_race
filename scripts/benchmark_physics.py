@@ -68,7 +68,7 @@ def synthetic_map(destination):
 
 
 def build_case(name, map_path, source_root, steps):
-    from physics.simulaton import Simulator
+    from physics import Simulator
     if name == "B6":
         from core.scenario import load_and_expand_scenario
         from core.task_builder import create_race_task
@@ -286,8 +286,8 @@ def main():
         sensor_settings = {key: getattr(scanner, key) for key in
                            ("num_beams", "fov", "eps", "theta_dis", "max_range", "map_resolution")}
         sensor_settings["default_noise_stddev"] = .01
-        import physics.simulaton
-        if not Path(physics.simulaton.__file__).resolve().is_relative_to(source_root):
+        from physics import Simulator
+        if not Path(sys.modules[Simulator.__module__].__file__).resolve().is_relative_to(source_root):
             raise RuntimeError("Simulator imported from the wrong source tree")
         steps = min(args.steps, 12) if name in {"B4", "B5"} else args.steps
         profile = None

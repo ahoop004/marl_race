@@ -129,3 +129,37 @@ def test_lidar_alias_after_terminal_vehicle_removal(race_env):
         for neighbor in info.get("frenet_neighbors", []):
             assert env.sim.collidable_mask[env.possible_agents.index(neighbor["agent_id"])]
         np.testing.assert_allclose(observations[aid]["velocity"], env.get_agent_state(aid).velocity)
+
+
+def test_render_frame_handles_resize_before_following_agents(race_env, monkeypatch):
+    from importlib import import_module
+    from unittest.mock import Mock
+
+    env = race_env
+    env.render_mode = "human"
+    assert env.render() is None and env.renderer is None  # headless
+    env._headless = False
+    env._collect_render_data = True
+    env.configure_agent_targets({"car_0": "car_1"})
+    env.configure_reward_ring({"preferred_radius": 5, "outer_tolerance": 5, "inner_tolerance": 5},
+                              agent_id="car_0")
+    env.reset(seed=42)
+    calls = []
+    renderer = Mock(spec=["dispatch_events", "update_obs", "on_draw", "flip", "close"])
+    renderer.dispatch_events.side_effect = lambda: calls.append("resize")
+    renderer.update_obs.side_effect = lambda obs: calls.append(obs["car_0"]["relative"]["in_ring"])
+    renderer.on_draw.side_effect = lambda: calls.append("draw")
+    env.renderer = renderer
+    monkeypatch.setattr(import_module("env.RaceEnv"), "_load_pyglet", lambda: object())
+
+    def callback(window):
+        calls.append(window)
+
+    env.add_render_callback(callback)
+    env.add_render_callback(callback)
+    env.render()
+    assert calls == ["resize", True, renderer, "draw"]
+    env.clear_render_callbacks()
+    calls.clear()
+    env.render()
+    assert calls == ["resize", True, "draw"]

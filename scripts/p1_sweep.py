@@ -11,9 +11,10 @@ from types import SimpleNamespace
 
 import yaml
 import launch_experiment as native
-from ray_tune_trials import atomic_json, exclusive
+from ray_tune_trials import exclusive
 from p1_sweep_analysis import collect, rank, history, analyze
-from ray_tune_sweeps import digest, generate_plan, select_path, validate_search_effect
+from ray_tune_sweeps import generate_plan, select_path, validate_search_effect
+from utils.artifacts import atomic_json, file_sha256, json_digest as digest
 
 SPEC = yaml.safe_load((native.REPO / "scripts/sweeps/p1_hparams.yaml").read_text())
 NAME = SPEC["name"]
@@ -205,7 +206,7 @@ def execute(directory, row, args, *, resolver=None):
                             config, identity, device_check=check_device)
             history(out, row, INTERVAL)
             if resolver:
-                state["checkpoint_sha256"] = {p.name: native.sha256(p) for p in out.glob("*.pt")}
+                state["checkpoint_sha256"] = {p.name: file_sha256(p) for p in out.glob("*.pt")}
             state["status"] = "completed"
         except BaseException as exc:
             state.update(status="failed", reason=str(exc))

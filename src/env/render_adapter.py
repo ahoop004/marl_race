@@ -1,10 +1,4 @@
-"""Render adapter — helpers for building render observations and flushing
-RenderRuntimeState to an EnvRenderer each frame.
-
-Extracting this logic out of ``F110ParallelEnv`` keeps the env coordinator
-free of renderer-internal details.  All public functions take their
-dependencies as explicit arguments so they are testable in isolation.
-"""
+"""Build and deliver per-agent observations without importing the graphics backend."""
 from __future__ import annotations
 
 import logging
@@ -155,7 +149,6 @@ def build_render_observations(
             scan_entry = agent_obs.get("scans")
             if scan_entry is not None:
                 entry["scans"] = scan_entry
-                render_state.lidar_skip[aid] = render_state.lidar_skip_default
 
             target_collision_val = agent_obs.get("target_collision")
             if target_collision_val is not None:
@@ -208,170 +201,21 @@ def build_render_observations(
         wrapped_vector = render_state.wrapped_obs.get(aid)
         if wrapped_vector is not None:
             entry["wrapped_obs"] = np.asarray(wrapped_vector, dtype=np.float32)
-            entry["wrapped_skip"] = int(
-                render_state.lidar_skip.get(aid, render_state.lidar_skip_default)
-            )
+            entry["wrapped_skip"] = render_state.lidar_skip_default
 
         render_obs[aid] = entry
 
     return render_obs
 
 
-# ---------------------------------------------------------------------------
-# Renderer-state flush
-# ---------------------------------------------------------------------------
-
-def flush_render_state(
-    renderer: Any,
-    rs: RenderRuntimeState,
-    *,
-    _logger: Optional[logging.Logger] = None,
-) -> None:
-    """Apply all dirty state in *rs* to *renderer* in one pass.
-
-    Each sub-apply only touches the renderer if the corresponding dirty flag
-    is set, so calling this every frame is cheap when nothing has changed.
-    """
+def flush_render_state(renderer: Any, rs: RenderRuntimeState) -> None:
+    """Update the renderer before invoking a snapshot of the registered callbacks."""
     if renderer is None:
         return
-    _apply_reward_ring(renderer, rs)
-    _apply_metrics(renderer, rs)
-    _apply_ticker(renderer, rs)
-    _apply_obs(renderer, rs)
-    _apply_heatmap(renderer, rs)
-    _apply_overlays(renderer, rs)
-    _apply_callbacks(renderer, rs, _logger=_logger)
-
-
-def _apply_reward_ring(renderer: Any, rs: RenderRuntimeState) -> None:
-    if rs.reward_ring_dirty:
-        cfg = rs.reward_ring_config
-        if cfg:
-            payload: Dict[str, Any] = {
-                "enabled": True,
-                "preferred_radius": cfg["preferred_radius"],
-                "inner_tolerance": cfg["inner_tolerance"],
-                "outer_tolerance": cfg["outer_tolerance"],
-                "segments": cfg.get("segments", 96),
-                "marker_radius": cfg.get("marker_radius", 0.0),
-                "marker_segments": cfg.get("marker_segments", 12),
-                "offsets_only": cfg.get("offsets_only", False),
-            }
-            for key in ("fill_color", "border_color", "preferred_color", "marker_color"):
-                if key in cfg:
-                    payload[key] = cfg[key]
-            if "offsets" in cfg:
-                payload["offsets"] = cfg["offsets"]
-            renderer.configure_reward_ring(**payload)
-        else:
-            renderer.configure_reward_ring(enabled=False)
-        rs.reward_ring_dirty = False
-
-    if rs.reward_ring_target_dirty:
-        renderer.set_reward_ring_target(rs.reward_ring_target)
-        rs.reward_ring_target_dirty = False
-
-    if rs.reward_ring_marker_dirty:
-        target_id = rs.reward_ring_target
-        if target_id:
-            states = rs.reward_ring_marker_states.get(target_id)
-            try:
-                renderer.set_reward_ring_marker_state(target_id, states)
-            except Exception:
-                pass
-        rs.reward_ring_marker_dirty = False
-
-
-def _apply_metrics(renderer: Any, rs: RenderRuntimeState) -> None:
-    if rs.metrics_payload is not None and rs.metrics_dirty:
-        payload = rs.metrics_payload
-        renderer.update_metrics(
-            phase=payload.get("phase", ""),
-            metrics=payload.get("metrics", {}),
-            step=payload.get("step"),
-            timestamp=payload.get("timestamp"),
-        )
-        rs.metrics_dirty = False
-
-
-def _apply_ticker(renderer: Any, rs: RenderRuntimeState) -> None:
-    if rs.ticker_dirty:
-        renderer.update_ticker(list(rs.ticker)[:16])
-        rs.ticker_dirty = False
-
-
-def _apply_obs(renderer: Any, rs: RenderRuntimeState) -> None:
     if rs.render_obs:
         renderer.update_obs(rs.render_obs)
-
-
-def _apply_heatmap(renderer: Any, rs: RenderRuntimeState) -> None:
-    if rs.reward_heatmap_enabled:
-        if rs.reward_heatmap_dirty or (
-            not rs.reward_heatmap_applied and rs.reward_heatmap_payload is not None
-        ):
-            try:
-                renderer.update_reward_heatmap(
-                    rs.reward_heatmap_payload,
-                    alpha=rs.reward_heatmap_alpha,
-                    value_scale=rs.reward_heatmap_value_scale,
-                    extent_m=rs.reward_heatmap_extent_m,
-                    cell_size_m=rs.reward_heatmap_cell_size_m,
-                )
-                rs.reward_heatmap_applied = rs.reward_heatmap_payload is not None
-            except Exception:
-                pass
-            rs.reward_heatmap_dirty = False
-    elif rs.reward_heatmap_applied:
-        try:
-            renderer.update_reward_heatmap(
-                None,
-                alpha=rs.reward_heatmap_alpha,
-                value_scale=rs.reward_heatmap_value_scale,
-                extent_m=rs.reward_heatmap_extent_m,
-                cell_size_m=rs.reward_heatmap_cell_size_m,
-            )
-        except Exception:
-            pass
-        rs.reward_heatmap_applied = False
-
-
-def _apply_overlays(renderer: Any, rs: RenderRuntimeState) -> None:
-    if rs.reward_overlay_enabled:
-        if rs.reward_overlay_dirty or rs.reward_overlays:
-            try:
-                renderer.update_reward_overlays(
-                    rs.reward_overlays,
-                    alpha=rs.reward_overlay_alpha,
-                    value_scale=rs.reward_overlay_value_scale,
-                    segments=rs.reward_overlay_segments,
-                )
-                rs.reward_overlay_applied = bool(rs.reward_overlays)
-            except Exception:
-                pass
-            rs.reward_overlay_dirty = False
-    elif rs.reward_overlay_applied:
-        try:
-            renderer.update_reward_overlays(
-                [],
-                alpha=rs.reward_overlay_alpha,
-                value_scale=rs.reward_overlay_value_scale,
-                segments=rs.reward_overlay_segments,
-            )
-        except Exception:
-            pass
-        rs.reward_overlay_applied = False
-
-
-def _apply_callbacks(
-    renderer: Any,
-    rs: RenderRuntimeState,
-    *,
-    _logger: Optional[logging.Logger] = None,
-) -> None:
-    _log = _logger or logger
     for callback in list(rs.callbacks):
         try:
             callback(renderer)
         except Exception:
-            _log.exception("Render callback failed")
+            logger.exception("Render callback failed")

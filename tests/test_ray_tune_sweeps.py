@@ -321,10 +321,15 @@ def test_ranking_uses_native_best_and_handles_missing_and_nonfinite_results(tmp_
     assert not sweeps.ranking([{**results[2], "training_output_dir": str(other)}])["ranked_trials"]
 
 
-@pytest.mark.parametrize("dirty,untracked", [(1, ""), (0, "scripts/new.py")])
-def test_revision_guard_rejects_unrecorded_source(monkeypatch, dirty, untracked):
-    monkeypatch.setattr(adapter.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=dirty))
-    monkeypatch.setattr(adapter.subprocess, "check_output", lambda *a, **kw: untracked)
+@pytest.mark.parametrize("status", [" M src/train.py", "?? scripts/new.py"])
+def test_revision_guard_rejects_unrecorded_source(monkeypatch, status):
+    def git(command, **kwargs):
+        if command[1] == "rev-parse":
+            return "a" * 40
+        assert command[1:4] == ["status", "--porcelain", "--untracked-files=all"]
+        return status
+
+    monkeypatch.setattr(adapter.subprocess, "check_output", git)
     with pytest.raises(ValueError, match="Uncommitted experiment source"):
         adapter.current_revision()
 

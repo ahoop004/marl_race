@@ -11,6 +11,18 @@ radius of 0.058 m. The legacy preset keeps its 0.32 × 0.225 m footprint and v1
 dynamics. Run provenance records the geometry and collision version (2) and
 map LiDAR version (4) separately.
 
+## Local installation
+
+From the repository root in a Python 3.12+ environment, run
+`python -m pip install -r requirements.txt` for an editable install with tests.
+`pyproject.toml` pins the dependencies. The Torch pin accepts CPU and CUDA
+builds of the same release. The HPC container uses its own lockfile.
+
+Import `Simulator` and `Integrator` from `physics`. The simulator module is
+`physics.simulation`. The old spelling `physics.simulaton` still exports
+`Simulator` and `ENV_COLLISION_IDX`. Import lower-level helpers directly from
+their defining modules, such as `physics.collision_models`.
+
 ## Local PPO and MAPPO
 
 Run these commands from the repository in the project’s Python environment.
@@ -648,6 +660,13 @@ python run.py --scenario scenarios/ppo_generated_lora.yaml \
 ```
 
 ## Controller rendering and profiling
+
+Use `RaceEnv.add_render_callback` for per-frame updates. A callback receives
+the renderer after it has processed the observations. Register visualizations
+such as `RewardRingExtension` and `RewardHeatmap` once with
+`EnvRenderer.add_extension`. These replace the retired no-op metrics, ticker,
+reward marker and overlay methods. `RaceEnv.configure_reward_ring` still
+controls the relative-position fields in render observations.
 
 The MAPPO completion and serial profiling presets use hybrid PP/FTG opponents.
 Select Racing MPC with `--set controllers=racing_mpc`. Use the same controller

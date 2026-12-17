@@ -23,6 +23,7 @@ from training.algorithms import check_evaluation_spec
 from training.hooks import CheckpointHook, TrainingHook
 from training.runtime import preserve_random_state
 from training.selection import BackgroundSelectionEvaluator, _evaluate_and_save, create_selection_evaluator
+from utils.artifacts import atomic_json
 
 FAMILIES = ("straight", "sweeper", "hairpin", "chicane", "s_curve")
 SCORES = ("clean_completion_rate", "earned_normalized_progress")
@@ -108,12 +109,6 @@ def continual_metrics(matrix):
                 historical_forgetting_mean=mean(historical), bwt=mean([-v if v is not None else None for v in forgetting]),
                 fwt=mean(forward), forgetting_per_task=forgetting,
                 historical_forgetting_per_task=historical)
-
-
-def _atomic_json(path, data):
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n")
-    temporary.replace(path)
 
 
 class ContinualHook(TrainingHook):
@@ -585,7 +580,7 @@ class ContinualHook(TrainingHook):
                         values = [row[i] for i in columns]
                         rows.append(sum(values) / len(values) if all(v is not None for v in values) else None)
                     results["domain_performance"][domain][score] = rows
-        _atomic_json(self.output / "continual_results.json", results)
+        atomic_json(self.output / "continual_results.json", results)
         for score, matrix in self._matrices().items():
             path = self.output / f"continual_{score}.csv"
             temporary = path.with_suffix(".tmp")

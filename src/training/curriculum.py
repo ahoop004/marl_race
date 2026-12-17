@@ -6,9 +6,10 @@ import time
 
 from agents.common.checkpoints import restore_rng
 from training.algorithms import create_learner
-from training.continual import ContinualHook, SCORES, _atomic_json
+from training.continual import ContinualHook, SCORES
 from training.runtime import preserve_random_state
 from training.selection import create_selection_evaluator
+from utils.artifacts import atomic_json
 
 
 def mean(xs):
@@ -201,7 +202,7 @@ class CurriculumHook(ContinualHook):
                           unfinished_task=self.families[self.index] if stopped else None,
                           unfinished_steps=self._trainer.collected_steps - self.stage_start if stopped else None,
                           mastery_fraction=len(mastered) / len(self.tasks))
-        _atomic_json(self.output / "continual_results.json", dict(**status,
+        atomic_json(self.output / "continual_results.json", dict(**status,
             protocol=self.cfg, task_order=self.families, complete=self.complete, metrics=stats,
             global_steps=self._trainer.collected_steps, completed_tasks=self.index,
             mastered_tasks=mastered, mastered_count=len(mastered),

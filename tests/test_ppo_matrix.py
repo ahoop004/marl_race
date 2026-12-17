@@ -30,14 +30,16 @@ def matrix_env(tmp_path):
                MATRIX_TEST_EVENTS=str(tmp_path / "events"))
     scripts = {
         "crun": '''#!/usr/bin/env python3
-import os,sys,pathlib
+import json,os,sys,pathlib
 args=sys.argv
 spec=pathlib.Path(args[args.index('--sweep-spec')+1])
 with open(os.environ['MATRIX_TEST_EVENTS'],'a') as f: f.write('validate:'+spec.stem+'\\n')
 if spec.stem==os.environ.get('FAIL_PROFILE'):
  print('ValueError: Unknown configuration path: experiment.measure_bogus',file=sys.stderr)
  sys.exit(1)
-print('Validation entrypoint exercised: '+spec.stem)
+report = pathlib.Path(args[args.index('--preflight-report')+1])
+report.write_text(json.dumps(dict(contracts=['model'], comparison_contracts=['workload'],
+                                  versions={'torch': 'mock'}, cuda_build='mock')))
 ''',
         "git": '#!/usr/bin/env bash\nif [[ "$1" == branch ]]; then exit 1; fi\n',
         "sbatch": '''#!/usr/bin/env python3
@@ -57,7 +59,9 @@ print(8000+n)
 
 
 def submitter(env, *args):
-    return subprocess.run(["bash", "scripts/hpc/submit_ppo_matrix.sh", *args], cwd=adapter.REPO,
+    profiles = ["--mode", "collector", "--collectors", "4,8,16", "--mode", "strong",
+                "--learner", "cuda", "--runtime", "crun", "--partition", "gpu"]
+    return subprocess.run(["bash", "scripts/hpc/submit_ppo_matrix.sh", *profiles, *args], cwd=adapter.REPO,
                           env=env, text=True, capture_output=True, timeout=30)
 
 
@@ -244,11 +248,15 @@ def test_pipeline_pretimeout_requeues_same_job_with_explicit_limit(tmp_path, res
     bindir.mkdir()
     events = tmp_path / "events"
     commands = {
-        "git": '#!/usr/bin/env bash\nif [[ "$1" == branch ]]; then exit 1; fi\n',
+        "git": '#!/usr/bin/env bash\nif [[ "$1" == rev-parse ]]; then echo "$TEST_REVISION"; fi\n',
         "scontrol": '#!/usr/bin/env bash\nif [[ "$1" == requeue ]]; then echo requeue >> "$TEST_EVENTS"; fi\n',
         "crun": '''#!/usr/bin/env python3
 import os,sys,time
 from pathlib import Path
+if '-c' in sys.argv:
+ assert 'source_revision' in sys.argv[-1]
+ print(os.environ['TEST_REVISION'])
+ sys.exit(0)
 action=sys.argv[sys.argv.index('--stage-action')+1]
 if action=='environment':
  print('export PIPELINE_MAX_RESTARTS=1')
@@ -264,7 +272,7 @@ else:
     env = {**os.environ, "PATH": str(bindir) + os.pathsep + os.environ["PATH"],
         "CRUN": str(bindir / "crun"), "VENV": str(tmp_path), "RAY_TUNE_REPO": str(adapter.REPO),
         "PIPELINE_ROOT": str(tmp_path), "PIPELINE_STAGE": "team", "SLURM_JOB_ID": "9001",
-        "SLURM_RESTART_COUNT": str(restart), "TEST_EVENTS": str(events)}
+        "SLURM_RESTART_COUNT": str(restart), "TEST_EVENTS": str(events), "TEST_REVISION": "a" * 40}
     process = subprocess.Popen(["bash", str(adapter.REPO / "scripts/hpc/ray_tune.sbatch")],
         env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
@@ -332,8 +340,9 @@ def hold(role):
     log('start:' + role)
     time.sleep(60)
 assert '--cpus-per-task=12' in args and not any(a.startswith('--gres=') for a in args)
-if '--slurm-node-resources' in args:
-    print(cpus, gpus, '0,1', '', '', sep='\\t')
+if '--node' in args:
+    assert 'scripts/hpc/validate_cluster.py' in args
+    print(cpus, gpus, 1000000000, 100000000, '0,1', '', '', sep='\\t')
 elif '--preflight-only' in args:
     assert args[-6:] == ['--cluster-nodes', os.environ['RAY_EXPECTED_NODES'],
                          '--cpus-per-node', str(cpus), '--gpus-per-node', str(gpus)]
@@ -346,8 +355,8 @@ elif 'start' in args:
         host, port = os.environ['RAY_ADDRESS'].split(':')
         listener = socket.create_server((host, int(port)))
     hold(node)
-elif 'nvidia-smi' in args:
-    assert gpus > 0
+elif '--monitor' in args:
+    assert 'scripts/hpc/validate_cluster.py' in args and gpus > 0
     hold('gpu-' + node)
 else:
     assert os.environ['RAY_EXPECTED_GPUS'] == str(gpus * int(os.environ['RAY_EXPECTED_NODES']))
@@ -373,6 +382,7 @@ else:
         python_exec.write_text('#!/usr/bin/env bash\nexec "$TEST_PYTHON" "$@"\n')
         python_exec.chmod(0o755)
         del env["CRUN"]
+        env["PROFILE_GPU_MONITOR"] = "0"
     root = tmp_path / "output with spaces"
     command = ["bash", "scripts/hpc/ray_tune.sbatch"]
     if expected == 75:
@@ -416,7 +426,7 @@ else:
         assert events.read_text().splitlines() == ["preflight", "start:n1", "driver-completed", "stop:n1"]
 
 
-def test_all_seven_profiles_pass_native_preflight_without_cluster_or_manifest(tmp_path, matrix_env, tune, monkeypatch):
+def test_collector_and_strong_profiles_pass_native_preflight_without_cluster_or_manifest(tmp_path, matrix_env, tune, monkeypatch):
     cp = submitter(matrix_env, "--dry-run", "--tag", "validated")
     assert cp.returncode == 0, cp.stderr
     events = Path(matrix_env["MATRIX_TEST_EVENTS"]).read_text().splitlines()
@@ -424,10 +434,9 @@ def test_all_seven_profiles_pass_native_preflight_without_cluster_or_manifest(tm
     manifest = Path(matrix_env["PROFILE_MATRIX_ROOT"]) / "validated/jobs.tsv"
     with manifest.open() as stream:
         records = list(csv.DictReader(stream, delimiter="\t"))
-    expected = [("w04_n1g1", 1, 1, 4), ("w08_n1g1", 1, 1, 8), ("w16_n1g1", 1, 1, 16),
-                ("n02_g1", 2, 1, 16), ("n03_g1", 3, 1, 16), ("n02_g2", 2, 2, 8), ("n03_g2", 3, 2, 8)]
+    expected = [(f"collector_cuda_{w}", 1, 1, w) for w in (4, 8, 16)]
+    expected += [(f"strong_n{n}", n, 1, 16) for n in (1, 2, 3, 6)]
     assert [(r["profile"], int(r["nodes"]), int(r["gpus_per_node"]), int(r["workers"])) for r in records] == expected
-    # A real native preflight of all 42 trials, using the same CLI mode as crun.
     # Only Ray's parameter generator is mocked because Ray is not installed here.
     def forbidden(*args, **kwargs):
         pytest.fail("Validation attempted cluster startup, training, or production revision handling")
@@ -439,12 +448,12 @@ def test_all_seven_profiles_pass_native_preflight_without_cluster_or_manifest(tm
     sentinel = production / "experiment.json"
     sentinel.write_text("keep production manifest")
     for record in records:
-        spec = manifest.parent / "specs" / (record["profile"] + ".yaml")
+        spec = Path(record["spec"])
         raw = yaml.safe_load(spec.read_text())
-        assert raw["seeds"] == [42, 43, 44, 45, 46, 47]
+        assert raw["seeds"] == ([42] if record["modes"] == "collector" else [42, 43, 44, 45, 46, 47])
         assert raw["total_steps"] == 262144 and raw["resources_per_trial"]["gpu"] == 1
         assert "algorithm.params.n_steps=32768" in raw["fixed_overrides"]
-        assert "algorithm.params.frames_per_batch=4096" in raw["fixed_overrides"]
+        assert "++algorithm.params.frames_per_batch=4096" in raw["fixed_overrides"]
         assert "algorithm.params.batch_size=1024" in raw["fixed_overrides"]
         assert "algorithm.params.n_epochs=10" in raw["fixed_overrides"]
         monkeypatch.setattr(sys, "argv", ["adapter", "--preflight-only", "--sweep-spec", str(spec),
@@ -486,25 +495,35 @@ def test_configuration_defaults_optional_types_and_typo_rejection(tmp_path, tune
 
 
 def test_invalid_profile_prevents_every_submission(matrix_env):
-    env = {**matrix_env, "FAIL_PROFILE": "w16_n1g1"}
+    env = {**matrix_env, "FAIL_PROFILE": "strong_n1_r1"}
     cp = submitter(env, "--submit", "--tag", "invalid")
     assert cp.returncode != 0
-    assert "PREFLIGHT FAILED: w16_n1g1" in cp.stderr and "Unknown configuration path" in cp.stderr
+    assert "Failed configurations: strong_n1_r1" in cp.stderr
     assert not any(line.startswith("submit:") for line in Path(env["MATRIX_TEST_EVENTS"]).read_text().splitlines())
     manifest = Path(env["PROFILE_MATRIX_ROOT"]) / "invalid/jobs.tsv"
-    assert len(manifest.read_text().splitlines()) == 1
-
-
-def test_single_profile_smoke_selection(matrix_env):
-    cp = submitter(matrix_env, "--dry-run", "--profile", "w04_n1g1", "--tag", "single")
-    assert cp.returncode == 0, cp.stderr
-    assert Path(matrix_env["MATRIX_TEST_EVENTS"]).read_text().splitlines() == ["validate:w04_n1g1"]
-    with (Path(matrix_env["PROFILE_MATRIX_ROOT"]) / "single/jobs.tsv").open() as stream:
+    with manifest.open() as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
-    assert len(rows) == 1 and rows[0]["profile"] == "w04_n1g1"
+    assert len(rows) == 7 and not any(row["job_id"] for row in rows)
+    assert [r["profile"] for r in rows if r["preflight_status"] == "failed"] == ["strong_n1"]
+    assert "Unknown configuration path" in (manifest.parent / "validation/strong_n1_r1.log").read_text()
 
 
-def test_afterok_chain_and_preserved_ids(matrix_env):
+@pytest.mark.parametrize("alias,profile,nodes,gpus,workers", [
+    ("w04_n1g1", "collector_cuda_4", 1, 1, 4),
+    ("n02_g2", "n02_g2", 2, 2, 8),
+    ("n03_g2", "n03_g2", 3, 2, 8),
+])
+def test_single_profile_smoke_selection(matrix_env, alias, profile, nodes, gpus, workers):
+    cp = submitter(matrix_env, "--dry-run", "--profile", alias, "--tag", "single")
+    assert cp.returncode == 0, cp.stderr
+    assert Path(matrix_env["MATRIX_TEST_EVENTS"]).read_text().splitlines() == [f"validate:{profile}_r1"]
+    with (Path(matrix_env["PROFILE_MATRIX_ROOT"]) / "single/jobs.tsv").open() as stream:
+        row, = csv.DictReader(stream, delimiter="\t")
+    assert row["profile"] == profile
+    assert (int(row["nodes"]), int(row["gpus_per_node"]), int(row["workers"])) == (nodes, gpus, workers)
+
+
+def test_afterany_chain_and_preserved_ids(matrix_env):
     cp = submitter(matrix_env, "--submit", "--tag", "chain")
     assert cp.returncode == 0, cp.stderr
     events = Path(matrix_env["MATRIX_TEST_EVENTS"]).read_text().splitlines()
@@ -512,24 +531,25 @@ def test_afterok_chain_and_preserved_ids(matrix_env):
     submitted = events[7:]
     assert len(submitted) == 7 and "--dependency" not in submitted[0]
     for index, line in enumerate(submitted[1:], 1):
-        assert f"--dependency=afterok:{8000+index}" in line
+        assert f"--dependency=afterany:{8000+index}" in line
         assert "--kill-on-invalid-dep=no" in line
     assert all("--partition=gpu" in line and "reserved-q1wang" not in line for line in submitted)
     with (Path(matrix_env["PROFILE_MATRIX_ROOT"]) / "chain/jobs.tsv").open() as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     assert [r["job_id"] for r in rows] == [str(i) for i in range(8001, 8008)]
-    assert "DependencyNeverSatisfied" in cp.stdout and "scancel --state=PENDING" in cp.stdout
+    assert [r["dependency"] for r in rows] == ["", *map(str, range(8001, 8007))]
     # Tag reuse cannot overwrite either IDs or the failed/finished profile outputs.
     again = submitter(matrix_env, "--dry-run", "--tag", "chain")
-    assert again.returncode != 0 and "already exists" in again.stderr
+    assert again.returncode != 0 and "exists" in again.stderr
 
 
 def test_partial_submission_retains_ids(matrix_env):
     cp = submitter({**matrix_env, "FAIL_SBATCH_AT": "3"}, "--submit", "--tag", "partial")
-    assert cp.returncode != 0 and "IDs are preserved" in cp.stderr
+    assert cp.returncode != 0 and "Failed configurations: collector_cuda_16" in cp.stderr
     with (Path(matrix_env["PROFILE_MATRIX_ROOT"]) / "partial/jobs.tsv").open() as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
-    assert [r["job_id"] for r in rows] == ["8001", "8002"]
+    assert [r["job_id"] for r in rows] == ["8001", "8002"] + [""] * 5
+    assert rows[2]["failure_reason"]
 
 
 def test_summary_reports_failed_elapsed_and_preserves_successful_scaling(tmp_path, monkeypatch, capsys):
@@ -537,33 +557,42 @@ def test_summary_reports_failed_elapsed_and_preserves_successful_scaling(tmp_pat
     spec = importlib.util.spec_from_file_location("matrix_summary", path)
     summary = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(summary)
-    monkeypatch.setattr(summary, "__file__", str(tmp_path / "scripts/hpc/summarize_ppo_matrix.py"))
+    monkeypatch.setattr(summary, "REPO", tmp_path)
     states = {"101": "101|91|FAILED|1:0|NonZeroExitCode\n", "102": "102|0|PENDING|0:0|DependencyNeverSatisfied\n",
               "103": "103|100|COMPLETED|0:0|None\n"}
-    monkeypatch.setattr(summary.subprocess, "run", lambda args, **kwargs: SimpleNamespace(stdout=states[args[5]]))
+    monkeypatch.setattr(summary.subprocess, "check_output",
+                        lambda args, **kwargs: states[args[5]].rstrip() + "||\n")
     manifest = tmp_path / "jobs.tsv"
-    fields = "profile experiment_id job_id nodes gpus_per_node cpus_per_node workers envs_per_worker trials steps_per_trial".split()
+    fields = "profile experiment_id job_id nodes gpus_per_node cpus_per_node workers envs_per_worker trials steps_per_trial modes learner seeds".split()
     with manifest.open("w") as stream:
         writer = csv.writer(stream, delimiter="\t")
         writer.writerow(fields)
-        for row in [("failed", "failed", "101"), ("blocked", "blocked", "102"), ("w16_n1g1", "success", "103")]:
-            writer.writerow([*row, 1, 1, 24, 16, 8, 1, 262144])
+        for row in [("failed", "failed", "101"), ("blocked", "blocked", "102"), ("strong_n1", "success", "103")]:
+            writer.writerow([*row, 1, 1, 24, 16, 8, 1, 262144, "strong", "cuda", 42])
     root = tmp_path / "outputs/ray_tune_success"
-    root.mkdir(parents=True)
+    attempt = root / "attempts/103"
+    attempt.mkdir(parents=True)
+    (attempt / "execution.json").write_text(json.dumps({"status": "completed", "ensemble_makespan_seconds": 80}))
+    (attempt / "hardware_0.json").write_text(json.dumps({"cpu": {"model": "cpu"}, "gpus": [{"model": "gpu"}]}))
     trial = root / "trial"
     trial.mkdir()
-    (trial / "run_summary.json").write_text(json.dumps({"perf/environment_steps_per_second": 100.,
+    (trial / "run_summary.json").write_text(json.dumps({"environment_steps": 262144, "physics_steps": 262144,
+                                                       "agent_steps": 262144, "optimizer_steps": 2560,
+                                                       "perf/learner_device": "cuda", "perf/collection_device": "cpu",
+                                                       "perf/environment_steps_per_second": 100.,
                                                        "perf/steady_environment_steps_per_second": 120.}))
     (root / "results.json").write_text(json.dumps([{"status": "completed", "error": None,
-                                                   "environment_steps": 262144, "training_output_dir": str(trial)}]))
+                                                   "seed": 42, "environment_steps": 262144, "training_output_dir": str(trial)}]))
     summary.run(manifest)
     with (tmp_path / "summary.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     failed, blocked, successful = rows
     assert failed["allocation_seconds"] == "91" and failed["slurm_exit_code"] == "1:0"
-    assert failed["slurm_state"] == "FAILED" and failed["missing_results"] == "True"
-    assert failed["aggregate_steps_per_second"] == "" and failed["mean_native_steps_per_second"] == ""
+    assert failed["slurm_state"] == "FAILED" and failed["status"] == "incomplete"
+    assert failed["aggregate_decisions_per_second"] == "" and failed["environment_steps_per_second"] == ""
     assert "DependencyNeverSatisfied" in blocked["failure_reason"]
-    assert successful["aggregate_steps_per_second"] == "2621.44" and successful["mean_native_steps_per_second"] == "100.0"
-    assert successful["speedup_vs_w16_n1g1"] == "1.0"
-    assert "wall=91s" in capsys.readouterr().out
+    assert successful["status"] == "valid" and successful["allocation_seconds"] == "100"
+    assert float(successful["aggregate_decisions_per_second"]) == 262144 / 80
+    assert successful["environment_steps_per_second"] == "100.0"
+    assert successful["strong_speedup"] == "1.0"
+    assert "1/3 valid allocations" in capsys.readouterr().out

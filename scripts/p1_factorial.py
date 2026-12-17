@@ -12,9 +12,10 @@ import signal
 import yaml
 
 import p1_sweep as p1
-from p1_sweep import native, digest, atomic_json, exclusive, INTERVAL
+from p1_sweep import native, exclusive, INTERVAL
 from p1_sweep_analysis import table
 from training.evaluation_config import resolve_evaluation_protocol
+from utils.artifacts import atomic_json, json_digest as digest
 
 SPEC = yaml.safe_load(Path(__file__).with_name("sweeps").joinpath("p1_factorial_v2.yaml").read_text())
 NAME = SPEC["name"]

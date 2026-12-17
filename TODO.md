@@ -4,6 +4,25 @@ Work in order within each section. Keep behavioral fixes separate from performan
 work and package moves so that each change can be checked against a known result.
 Mark items complete when their checks pass.
 
+## Scope and order
+
+Start with the [local baseline](#measure-current-costs) in Phase 4. Then
+simplify training logs and checkpoint writes, separate selection from final
+evaluation in Phase 5, and move optional analysis offline in Phase 6. Apply
+Phase 7 checks as each change lands. Record the plan and results here.
+
+- Use small local fixtures and read-only samples of existing results. Do not
+  submit HPC jobs, run large training experiments or start a new campaign.
+  Leave historical artifacts, checkpoints, frozen configurations and pinned
+  checkouts untouched. Preserve scheduling, preemption and recovery.
+- Keep physics, observations, rewards, policy execution, random streams and
+  learning behavior unchanged. Support solo and multi-agent racing, hierarchical
+  policies, composition, continual learning and specialist adaptation.
+- Derive agents, teams, race formats, maps, geometry labels, specialist banks,
+  architectures, algorithms, splits and identifiers from configuration or data.
+  Keep experiment-specific analysis outside simulation and training. Reuse
+  existing modules, configuration and tests before adding dependencies or tools.
+
 The review baseline is `d12a935`. It has 40,001 Python lines under `src/`, 9,251
 under `scripts/`, and 16,457 under `tests/`. Track source size separately from
 tests and assets. Revisit the proposed 38–42k source and script line range after
@@ -11,11 +30,11 @@ identifying the workflows that still need support.
 
 ## First pass
 
-The source tree now contains 39,887 Python lines, down 114. The scripts are
-unchanged. The regression coverage adds 198 lines under `tests/`.
+At `0b7c02c` the source tree contained 39,887 Python lines, down 114. The scripts
+were unchanged. The regression coverage added 198 lines under `tests/`.
 Across the focused runs, 637 distinct tests passed. One existing legacy vehicle
 test skips lateral velocity because that model only projects longitudinal
-velocity. The full suite is still pending.
+velocity.
 
 - The three-episode PPO run now completes all three races with two selection
   races. Recovery from step four reaches step eight with both new and simulated
@@ -57,6 +76,30 @@ python3 scripts/benchmark_collection.py --matrix final --algorithm ppo \
   --source-root "$CHECKOUT" --output-root "$OUTPUT"
 ```
 
+## Second pass
+
+Phase 3 removed 744 Python lines across `src/` and `scripts/` relative to
+`0b7c02c`. The totals are 39,178 in `src/`, 9,216 in `scripts/` and 16,794 in
+`tests/`. Only whitespace changed in the moved simulator implementation.
+
+- The full suite ran in seven groups. Of 1,499 cases, 1,492 passed and seven
+  skipped. Five require a second GPU, one requires Ray Tune and one covers
+  lateral velocity on the longitudinal-only legacy time-to-collision model.
+- All six physics benchmark digests matched. Replaying 24 steps each on
+  `circle_map` and `Budapest_map` matched the original task outputs and vehicle
+  states exactly. The B4 and B5 collision checks matched too.
+- Headless training startup left pyglet unloaded. Human mode ran with a hidden
+  window. RGB rendering now processes resize events before camera tracking,
+  fixing a blank first frame. Later frames matched the original. Both modes
+  exercised callbacks, a reward ring and a heatmap with a test reward function.
+- The editable install used the local CUDA build of Torch. The CPU build was
+  checked against the package metadata. The HPC lockfile stayed unchanged.
+- File hashes, JSON identities and atomic writes now share `utils.artifacts`.
+  Offline P1 analysis imports with only the standard library and project code.
+- The 15 launcher and sweep failures reproduced on `0b7c02c`. Updated the
+  fixtures for Slurm resources, preflight reports, job dependencies, timing
+  and Git status. Slurm commands were simulated locally.
+
 ## 1. Correct training and evaluation
 
 - [x] Reproduce the asynchronous PPO budget bug with three training episodes
@@ -93,46 +136,116 @@ python3 scripts/benchmark_collection.py --matrix final --algorithm ppo \
 
 ## 3. Remove duplication and unused code
 
-- [x] Trace reward rings, heatmaps, overlays, metrics and ticker calls. The
-  `RaceEnv` methods populate `RenderRuntimeState`. The adapter forwards them
-  to seven empty methods in `render/renderer.py`. No in-tree scenarios or
-  training callers use these methods.
-- [ ] Check for external callers before retiring any public renderer API.
+- [x] Trace reward rings, heatmaps, overlays, metrics and ticker calls.
+  The adapter forwarded cached payloads to seven empty renderer methods.
+- [x] Check the repository and available remote branches for callers. None
+  used the retired APIs. Private callers may need the README migration notes.
   Preserve `update_obs`, relative observations, callbacks and the separate
   `add_extension` path for `RewardRingExtension` and `RewardHeatmap`.
-- [ ] Remove unused payload construction and compatibility stubs together.
+- [x] Remove unused payload construction and compatibility stubs together.
   Check headless startup, RGB frame output, human rendering and callbacks.
-- [ ] Replace wildcard physics exports. Keep the package-level `Simulator`
+- [x] Replace wildcard physics exports. Keep the package-level `Simulator`
   and `Integrator` imports used by `RaceEnv`. Rename `physics/simulaton.py`
   to `simulation.py` with a migration path for old imports. Update the two
   physics benchmarks, replay validator and geometry, LiDAR and collision tests.
-- [ ] Make `pyproject.toml` the single source for local installation pins.
+- [x] Make `pyproject.toml` the single source for local installation pins.
   Check editable installs and CPU/CUDA variants. Keep the HPC lockfile.
-- [ ] Consolidate identical file hashing, JSON digest and atomic writing
+- [x] Consolidate identical file hashing, JSON digest and atomic writing
   functions. Test byte-for-byte digests, failed writes and exclusive creation
   of frozen artifacts. Retain distinct formats where existing hashes differ.
-- [ ] Remove stale comments and references to retired APIs as modules change.
+- [x] Remove stale comments and references to retired APIs as modules change.
 
-## 4. Simplify the trainer
+## 4. Simplify the trainer, logging and checkpoints
+
+### Measure current costs
+
+The previous campaign suggests where to look first. Its evaluation histories
+occupied about 1,415 MB, or 42 MB with aggregate records alone. Two overlapping
+analysis directories contributed to about 721 MB of reports. Standalone
+segments accounted for 39,772 of 51,972 trials. Comparing all 61 policies
+produced 1,830 pairs per metric. Treat these as historical estimates and
+measure the local baseline separately.
+
+- [ ] Trace one update, selection, recovery save and final evaluation from
+  producers to files and readers. Inventory duplicate outputs, required fields,
+  retention and write frequency. Include `training/hooks.py`, `loggers/`,
+  `training/selection.py`, `hierarchical/` and `unified_v2/`.
+- [ ] Record the metrics listed in Phase 7 with small seeded runs. Profile repeated
+  reductions, device transfers and synchronization, tensor/NumPy/Python
+  conversions, deep copies, serialization, growing histories, metadata reads,
+  small files, flushes and duplicate writes across workers. Rank costs and
+  record a short implementation order before structural edits.
+
+### Logging and metrics
+
+- [ ] Resolve one logging profile through existing Hydra and CLI settings.
+  Extend `loggers/metric_policy.py` beyond dashboard filtering. Support minimal
+  for sweeps, standard by default, detailed for selected analysis and debug for
+  troubleshooting. Allow independent group overrides and logging off. Preserve
+  existing `wandb.logging` options, explicit overrides and frozen profiles.
+- [ ] Gate collection in `RaceTrainingReports`, worker reports and hooks before
+  building records or moving tensors to the CPU. By default skip individual
+  episode, step and environment histories, reward breakdowns, observation
+  vectors, activations, physics histories, detailed worker telemetry, coefficient
+  histories, covariance, coactivation and geometry diagnostics. Keep facts
+  required by learning, stopping, evaluation gates and recovery.
+- [ ] Share metric definitions in `metrics/`. Stream counts, sums and valid
+  denominators across slots, workers and ranks with bounded memory. Have one
+  writer emit a record at a configurable rollout or optimizer-update interval.
+  Cover uneven batches, empty ranks and the last partial interval. Avoid
+  per-minibatch logs and averaging worker averages.
+- [ ] Include environment steps, episodes, optimizer updates, mean reward,
+  completion, normalized progress, successful lap time, mean speed, collision
+  rate, termination counts, wall time and throughput in standard aggregates.
+  Include policy/value losses, entropy, KL divergence and clip fraction when
+  the learner provides them.
+- [ ] Enable relevant groups independently for specialist usage, switch frequency,
+  decision duration, routing entropy, composition, agent and team performance,
+  curriculum, adaptation and learning-rate schedules.
+- [ ] Send the same aggregate record to console, CSV and W&B. Batch related
+  values in one call per destination at the requested cadence. Keep metric
+  names stable across workers, environments, episodes and checkpoints. Skip
+  external serialization when disabled. Keep offline mode and optional sync,
+  with model, artifact and media uploads opt-in.
+
+### Checkpoint storage and recovery
+
+- [ ] Separate logging hooks from recovery and evaluation checkpoint logic.
+  Keep serialized hook names, async queue recovery and scoring. Use `best.pt`
+  for the selected policy, `latest.pt` for recovery and `final.pt` for the final
+  training state. Keep selection and recovery independent of log frequency.
+- [ ] Review `configs/training/unified.yaml`, `CheckpointHook` and exit paths in
+  `application/train.py` for repeated writes at the same update. Make step or
+  update cadence and milestone retention configurable. Use one distributed
+  writer and atomic recovery replacement. Preserve required preemption saves,
+  optimizer, scheduler, RNG, progress, hook state and pending evaluations.
+- [ ] Reuse verified references to frozen backbones and policy checkpoints in
+  evaluation and analysis. Support shared and independently trained policies,
+  lightweight inference exports and adapter-only exports where applicable.
+  Check identity, compatibility and missing or altered dependencies before
+  loading. Keep existing checkpoints readable and leave all prior files intact.
+
+### Trainer internals
 
 - [ ] Extract profiling state, timers, MPC and hybrid statistics from
   `OnPolicyTrainer`. Let workers use them directly without constructing a
-  trainer or a dummy learner. Compare profile keys, enabled and disabled runs,
-  action sequences, optimizer state and RNG state.
+  trainer or a dummy learner. Preserve per-phase decision counts from
+  `RaceTrainingReports.decision` and per-batch resets in `worker_collection_report`.
+  Compare profile keys, enabled and disabled runs, action sequences, optimizer
+  state and RNG state.
 - [ ] Move serial, process and centralized collector construction and shutdown
   into one resource owner. Keep policy version checks, synchronization, worker
   seeding, thread restoration and failure cleanup.
 - [ ] Unify rollout assembly for ordinary updates and the final partial batch.
   Check trajectory boundaries, inactive agents, fixed-only continuation,
   truncation, GAE and distributed ranks with no local samples.
-- [ ] Separate logging hooks from recovery and evaluation checkpoint logic.
-  Preserve serialized hook names, async queue recovery, best-model scoring
-  and the distinction between `latest.pt`, `best.pt` and `final.pt`.
 - [ ] Extract training setup, provenance and hook construction from
   `application/train.py`. Keep update cadence and stop decisions in the trainer.
   Exercise scratch, transfer, resume, continual and distributed runs.
 
-## 5. Consolidate configuration, environment and reports
+## 5. Consolidate configuration, evaluation and diagnostics
+
+### Shared configuration and environment
 
 - [ ] Resolve a typed collection configuration once after Hydra and CLI
   overrides. Derive worker counts, slots, devices and batch rounding from it
@@ -142,17 +255,108 @@ python3 scripts/benchmark_collection.py --matrix final --algorithm ppo \
 - [ ] Move rendering and lifecycle bookkeeping out of `env/RaceEnv.py` into
   existing helpers. Preserve collision, finish and truncation ordering, stable
   snapshots, terminal observations and action ownership.
+
+### Lightweight checkpoint selection
+
 - [ ] Share per-map grouping and common summaries between checkpoint and
   standalone evaluation. Preserve the different PPO and MAPPO completion
   rules, reward visibility and existing report keys.
-- [ ] Separate hierarchical statistics from SVG/CSV generation and multi-seed
-  reporting. Compare reports with fixed inputs and retain numerical precision.
+- [ ] Extend `training/evaluation_config.py` so selection cadence, trial count,
+  maps, starts, opponents, seeds, workers, timeout and checkpoint criterion
+  can vary independently. Keep conditions deterministic and representative,
+  enforce required map coverage and keep final-test seeds separate.
+- [ ] Assess an optional V2 setting of 32 trials every 1,228,800 steps against
+  80 every 614,400. Check map balance, existing 20-trial overrides, gates and
+  budget boundaries first. Keep the proposal local to that experiment and
+  preserve the original protocol for frozen runs.
+- [ ] Update readers before changing writes. `training/selection.py` checks
+  seed order, map membership and the winning record against `best.pt`.
+  `unified_v2/artifacts.py` derives termination counts from agents. Retain
+  the ordered seed and map assignments and aggregate termination counts.
+  Test old and new formats with continual probes, P1 scoring, Ray sweeps
+  and V2 analysis.
+- [ ] In `EvaluationCheckpointHook`, persist aggregate and per-map metrics,
+  protocol, actual coverage, termination counts, timings, score, policy version
+  and snapshot identity. Keep nested `episode_results` transient when needed
+  for aggregation or ranking. Omit them from standard `evaluation_history.jsonl`
+  and winning metadata. Verify synchronous and async gates, journal replay,
+  interrupted publication and resume with the same evaluation inputs.
 
-## 6. Simplify experiments and imports
+### Final races and optional segments
+
+- [ ] Configure final evaluation independently in `application/evaluate.py`
+  and the existing protocol resolver. Support checkpoint and opponent choices,
+  team compositions, agent counts, map datasets, starts, seeds, trial counts
+  and evaluation modes. Prevent final outcomes from influencing selection.
+- [ ] Store one compact episode record with experiment, scenario, map, seed,
+  trial, initial-condition and lineup identifiers, duration, termination reason
+  and race outcome. Link it to the agent and team configuration once.
+- [ ] Link each agent row to its episode. Include agent, optional team, policy
+  and checkpoint identity, starting and finishing position, completion,
+  normalized progress, lap time, mean speed, collision, track-limit violation
+  and timeout. Allow scenario-specific metrics such as overtakes, relative
+  progress, win rates and team outcomes without requiring them for solo runs.
+- [ ] Adapt final report consumers in `scripts/ppo_mappo_pipeline.py`,
+  `unified_v2/heldout.py`, `hierarchical/reporting.py` and the V2 upload tool.
+  Verify completeness and checkpoint identity for both legacy nested results
+  and linked records using local fixtures.
+- [ ] Make standalone segments opt-in for new general racing evaluations.
+  Keep approach, traversal, conditional success, post-exit clearance, isolated
+  times, severity comparisons and segment statistics available for targeted
+  tests. Derive naturally encountered maneuvers offline from race events or
+  traces when available. Report those outcomes separately from trials that
+  started at a chosen segment.
+
+### Selective traces and geometry
+
+- [ ] Keep routine training traces off. Extend `training/evaluation.py` and
+  `training/routing_export.py` with independent trajectory, control, routing,
+  geometry, interaction, event and physics switches. Make sampling intervals
+  configurable for positions, steering, acceleration, velocity and relative
+  positions. Record decisions, section entries, contacts, overtakes, switches
+  and terminations when they occur. Make per-physics-step capture opt-in.
+- [ ] Buffer trace writes across episodes into bounded, worker-safe files.
+  Reuse compressed Parquet when available and `jsonl.gz` otherwise. Write
+  static metadata once and preserve run, trial, episode, agent and time keys
+  for joins. Update readers to support both grouped and legacy per-episode data.
+- [ ] Review `utils/characteristics.py`, `metrics/routing.py` and hierarchical
+  reports for fixed label lists and assumptions about specialist names.
+  Discover labels from metadata, retain valid annotations, support overlaps
+  and new labels, and tolerate absent categories or sidecars. Preserve existing
+  policy inputs and keep diagnostic labels out of observations by default.
+- [ ] Reuse static track metadata and indexes across steps and episodes.
+  Invalidate cached entries when the map or annotations change. Skip diagnostic
+  lookups when disabled while preserving explicitly configured policy features.
+
+## 6. Simplify experiments, offline analysis and imports
 
 - [ ] Inventory Ray Tune, PPO to MAPPO, P1 sweeps, factorial, Phase 2, Unified
   V2 and historical benchmarks. Record active commands, inputs, outputs and
   dependencies. Retire obsolete workflows only after checking replay needs.
+
+### Offline analysis and comparisons
+
+- [ ] Consolidate overlapping `hierarchical/` and `unified_v2/` reports.
+  Keep the run manifest, configuration, state, provenance, training aggregates,
+  evaluation outcomes and optional traces separate from derived performance,
+  compute and parameter-cost summaries and requested statistical comparisons.
+  Choose compact formats by volume. Reuse each calculation across outputs.
+- [ ] Separate hierarchical statistics from SVG/CSV generation and multi-seed
+  reporting. Generate figures, heatmaps, trajectory plots, utilization tables,
+  geometry analyses, statistical reports and LaTeX tables offline on request.
+  Avoid automatic PNG, SVG, HTML and redundant CSV batches. Rebuild reports
+  from stored results alone and compare fixed inputs at full precision.
+- [ ] Replace automatic all-pairs comparisons with requested groups, reference
+  policies or explicit pairs. Match seeds and initial conditions. Aggregate by
+  map, scenario, agent, team and independent training seed. Preserve within-race
+  dependence when estimating uncertainty for agents sharing a race.
+- [ ] Report paired differences, sample sizes, matched coverage and configurable
+  confidence intervals. Offer bootstrap and multiple-comparison corrections
+  offline on request. For matched successful lap times, show the eligible
+  denominator and retain failed trials in overall outcome rates.
+
+### Workflows and imports
+
 - [ ] Move shared completion checks, source identity, stage selection, bank
   parity and scoring into importable modules. Remove imports of executable
   scripts from `src/unified_v2/`. Keep the host scheduler standard-library only.
@@ -166,6 +370,24 @@ python3 scripts/benchmark_collection.py --matrix final --algorithm ppo \
 
 ## 7. Make verification cheaper throughout
 
+- [ ] Reuse short seeded fixtures across logging off and all four profiles.
+  Compare actions, observations, rewards, RNG, optimizer state and final
+  weights. Check streaming metrics against detailed records, including
+  unsuccessful trials. Assert disabled diagnostics never collect or serialize
+  payloads and each distributed interval produces one aggregate.
+- [ ] Exercise selection, final reports and recovery with old and compact
+  records. Check identical winners and gates for fixed inputs, checkpoint
+  identity, async interruption and resume. Verify episode-to-agent joins
+  for solo, 1v1 and 2v2, plus hierarchical, continual and adaptation cases.
+- [ ] Toggle each trace category independently. Check sampling, event counts,
+  parallel joins and file ownership. Exercise new, overlapping and missing
+  labels, changed annotations and expanded specialist banks. Verify offline
+  analysis on historical and compact fixtures without simulation or training.
+- [ ] Repeat the Phase 4 baseline with identical seeds, work, warmup, worker
+  layout and hardware. Tabulate training decisions/s, evaluation episodes/s,
+  peak memory, logging time, checkpoint writes per update, checkpoint bytes,
+  file count and total output bytes before and after. Report savings from
+  evaluating less often separately from changes in evaluation throughput.
 - [ ] Move shared task doubles, agent constructors, rollouts and checkpoint
   fixtures out of test modules into `tests/support/` or scoped fixtures.
   Replace direct calls between tests with shared helpers.

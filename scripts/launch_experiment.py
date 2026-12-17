@@ -6,7 +6,6 @@ A root manifest freezes every item before any training, including queued items.
 import argparse
 from copy import deepcopy
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +21,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
+from utils.artifacts import file_sha256 as sha256, source_hash
 from training.evaluation_config import evaluation_workers, selection_reserve
 from core.configuration import compose_configuration
 from core.provenance import source_revision
@@ -123,18 +123,8 @@ def resolve_collectors(config, cpu_count, *, frozen=False):
     return config
 
 
-def sha256(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
 def source_code_sha256():
-    """Identify training code, including dirty edits; configs are frozen separately."""
-    digest = hashlib.sha256()
-    for path in sorted([REPO / "run.py", *(REPO / "src").rglob("*.py")]):
-        digest.update(path.relative_to(REPO).as_posix().encode() + b"\0")
-        digest.update(path.read_bytes() + b"\0")
-    return digest.hexdigest()
+    return source_hash(REPO)
 
 
 def validate_revision(data, *, allow_code_change=False):

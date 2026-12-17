@@ -5,7 +5,6 @@ import csv
 from copy import deepcopy
 from datetime import datetime
 import json
-import hashlib
 import math
 import os
 from pathlib import Path
@@ -23,9 +22,10 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
+from utils.artifacts import atomic_json, file_sha256 as sha256, json_digest as digest
 from ray_tune_sources import read_sources, verify_source
-from ray_tune_sweeps import digest, identifier, read_spec, ranking, trial_settings
-from ray_tune_trials import (atomic_json, current_revision, exclusive,
+from ray_tune_sweeps import identifier, read_spec, ranking, trial_settings
+from ray_tune_trials import (current_revision, exclusive,
                              execution_attempt, prepare_settings, stop_group, validate_restoration,
                              verify_native_completion, visible_resources)
 from prepare_mappo_pilot_sources import prepare as prepare_sources
@@ -168,11 +168,6 @@ def finish_stage(value, stage):
                   f"last_training_attempt_seconds={row['native_last_attempt_training_seconds']} best={row['best_checkpoint']}")
     atomic_json(root / f"{stage}_complete.json", payload)
     record_status(root, stage, "completed")
-
-
-def sha256(path):
-    with Path(path).open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def evaluation_units(value, stage):

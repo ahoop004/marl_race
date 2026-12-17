@@ -11,7 +11,7 @@ from PIL import Image
 
 from env.map_schedule import MapScheduler
 from physics.laser_models import ScanSimulator2D, distance_transform, get_dt, trace_ray, xy_2_rc
-from physics.simulaton import ENV_COLLISION_IDX, Simulator
+from physics.simulation import ENV_COLLISION_IDX, Simulator
 from utils.map_loader import MapLoader, load_map_yaml, resolve_bundle_yaml
 from wrappers.observations.ego import LidarComponent
 

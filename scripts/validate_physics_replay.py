@@ -25,8 +25,8 @@ def main():
     sys.path.insert(0, str(source / "src"))
     os.environ.setdefault("PYGLET_HEADLESS", "true")
     from core.task_builder import create_race_task
-    import physics.simulaton
-    assert Path(physics.simulaton.__file__).resolve().is_relative_to(source)
+    from physics import Simulator
+    assert Path(sys.modules[Simulator.__module__].__file__).resolve().is_relative_to(source)
     spec = importlib.util.spec_from_file_location("reference_p1", source / "scripts/benchmark_physics.py")
     p1 = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(p1)

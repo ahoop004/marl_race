@@ -1,6 +1,5 @@
 # MIT License
 # Minimal v2 rendering engine for F1TENTH multi-agent environments
-# Simplified from v1's 2,141 lines to ~350 lines core
 
 import os
 
@@ -35,7 +34,7 @@ except Exception as exc:
 import numpy as np
 from array import array
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict, List
 from PIL import Image
 
 from physics.collision_models import get_vertices
@@ -323,7 +322,6 @@ else:
             self.map_points = pts
             self._map_cache[cache_key] = (pts, positions, colors)
 
-            # Centerline rendering (stub for now - can be implemented as extension)
             if centerline_points is not None:
                 self.update_centerline(centerline_points, connect=centerline_connect)
 
@@ -741,7 +739,7 @@ else:
             self.bottom = cy - self.zoomed_height / 2
             self.top = cy + self.zoomed_height / 2
 
-        # ---------- Compatibility Stubs (for v1 features not yet implemented as extensions) ----------
+        # ---------- Centerline ----------
 
         def update_centerline(self, centerline_points, *, connect: bool = True) -> None:
             """Draw a map centerline, colouring it by normalised arc length.
@@ -810,31 +808,3 @@ else:
                 position=('f', positions),
                 color=('f', colors),
             )
-
-        def configure_reward_ring(self, **kwargs) -> None:
-            """Stub for reward ring configuration (can be implemented as extension later)."""
-            pass
-
-        def set_reward_ring_target(self, target_id: Optional[str]) -> None:
-            """Stub for setting reward ring target (can be implemented as extension later)."""
-            pass
-
-        def set_reward_ring_marker_state(self, agent_id: str, states: Any) -> None:
-            """Stub for setting reward ring marker state (can be implemented as extension later)."""
-            pass
-
-        def update_metrics(self, *, phase: str = "", metrics=None, step=None, timestamp=None) -> None:
-            """Stub for metrics display (can be implemented as extension later)."""
-            pass
-
-        def update_ticker(self, entries) -> None:
-            """Stub for ticker messages (can be implemented as extension later)."""
-            pass
-
-        def update_reward_heatmap(self, heatmap=None, **kwargs) -> None:
-            """Stub for reward heatmap (can be implemented as extension later)."""
-            pass
-
-        def update_reward_overlays(self, overlays, **kwargs) -> None:
-            """Stub for reward overlays (can be implemented as extension later)."""
-            pass

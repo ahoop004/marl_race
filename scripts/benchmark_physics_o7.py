@@ -99,7 +99,7 @@ def measure(args, p2, p1):
         finally:
             task.close()
     arena = p1.synthetic_map(args.output)
-    from physics.simulaton import Simulator
+    from physics import Simulator
     original = Simulator.__init__
     def configured(self, params, *a, **kw):
         params = deepcopy(params); params['max_integration_step'] = args.max_step

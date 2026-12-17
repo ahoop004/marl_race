@@ -1,0 +1,59 @@
+"""On-disk compatibility across the host scheduler, training and launch scripts."""
+from hashlib import sha256
+import json
+import stat
+
+import pytest
+
+from unified_v2 import state
+from utils.artifacts import atomic_json, file_sha256, json_digest, source_hash
+
+
+def test_file_and_experiment_hashes_use_the_original_bytes(tmp_path):
+    payload = b"\0\xffabc" * 300_000
+    path = tmp_path / "run.py"
+    path.write_bytes(payload)
+    assert file_sha256(str(path)) == state.sha(path) == sha256(payload).hexdigest()
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a.py").write_bytes(b"a\n")
+    (tmp_path / "src/ignored.pt").write_bytes(b"other")
+    expected = b"run.py\0" + payload + b"\0src/a.py\0a\n\0"
+    assert source_hash(tmp_path) == sha256(expected).hexdigest()
+    value = {"z": 1, "a": ["é", None, True]}
+    assert json_digest(value) == sha256(b'{"a": ["\\u00e9", null, true], "z": 1}').hexdigest()
+    with pytest.raises(ValueError):
+        json_digest(float("nan"))
+
+
+def test_frozen_artifacts_are_exclusive_and_keep_their_format(tmp_path):
+    data = {"z": "é", "a": [1, 2]}
+    encoded = json.dumps(data, indent=2).encode()
+    target = tmp_path / "sub" / "plan.json"
+    state.write(target, data, freeze=True)
+    assert target.read_bytes() == encoded
+    assert stat.S_IMODE(target.stat().st_mode) == 0o444
+    with pytest.raises(FileExistsError):
+        state.write(target, {}, freeze=True)
+    assert target.read_bytes() == encoded
+    assert list(target.parent.iterdir()) == [target]
+    manifest = tmp_path / "manifest.json"
+    state.write(manifest, data)
+    assert manifest.read_bytes() == encoded
+    atomic_json(manifest, data)
+    assert manifest.read_bytes() == encoded + b"\n"
+
+
+def test_failed_publication_keeps_previous_file_and_cleans_up(tmp_path, monkeypatch):
+    path = tmp_path / "result.json"
+    path.write_bytes(b"previous")
+    with pytest.raises(ValueError):
+        atomic_json(path, {"incomplete": [10, float("inf")]})
+
+    def fail_sync(fd):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("utils.artifacts.os.fsync", fail_sync)
+    with pytest.raises(OSError, match="disk full"):
+        atomic_json(path, {"new": True})
+    assert path.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [path]

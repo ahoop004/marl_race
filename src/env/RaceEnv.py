@@ -1,13 +1,13 @@
+from functools import cache
+import logging
+import os
 from pathlib import Path
-import hashlib
 from typing import TYPE_CHECKING, Any, Callable, Dict, Mapping, Optional, Tuple, Sequence
 
+import numpy as np
 
-# base classes
 from physics import Simulator, Integrator
 from physics.dynamic_models import validate_vehicle_params
-# Lazy import to avoid pyglet initialization on HPC without display
-# from render import EnvRenderer  # Moved to render() method
 from env.centerline_state import (
     CenterlineProgressTracker,
     CenterlineRuntimeState,
@@ -36,17 +36,14 @@ from env.info_builder import (
 from env.map_config import normalize_map_identifier, resolve_map_runtime_config, map_world_bounds
 from env.map_schedule import MapScheduler
 from env.obs_assembly import split_joint_obs
-from env.render_adapter import (
-    build_render_observations,
-    compute_relative_snapshot,
-    flush_render_state,
-)
+from env.render_adapter import build_render_observations, flush_render_state
 from env.spawn_manager import SpawnManager
 from env.friction import copy_friction_metadata
 from env.spaces_builder import build_action_spaces, build_observation_spaces
 from env.state_views import (
     FrozenSnapshotMapping, build_agent_state, build_global_state, central_state_tensor,
 )
+from utils.artifacts import file_sha256
 from utils.map_loader import MapLoader
 from utils.track_preview import (
     TrackPreviewGeometry,
@@ -59,7 +56,7 @@ from env.state_buffer import (
     TerminalVehicleController,
 )
 from env.types import AgentRaceStatus, AgentState, GlobalState, TerminalReason
-from render.render_state import RenderRuntimeState, parse_heatmap_config, parse_overlay_config
+from render.render_state import RenderRuntimeState
 
 # Type checking only imports (don't execute at runtime)
 if TYPE_CHECKING:
@@ -100,46 +97,18 @@ def _default_vehicle_params() -> Dict[str, float]:
     }
 
 
-# others
-import numpy as np
-import os
-import time
-import logging
-
-# gl - Lazy import for headless system compatibility
-# Pyglet will be imported only when rendering is actually needed
-_PYGLET_AVAILABLE = None
-pyglet = None
-gl = None
-pyg_img = None
-
-def _ensure_pyglet():
-    """Lazy load pyglet modules. Returns True if successful, False if not available."""
-    global _PYGLET_AVAILABLE, pyglet, gl, pyg_img
-    if _PYGLET_AVAILABLE is not None:
-        return _PYGLET_AVAILABLE
-
+@cache
+def _load_pyglet():
+    """Import the optional graphics backend only when rendering is requested."""
     try:
-        import pyglet as _pyglet
-        pyglet = _pyglet
-        pyglet.options['debug_gl'] = False
-        from pyglet import gl as _gl
-        from pyglet import image as _pyg_img
-        gl = _gl
-        pyg_img = _pyg_img
-        _PYGLET_AVAILABLE = True
-        return True
-    except Exception as e:
-        _PYGLET_AVAILABLE = False
-        logger.warning(f"Pyglet not available (headless system?): {e}")
-        logger.warning("Rendering will be disabled. This is normal for HPC/headless systems.")
-        return False
+        import pyglet
+        pyglet.options["debug_gl"] = False
+        return pyglet
+    except ImportError as exc:
+        logger.warning("Rendering disabled because pyglet is unavailable: %s", exc)
+        return None
 
-# constants
 
-# rendering
-# VIDEO_W = 600
-# VIDEO_H = 400
 WINDOW_W = 1000
 WINDOW_H = 800
 
@@ -200,7 +169,6 @@ class RaceEnv:
 
     metadata = {"name": "Env", "render_modes": ["human", "rgb_array"]}
 
-    # rendering
     def __init__(self, **kwargs):
         map_data = kwargs.pop("map_data", None)
         map_loader = kwargs.pop("map_loader", None) or MapLoader()
@@ -209,7 +177,6 @@ class RaceEnv:
         
         self._configure_rendering(merged)
         self._configure_basic_environment(merged)
-   
         self.timestep: float = float(merged.get("timestep", 0.01))
         self._control_repeat = max(int(merged.get("action_repeat", 1)), 1)
         self._control_timestep = self.timestep * self._control_repeat
@@ -277,6 +244,9 @@ class RaceEnv:
             self.lidar_beams = 1080
         self.lidar_range = float(merged.get("lidar_range", 12.0))
         self._lidar_beam_count = max(int(self.lidar_beams), 1)
+        self._render_state = RenderRuntimeState(
+            lidar_skip_default=max(0, int(merged.get("lidar_beams", self._lidar_beam_count)))
+        )
 
         self.lidar_dist: float = float(merged.get("lidar_dist", 0.0))
         
@@ -394,19 +364,6 @@ class RaceEnv:
 
         self._build_observation_spaces(*map_world_bounds(meta, (width, height)))
 
-        # stateful observations for rendering
-        default_lidar_skip = int(merged.get("lidar_beams", self._lidar_beam_count))
-        if default_lidar_skip < 0:
-            default_lidar_skip = 0
-        self._render_state = RenderRuntimeState(
-            lidar_skip_default=default_lidar_skip,
-            lidar_skip={aid: default_lidar_skip for aid in self.possible_agents},
-        )
-        overlay = parse_overlay_config(merged)
-        self._render_state.apply_overlay_config(overlay)
-        heatmap = parse_heatmap_config(merged)
-        self._render_state.apply_heatmap_config(heatmap)
-
         self._single_action_space, self.action_spaces = build_action_spaces(
             self.possible_agents,
             self.params,
@@ -434,16 +391,13 @@ class RaceEnv:
         self.render_mode = cfg.get("render_mode", "human")
         self.metadata = {"render_modes": ["human", "rgb_array"], "name": "Env"}
         self.renderer: Optional["EnvRenderer"] = None
-        headless_env = str(os.environ.get("PYGLET_HEADLESS", "")).lower()
-        if headless_env in {"1", "true", "yes", "on"}:
-            self._headless = True
-        else:
-            if pyglet is None and not _ensure_pyglet():
-                self._headless = True
-            else:
-                self._headless = bool(pyglet.options.get("headless", False)) if pyglet is not None else True
-        mode = (self.render_mode or "").lower()
-        self._collect_render_data = mode == "rgb_array" or (mode == "human" and not self._headless)
+        self._headless = os.environ.get("PYGLET_HEADLESS", "").strip().lower() in {"1", "true", "yes", "on"}
+        if self.render_mode == "human" and not self._headless:
+            backend = _load_pyglet()
+            self._headless = backend is None or backend.options["headless"]
+        self._collect_render_data = self.render_mode == "rgb_array" or (
+            self.render_mode == "human" and not self._headless
+        )
 
         # Parse scenario-level vehicle color overrides from environment.rendering.vehicle_colors
         rendering_cfg = cfg.get("rendering", {}) or {}
@@ -641,7 +595,7 @@ class RaceEnv:
 
     def _refresh_render_observations(self, obs: Dict[str, Dict[str, Any]]) -> None:
         if not self._collect_render_data:
-            self._render_state.render_obs = {}
+            self._render_state.render_obs = None
             return
         self._render_state.render_obs = build_render_observations(
             [aid for aid in self.agents if self.sim.collidable_mask[self._agent_id_to_index[aid]]],
@@ -659,92 +613,12 @@ class RaceEnv:
             render_state=self._render_state,
         )
 
-    def update_render_metrics(
-        self,
-        phase: str,
-        metrics: Mapping[str, Any],
-        *,
-        step: Optional[float] = None,
-    ) -> None:
-        """
-        Cache the latest logger metrics so the renderer HUD can surface them.
-        """
-        if not phase or metrics is None:
-            return
-        try:
-            snapshot = dict(metrics)
-        except Exception:
-            return
-        payload: Dict[str, Any] = {
-            "phase": str(phase).strip().lower(),
-            "metrics": snapshot,
-            "timestamp": time.time(),
-        }
-        if step is not None:
-            payload["step"] = float(step)
-        self._render_state.metrics_payload = payload
-        self._render_state.metrics_dirty = True
-
     def update_render_wrapped_observations(self, wrapped: Mapping[str, np.ndarray]) -> None:
         self._render_state.set_wrapped_observations(wrapped)
 
-    def append_render_ticker(
-        self,
-        agent_id: str,
-        *,
-        step: int,
-        reward: float,
-        components: Optional[Mapping[str, Any]] = None,
-    ) -> None:
-        snapshot = compute_relative_snapshot(
-            agent_id,
-            agent_index=self._agent_id_to_index,
-            agent_target_index=self._agent_target_index,
-            poses_x=self.poses_x,
-            poses_y=self.poses_y,
-            poses_theta=self.poses_theta,
-            reward_ring_config=self._render_state.reward_ring_config,
-        )
-        if snapshot is None:
-            return
-
-        relative_reward = None
-        if components:
-            value = components.get("relative_position")
-            try:
-                relative_reward = float(value)
-            except (TypeError, ValueError):
-                relative_reward = None
-
-        total_reward = float(reward)
-        distance = snapshot["distance"]
-        sector_code = snapshot.get("sector_code", "--")
-        sector_active = snapshot.get("sector_active", False)
-        in_ring = snapshot.get("in_ring", False)
-        reward_sector = snapshot.get("reward_sector", False)
-
-        rel_text = f"{relative_reward:+.3f}" if relative_reward is not None else "--"
-        line = (
-            f"{int(step):04d} {agent_id} "
-            f"r={total_reward:+.3f} "
-            f"rel={rel_text} "
-            f"d={distance:.2f} "
-            f"{sector_code:<2} "
-            f"S={1 if sector_active else 0} "
-            f"R={1 if in_ring else 0} "
-            f"W={1 if reward_sector else 0}"
-        )
-
-        self._render_state.append_ticker_line(line)
-
     def configure_reward_ring(self, config: Optional[Dict[str, Any]], *, agent_id: Optional[str] = None) -> None:
-        self._render_state.configure_reward_ring(config, agent_id=agent_id)
-
-    def update_reward_ring_target(self, agent_id: str, target_id: Optional[str]) -> None:
-        self._render_state.update_reward_ring_target(agent_id, target_id)
-
-    def update_reward_ring_markers(self, agent_id: str, states: Optional[Sequence[bool]]) -> None:
-        self._render_state.update_reward_ring_markers(agent_id, states)
+        """Configure the relative observation shared by all agents with targets."""
+        self._render_state.configure_reward_ring(config)
 
     def configure_agent_targets(self, target_mapping: Dict[str, str]) -> None:
         """Configure which agent is the target of which other agent.
@@ -771,44 +645,6 @@ class RaceEnv:
         if target_idx < 0 or target_idx >= len(self.possible_agents):
             return None
         return self.possible_agents[target_idx]
-
-    def update_reward_overlays(
-        self,
-        overlays: Optional[Sequence[Mapping[str, Any]]],
-        *,
-        enabled: Optional[bool] = None,
-        alpha: Optional[float] = None,
-        value_scale: Optional[float] = None,
-        segments: Optional[int] = None,
-    ) -> None:
-        """Update translucent circle overlays used to visualise reward regions."""
-        self._render_state.update_reward_overlays(
-            overlays,
-            enabled=enabled,
-            alpha=alpha,
-            value_scale=value_scale,
-            segments=segments,
-        )
-
-    def update_reward_heatmap(
-        self,
-        heatmap: Optional[Mapping[str, Any]],
-        *,
-        enabled: Optional[bool] = None,
-        alpha: Optional[float] = None,
-        value_scale: Optional[float] = None,
-        extent_m: Optional[float] = None,
-        cell_size_m: Optional[float] = None,
-    ) -> None:
-        """Update the cached potential-field heatmap renderer state."""
-        self._render_state.update_reward_heatmap(
-            heatmap,
-            enabled=enabled,
-            alpha=alpha,
-            value_scale=value_scale,
-            extent_m=extent_m,
-            cell_size_m=cell_size_m,
-        )
 
     def _update_start_from_poses(self, poses: np.ndarray):
         if poses is None or poses.size == 0:
@@ -880,7 +716,6 @@ class RaceEnv:
         if self.renderer is not None:
             self.renderer.reset_state()
             self._update_renderer_centerline()
-            self._render_state.reset_renderer_payloads()
 
         # Extract a deterministic SpawnPlan if provided via options (e.g. curriculum).
         _spawn_plan = None
@@ -1162,16 +997,16 @@ class RaceEnv:
         map_data: Optional[Any] = None,
     ) -> None:
         config = resolve_finish_line_config(self._finish_line_override, metadata)
+        try:
+            map_hash = file_sha256(self.yaml_path)[:16]
+        except OSError:
+            map_hash = None
         if config is None:
             if self._require_finish_line:
                 raise ValueError(f"Lap counting requires a finish_line annotation or override: {self.yaml_path}")
             self._finish_line_data = None
             self._lap_tracker = None
             self._finish_crossed.fill(False)
-            try:
-                map_hash = hashlib.sha256(Path(self.yaml_path).read_bytes()).hexdigest()[:16]
-            except OSError:
-                map_hash = None
             self.map_protocol_metadata = {
                 "map_hash": map_hash,
                 "finish_line_version": None,
@@ -1198,10 +1033,6 @@ class RaceEnv:
             count_initial_crossing_as_lap=self._count_initial_crossing_as_lap,
         )
         self._finish_crossed.fill(False)
-        try:
-            map_hash = hashlib.sha256(Path(self.yaml_path).read_bytes()).hexdigest()[:16]
-        except OSError:
-            map_hash = None
         self.map_protocol_metadata = {
             "map_hash": map_hash,
             "finish_line_version": int(config.get("version", 1)),
@@ -1251,9 +1082,8 @@ class RaceEnv:
             # Nothing to do when headless; keep API contract intact.
             return None
 
-        # Check if pyglet is available before rendering
-        if not _ensure_pyglet():
-            logger.warning("Cannot render: pyglet not available (headless system)")
+        pyglet = _load_pyglet()
+        if pyglet is None:
             return None
 
         self._collect_render_data = True
@@ -1282,17 +1112,15 @@ class RaceEnv:
                 ),
                 centerline_connect=self.centerline_render_connect,
             )
-            self._render_state.reward_ring_dirty = True
-            self._render_state.reward_ring_target_dirty = True
 
-        flush_render_state(self.renderer, self._render_state, _logger=logger)
-
+        # Apply pending resizes before update_obs centers the camera on the car.
         self.renderer.dispatch_events()
+        flush_render_state(self.renderer, self._render_state)
         self.renderer.on_draw()
         self.renderer.flip()
 
         if self.render_mode == "rgb_array":
-            buf = pyg_img.get_buffer_manager().get_color_buffer()
+            buf = pyglet.image.get_buffer_manager().get_color_buffer()
             w, h = buf.width, buf.height
             img = buf.get_image_data()
             # Pyglet's RGBA -> RGB conversion uses a regex for every pixel.

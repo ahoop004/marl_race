@@ -1,6 +1,5 @@
 """Small sweep specifications, persisted trial plans, and native selection ranking."""
 from copy import deepcopy
-import hashlib
 from itertools import product
 import json
 import math
@@ -11,12 +10,9 @@ import re
 import yaml
 
 from ray_tune_sources import (NETWORKS, ADAPTATIONS, configuration_digest, read_sources, verify_source, inspect_model)
+from utils.artifacts import file_sha256, json_digest as digest
 
 COLLECTOR_SEARCH_PATHS = {"experiment.parallel_envs", "experiment.envs_per_worker"}
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 def identifier(value):
@@ -507,13 +503,11 @@ def preflight(settings, command_builder, repo):
     benchmark = spec.get("benchmark")
     benchmark_source = None
     if benchmark and benchmark.get("source_checkpoint"):
-        from launch_experiment import sha256
-
         source_path = Path(benchmark["source_checkpoint"])
-        benchmark_source = {"checkpoint": str(source_path), "sha256": sha256(source_path)}
+        benchmark_source = {"checkpoint": str(source_path), "sha256": file_sha256(source_path)}
     sources = read_sources(spec["source_manifest"]) if "source_manifest" in spec else {}
     if "source_manifest" in spec:
-        settings["source_manifest_sha256"] = hashlib.sha256(Path(spec["source_manifest"]).read_bytes()).hexdigest()
+        settings["source_manifest_sha256"] = file_sha256(spec["source_manifest"])
     # Validate the Cartesian product of ALL categorical options and range ends,
     # including interactions missed by random sampling. Separate specs keep
     # architecture-specific spaces small and explicit.
@@ -661,7 +655,7 @@ def preflight(settings, command_builder, repo):
         validate_experiment_scenario(frozen)
         if {k: v for k, v in frozen.items() if k != "_configuration"} != {k: v for k, v in config.items() if k != "_configuration"}:
             raise ValueError("Frozen configuration changes when reconstructed")
-        entry.update(input_path=str(path), input_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        entry.update(input_path=str(path), input_sha256=file_sha256(path))
     settings["evaluation_protocol"] = protocol
 
 

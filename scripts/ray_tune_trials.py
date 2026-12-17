@@ -27,9 +27,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "scripts"))
+from utils.artifacts import atomic_json, file_sha256, json_digest as digest
 from hierarchical import ENTROPY_COEFFICIENTS, ENTROPY_SETTINGS, REGULARIZATION_COSTS
 from ray_tune_sweeps import (read_spec, generate_plan, trial_settings, preflight, ranking,
-                             digest, identifier, select_path, sampled_value, uses_model_groups,
+                             identifier, sampled_value, uses_model_groups,
                              validate_override_conflicts)
 from ray_tune_sources import configuration_digest, verify_source, inspect_model
 SCENARIOS = {
@@ -37,19 +38,6 @@ SCENARIOS = {
     "mappo": "scenarios/mappo_2v2_completion_scratch.yaml",
 }
 DEFAULT_TRIAL_RESOURCES = {"cpu": 6, "gpu": 1}
-
-
-def atomic_json(path, value):
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
-            json.dump(value, stream, indent=2, allow_nan=False)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -321,7 +309,7 @@ def verify_native_completion(out, identity):
 def trainer_command(settings, identity, out):
     entry = settings.get("sweep_trial", {})
     scenario = entry.get("input_path", settings["scenarios"][identity["algorithm"]])
-    if entry.get("input_path") and hashlib.sha256(Path(scenario).read_bytes()).hexdigest() != entry["input_sha256"]:
+    if entry.get("input_path") and file_sha256(scenario) != entry["input_sha256"]:
         raise ValueError("Frozen sweep input was modified")
     cmd = [sys.executable, str(REPO / "run.py"), "--scenario", scenario,
            "--output-dir", str(out), "--run-id", identity["run_id"],
@@ -499,8 +487,8 @@ def trial(config):
             if resolved.returncode:
                 raise RuntimeError(f"Native configuration resolution failed:\n{resolved.stderr}")
             input_path.write_text(resolved.stdout)
-            atomic_json(out / "input_identity.json", {"sha256": hashlib.sha256(input_path.read_bytes()).hexdigest()})
-        if hashlib.sha256(input_path.read_bytes()).hexdigest() != json.loads((out / "input_identity.json").read_text())["sha256"]:
+            atomic_json(out / "input_identity.json", {"sha256": file_sha256(input_path)})
+        if file_sha256(input_path) != json.loads((out / "input_identity.json").read_text())["sha256"]:
             raise ValueError("Original resolved trial configuration was modified")
         # Reuse the frozen native resolved configuration, including all budgets
         # and transfer sources. Only attempt-specific tracking metadata changes.
@@ -823,18 +811,16 @@ def validate_restoration(settings, spec, experiment_id, root):
         raise ValueError("Saved experiment configuration/plan was modified")
     if settings.get("source_manifest_sha256"):
         path = Path(settings["sweep"]["source_manifest"])
-        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != settings["source_manifest_sha256"]:
+        if not path.is_file() or file_sha256(path) != settings["source_manifest_sha256"]:
             raise ValueError("Source manifest changed from the frozen experiment")
     for entry in settings.get("trial_plan", []):
-        if hashlib.sha256(Path(entry["input_path"]).read_bytes()).hexdigest() != entry["input_sha256"]:
+        if file_sha256(entry["input_path"]) != entry["input_sha256"]:
             raise ValueError("Frozen sweep configuration was modified")
         if entry.get("source"):
             verify_source(entry["source"])
         if entry.get("benchmark_source"):
-            from launch_experiment import sha256
-
             source = entry["benchmark_source"]
-            if sha256(Path(source["checkpoint"])) != source["sha256"]:
+            if file_sha256(source["checkpoint"]) != source["sha256"]:
                 raise ValueError("Benchmark source checkpoint differs from the frozen experiment")
 
 

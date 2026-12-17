@@ -172,3 +172,13 @@ def test_state_detach_keeps_mutable_storage_independent_and_shared_aliases():
     np.testing.assert_array_equal(shared, [1., 2.])
     assert source.global_state.masks['active_mask'][0]
     assert source.agent_states['car'].progress.lap_count == 0
+
+
+def test_simulator_imports_share_one_class():
+    from physics import Integrator, Simulator
+    from physics.simulation import Simulator as Current
+    from physics.simulaton import Simulator as Legacy
+    from physics.integration import Integrator as IntegrationMode
+
+    assert Legacy is Current is Simulator
+    assert Integrator is IntegrationMode

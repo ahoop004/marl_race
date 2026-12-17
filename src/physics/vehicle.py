@@ -322,8 +322,7 @@ class RaceCar(object):
         self.fov = fov
         self.integrator = integrator
         self.lidar_dist = lidar_dist
-        # Share the expensive distance transform between cars in one
-        # Simulator, but never between concurrently active environments.
+        # Each simulator owns a scanner. MapLoader shares read-only distance transforms.
         self.scan_simulator = scan_simulator or ScanSimulator2D(self.num_beams, fov)
         if self.integrator is Integrator.RK4:
             warnings.warn("Chosen integrator is RK4. This is different from previous simulator versions.")

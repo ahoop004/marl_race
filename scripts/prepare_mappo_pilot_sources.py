@@ -5,7 +5,6 @@ Run on Wahab's shared ~/marl_race checkout. No Ray startup or training occurs.
 An existing destination is verified and reused, never overwritten.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -18,6 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 
 from agents.common.checkpoints import read_checkpoint
+from utils.artifacts import file_sha256
 from core.scenario import load_and_expand_scenario
 from ray_tune_sources import inspect_model, read_sources, source_record, verify_source
 from ray_tune_sweeps import ranking, read_spec
@@ -86,7 +86,7 @@ def prepare(sweep_root, destination, *, presets=PRESETS, lidar_beams=1080, pretr
                 for record in records:
                     path = staging / Path(record["checkpoint"]).name
                     copy_checkpoint(selected[record["network"]][0], path)
-                    if hashlib.sha256(path.read_bytes()).hexdigest() != record["sha256"]:
+                    if file_sha256(path) != record["sha256"]:
                         raise ValueError(f"Source changed while copying: {record['network']}")
                     path.chmod(0o444)
                 temporary_manifest = staging / "manifest.yaml"

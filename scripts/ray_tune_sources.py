@@ -5,19 +5,19 @@ Print a manifest from a real, natively selected PPO checkpoint with:
 Paths in manifests are relative to the manifest file; exported paths are absolute.
 """
 from copy import deepcopy
-import hashlib
-import json
 from pathlib import Path
 import re
+import sys
 
 import yaml
 
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from utils.artifacts import file_sha256, json_digest as fingerprint
+
 NETWORKS = {"mlp_small", "mlp", "mlp_base", "mlp_wide", "mlp_deep", "resmlp_base", "cnn1d_base", "rescnn1d_base"}
 ADAPTATIONS = {"scratch", "full_finetune", "lora"}
-
-
-def fingerprint(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 def configuration_digest(config):
@@ -91,7 +91,7 @@ def verify_source(record):
     path = Path(record["checkpoint"])
     if not path.is_file():
         raise ValueError(f"Missing PPO source: {path}")
-    if hashlib.sha256(path.read_bytes()).hexdigest() != record["sha256"]:
+    if file_sha256(path) != record["sha256"]:
         raise ValueError(f"PPO source SHA-256 changed: {path}")
     actual = source_record(path, record["network"], record["pretraining_seed"])
     if actual != record:
@@ -148,8 +148,6 @@ def inspect_model(config, source=None, *, benchmark_source=None):
 
 if __name__ == "__main__":
     import argparse
-    import sys
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("checkpoint")
     parser.add_argument("--network", required=True, choices=sorted(NETWORKS))

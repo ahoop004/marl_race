@@ -1,6 +1,5 @@
 """Host-only scheduling overrides. The frozen plan and execution checkout stay immutable."""
 
-import hashlib
 import os
 import subprocess
 import sys
@@ -10,6 +9,7 @@ from pathlib import Path
 
 from unified_v2.slurm import validate_settings
 from unified_v2.state import REPO, digest, load, locked, read, write
+from utils.artifacts import file_sha256, source_hash
 
 FILE = 'scheduler-policy.json'
 OPERATIONAL_FILES = {
@@ -33,15 +33,6 @@ def host_python():
     if sys.version_info < (3, 12) or not path.is_absolute() or not os.access(path, os.X_OK):
         raise ValueError('Use the absolute native host Python 3.12 executable')
     return str(path)
-
-
-def source_hash(repo):
-    """Reproduce launch_experiment.source_code_sha256 without importing training dependencies."""
-    h = hashlib.sha256()
-    for path in sorted([repo / 'run.py', *(repo / 'src').rglob('*.py')]):
-        h.update(path.relative_to(repo).as_posix().encode() + b'\0')
-        h.update(path.read_bytes() + b'\0')
-    return h.hexdigest()
 
 
 def git(repo, *args):
@@ -72,7 +63,7 @@ def verify_sources(plan):
     unexpected = set(changed.splitlines()) - OPERATIONAL_FILES
     if (
         unexpected == BASELINE_FILES
-        and digest({path: hashlib.sha256((REPO / path).read_bytes()).hexdigest() for path in BASELINE_FILES})
+        and digest({path: file_sha256(REPO / path) for path in BASELINE_FILES})
         == BASELINE_SHA256
     ):
         unexpected.clear()

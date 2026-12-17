@@ -8,7 +8,7 @@ import yaml
 from physics.collision_models import (
     collision, get_vertices, trace_state, swept_contact, swept_map_contact, map_motion_trace,
 )
-from physics.simulaton import Simulator, ENV_COLLISION_IDX
+from physics.simulation import Simulator, ENV_COLLISION_IDX
 from physics.vehicle import CombinedSlipVehicle
 from env.state_buffer import TerminalAgentConfig, TerminalVehicleController
 from env.types import AgentRaceStatus, TerminalReason

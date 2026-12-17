@@ -2,26 +2,13 @@
 
 import fcntl
 import fnmatch
-import hashlib
 import json
-import os
-import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from utils.artifacts import atomic_json, file_sha256 as sha, json_digest as digest
+
 REPO = Path(__file__).resolve().parents[2]
-
-
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
-
-
-def sha(path):
-    h = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def read(path):
@@ -30,19 +17,7 @@ def read(path):
 
 def write(path, data, *, freeze=False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as stream:
-        temp = Path(stream.name)
-        try:
-            json.dump(data, stream, allow_nan=False, indent=2)
-            stream.flush()
-            os.fsync(stream.fileno())
-            if freeze:
-                temp.chmod(0o444)
-                os.link(temp, path)
-            else:
-                temp.replace(path)
-        finally:
-            temp.unlink(missing_ok=True)
+    atomic_json(path, data, freeze=freeze, newline=False)
 
 
 @contextmanager
