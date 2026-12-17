@@ -7,7 +7,8 @@ from unified_v2.state import digest
 
 def test_inventory(plan):
     trials = h.protocol(plan['spec']['benchmark'])
-    assert {k: len(v) for k, v in trials.items()} == {'test': 500, 'original': 352}
+    # directed_turns.v3 has 214 test and 159 original segments in the five specialist families.
+    assert {k: len(v) for k, v in trials.items()} == {'test': 120 + 2 * 214, 'original': 80 + 2 * 159}
     for split, rows in trials.items():
         assert {r['split'] for r in rows} == {split}
         assert all(n == 10 for n in h.Counter(t['map'] for t in rows if t['mode'] == 'lap').values())
