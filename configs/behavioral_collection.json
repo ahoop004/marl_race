@@ -1,0 +1,14 @@
+{
+  "defaults": {
+    "workers": 24, "envs_per_worker": 8, "frames_per_batch": 6144,
+    "total_steps": 122880, "repetitions": 1, "torch_threads": 1,
+    "compile_warmup_updates": 1, "seed": 42
+  },
+  "algorithms": {
+    "p0": {"scenario": "configs/scenarios/ppo_behavioral_p0.yaml", "n_steps": 61440, "batch_size": 1024, "n_epochs": 5},
+    "p1": {"scenario": "configs/scenarios/ppo_behavioral_p1.yaml", "n_steps": 61440, "batch_size": 1024, "n_epochs": 5},
+    "section": {"scenario": "configs/scenarios/ppo_behavioral_section.yaml", "n_steps": 61440, "batch_size": 1024, "n_epochs": 5}
+  },
+  "overrides": ["experiment.async_evaluation=false", "experiment.measure_collector_startup=true"],
+  "layouts": ["16x4x6144", "16x8x6144", "24x4x6144", "24x8x6144"]
+}

@@ -75,6 +75,7 @@ class AgentEpisodeFacts:
     finish_position: Optional[int] = None
     penalty_events: list[RacePenaltyEvent] = field(default_factory=list)
     final_lap_count: int = 0
+    relative_lap: bool = False
     net_progress: float = 0.0
     progress_delta_samples: int = 0
     lap_times_steps: list[int] = field(default_factory=list)
@@ -103,6 +104,8 @@ class AgentEpisodeFacts:
 
     @property
     def progress_score(self) -> float:
+        if self.relative_lap:
+            return self.net_progress
         if self.completed:
             return 1.0
         if self.final_progress is None or not np.isfinite(self.final_progress):
@@ -206,7 +209,7 @@ def update_agent_step_facts(
             facts.finish_position = int(position) if position is not None else None
         if terminal_reason == "collision" and facts.collision_step is None:
             facts.collision_step = int(info.get("terminal_step", step_idx))
-        if bool(info.get("time_limit", False)) or bool(truncations.get(agent_id, False)):
+        if terminal_reason == "timeout" or info.get("time_limit") or truncations.get(agent_id, False):
             facts.timed_out = True
 
         done = bool(terminations.get(agent_id, False) or truncations.get(agent_id, False))
@@ -219,7 +222,11 @@ def update_agent_step_facts(
             if delta is not None and np.isfinite(delta):
                 # Sum signed, seam-corrected lap fractions. Absolute position
                 # rewards spawn placement; positive-only sums reward oscillation.
-                facts.net_progress += delta
+                if "normalized_progress" in centerline:
+                    facts.relative_lap = True
+                    facts.net_progress = centerline["normalized_progress"]
+                else:
+                    facts.net_progress += delta
                 facts.progress_delta_samples += 1
             progress = _float_or_none(centerline.get("progress")) if collect_details else None
             if progress is not None:
@@ -255,7 +262,8 @@ def training_episode_totals(episode: EvalEpisodeFacts, reward, timestep, limits,
             totals["eligible"] += 1
             totals["finished"] += int(agent.completed)
         if agent.progress_delta_samples and limits.target_laps:
-            totals["progress"] += min(1., max(0., agent.net_progress / limits.target_laps))
+            totals["progress"] += (agent.net_progress if agent.relative_lap else
+                                   min(1., max(0., agent.net_progress / limits.target_laps)))
             totals["progress_count"] += 1
         totals["lap_time"] += (agent.valid_lap_steps + sum(agent.valid_lap_times_steps)) * timestep
         totals["valid_laps"] += agent.valid_lap_count + len(agent.valid_lap_times_steps)
@@ -278,7 +286,10 @@ def training_episode_totals(episode: EvalEpisodeFacts, reward, timestep, limits,
 def section_totals(result):
     reason = result["terminal_reason"]
     success = reason == "success"
-    return Counter(section_count=1, section_complete=int(result["exit_s"] is not None),
+    checks = (result.get("criteria") or {}).get("checks", {})
+    return Counter(handoff_evaluated=int(bool(checks)),
+                   **{"handoff_failures/" + k: int(not passed) for k, passed in checks.items()},
+                   section_count=1, section_complete=int(result["exit_s"] is not None),
                    handoffs=int(success), section_progress=result["normalized_progress"],
                    traversal_time=result["handoff_s"] if success else 0.,
                    invalid_spawn_count=result["invalid_spawn_count"],
@@ -287,7 +298,10 @@ def section_totals(result):
 
 def section_means(totals):
     n = totals["section_count"]
-    return dict(section_completion_rate=totals["section_complete"] / n,
+    failures = {k: totals["handoff_failures/" + k] for k in
+                ("heading", "sideslip", "speed", "minimum_ratio", "maximum_ratio")}
+    return dict(handoff_evaluated=totals["handoff_evaluated"], handoff_failure_counts=failures,
+                section_completion_rate=totals["section_complete"] / n,
                 handoff_success_rate=totals["handoffs"] / n,
                 normalized_progress=totals["section_progress"] / n,
                 successful_traversal_time_s=(totals["traversal_time"] / totals["handoffs"]
@@ -317,6 +331,8 @@ def training_episode_means(totals, *, aggregate=True):
     if totals.get("section_count"):
         values = {"count": totals["count"], "reward": totals["reward"] / totals["count"]}
         section = section_means(totals)
+        for key, count in section.pop("handoff_failure_counts").items():
+            values["handoff_failure_counts/" + key] = count
         for reason, count in section.pop("terminal_reason_counts").items():
             values["terminal_reason_counts/" + reason] = count
         values.update({k: v for k, v in section.items() if v is not None})
@@ -330,6 +346,8 @@ def finalize_episode_facts(episode: EvalEpisodeFacts) -> EvalEpisodeFacts:
             facts.outcome = "finished"
         elif facts.terminal_reason == "collision" or facts.collided:
             facts.outcome = "crashed"
+        elif facts.terminal_reason == "timeout":
+            facts.outcome = "timeout"
         elif facts.terminal_reason == "time_limit" or facts.timed_out:
             facts.outcome = "truncated"
         else:

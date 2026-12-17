@@ -179,6 +179,11 @@ class MetricPolicy:
                          "train/map/*", "eval/map/*", "eval/best_*",
                          "eval/policy_version", "eval/clean_completion_rate", "eval/earned_normalized_progress",
                          "eval/successful_lap_time_s")
+        if scenario.get("experiment", {}).get("group_map_metrics"):
+            patterns = tuple(p for p in patterns if not p.startswith("eval/map/"))
+        if self.selection_strategy == "handoff":
+            patterns += ("eval/handoff_*", "eval/section_completion_rate", "eval/normalized_progress",
+                         "eval/successful_traversal_time_s", "eval/terminal_reason_counts/*", "eval/invalid_spawn_count")
         if scenario.get("adaptation", {}).get("mode") in ("lora", "full_finetune"):
             patterns += ("adaptation/*", "transfer/*")
         self._names = set(patterns)

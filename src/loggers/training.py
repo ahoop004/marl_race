@@ -332,6 +332,8 @@ def log_selection(record, summary, best, console, wandb, policy):
             for key, value in summary.items()
             if isinstance(value, (int, float)) and value is not None
         }
+        for field in ("handoff_failure_counts", "terminal_reason_counts"):
+            scalar_metrics.update({f"eval/{field}/{k}": v for k, v in summary.get(field, {}).items()})
         if completed_episodes is not None:
             scalar_metrics["eval/training_episode"] = completed_episodes
         scalar_metrics["eval/environment_steps"] = environment_steps

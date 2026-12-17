@@ -195,6 +195,11 @@ class SectionEpisode:
         if set(bundles) != {k for k, m in self.inventory.maps.items() if m["split"] == self.split}:
             raise ValueError(f"Map membership differs from manifest split {self.split}")
         self.fixed = cfg["fixed_ids"][self.split]
+        if self.split == "selection" and "selection_seed" in cfg and not self.fixed:
+            # One ordered panel, independent of the policy and requested prefix length.
+            ids = sorted(k for k, (m, s) in self.inventory.ids.items()
+                         if m["split"] == self.split and s["skill"] == self.skill)
+            self.fixed = np.random.default_rng(cfg["selection_seed"]).permutation(ids)[:100].tolist()
         rolling = cfg["rolling"]
         low, high = rolling["speed_ratio"]
         near, far = cfg["approach_m"][self.skill]

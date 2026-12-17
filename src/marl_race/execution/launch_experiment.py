@@ -171,7 +171,12 @@ def prepare_configs(args, cpu_count):
         if source:
             source = Path(source).expanduser().resolve()
             sources.add(str(source))
-            snapshot = str(args.root / "source.pt")
+            if config["experiment"].get("require_p0_pin"):
+                from application.behavioral import verify_p0
+                verify_p0(source, config)
+                snapshot = str(source)
+            else:
+                snapshot = str(args.root / "source.pt")
             # Compose again to propagate the snapshot through all interpolations.
             config = load_and_expand_scenario(args.scenario, overrides=[*overrides, *item_overrides,
                 f"adaptation.checkpoint={json.dumps(snapshot)}",
@@ -182,7 +187,8 @@ def prepare_configs(args, cpu_count):
         config = resolve_collectors(config, cpu_count)
         seed = config["experiment"]["seed"]
         run_id = f"{args.root.name}_{name}_s{seed}"
-        config.setdefault("wandb", {}).update(group=args.root.name, name=run_id, id=uuid.uuid4().hex)
+        group = config.get("launch", {}).get("wandb_group", args.root.name)
+        config.setdefault("wandb", {}).update(group=group, name=run_id, id=uuid.uuid4().hex)
         config["_launch"] = {"run_id": run_id, "work_item": name, "cpu_count": cpu_count}
         configs[name] = config
     if len(sources) > 1:
@@ -240,7 +246,8 @@ def prepare_manifest(args, cpu_count):
             source_record = None
             if source:
                 original = Path(source)
-                snapshot = root / "source.pt"
+                pinned = all(c["experiment"].get("require_p0_pin") for c in configs.values())
+                snapshot = original if pinned else root / "source.pt"
                 if snapshot.exists() and snapshot.resolve() != original.resolve():
                     if sha256(snapshot) != sha256(original):
                         raise ValueError(f"Existing source snapshot differs from {original}")
@@ -249,7 +256,8 @@ def prepare_manifest(args, cpu_count):
                     shutil.copyfile(original, temporary)
                     temporary.chmod(0o444)
                     temporary.replace(snapshot)
-                snapshot.chmod(snapshot.stat().st_mode & ~0o222)
+                if snapshot != original:
+                    snapshot.chmod(snapshot.stat().st_mode & ~0o222)
                 source_record = {"path": str(snapshot), "original": str(original), "sha256": sha256(snapshot)}
             check_trial_keys(configs, source_record)
             revision = source_revision(REPO)

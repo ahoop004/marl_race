@@ -157,6 +157,21 @@ def _run_evaluation(
         critic_mode=params.get("critic_mode", "agent_conditioned"),
         team_return_mode=params.get("team_return_mode", "per_agent"), action_repeat=action_repeat,
     )
+    calibration = exp_cfg.get("require_p0_pin") and protocol_name == "selection"
+    if calibration:
+        from application.behavioral import verify_p0
+
+        source = verify_p0(scenario["adaptation"]["checkpoint"], scenario)
+        if checkpoint_hash != source:
+            adaptation = metadata["adaptation"]
+            section = metadata["provenance"]["behavior_contracts"].get("section", {})
+            if (adaptation["method"] != "lora" or adaptation["source_checkpoint"]["sha256"] != source
+                    or section.get("skill") != env.section.skill
+                    or section.get("manifest_sha256") != env.section.inventory.digest):
+                raise ValueError("Expected pinned P0 or its matching behavioral specialist")
+        if eval_episodes > len(env.section.fixed):
+            raise ValueError("Selection exceeds the fixed section panel")
+        solo_actor = focal_agent_id
     if checkpoint_path is not None:
         params.update(evaluation_routing(checkpoint_payload))
 
@@ -423,6 +438,15 @@ def _run_evaluation(
         "per_map": per_map,
         **results,
     }
+    if calibration:
+        cases = [(row["section_id"], row["seed"]) for row in results["episode_results"]]
+        panel = dict(manifest=env.section.inventory.digest, section=env_cfg["section"], cases=cases,
+                     max_steps=env.max_steps, timestep=env.timestep, friction=env_cfg["friction"]["eval"])
+        panel["section"] = {k: v for k, v in panel["section"].items() if k != "manifest"}
+        report = dict(checkpoint=str(checkpoint_path), checkpoint_sha256=checkpoint_hash,
+                      p0_sha256=source, manifest_sha256=env.section.inventory.digest,
+                      protocol_sha256=json_digest(panel), protocol=protocol_name, skill=env.section.skill,
+                      seed=base_seed, episodes=eval_episodes, summary=summary)
     report_path = output_dir / "evaluation_report.json"
     atomic_json(report_path, report)
     console.print_info(f"Evaluation report: {report_path}")

@@ -45,8 +45,9 @@ def test_installed_assets():
 
 @pytest.mark.slow
 @pytest.mark.parametrize("skill", SKILLS)
-def test_rolling_starts(skill):
-    cfg = load_and_expand_scenario(SCENARIO, overrides=[f"environment.section.skill={skill}"])
+@pytest.mark.parametrize("scenario", [SCENARIO, "configs/scenarios/ppo_behavioral_section.yaml"])
+def test_rolling_starts(skill, scenario):
+    cfg = load_and_expand_scenario(scenario, overrides=[f"environment.section.skill={skill}"])
     task = create_race_task(cfg)
     env = task.env
     car, episode = env.sim.agents[0], env.section

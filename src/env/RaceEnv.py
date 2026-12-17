@@ -169,8 +169,11 @@ class RaceEnv:
         self._needs_track_preview_geometry = bool(self._track_preview_agents) or (
             isinstance(requirements_cfg, Mapping) and bool(requirements_cfg.get("track_preview_geometry"))
         )
+        lap_counting_cfg = merged.get("lap_counting") or {}
+        if not isinstance(lap_counting_cfg, Mapping):
+            raise TypeError("environment.lap_counting must be a mapping")
         self._track_preview_geometry_cache = TrackPreviewGeometryCache(
-            2 if self.section else self._map_scheduler.configured_bundle_count
+            2 if self.section or lap_counting_cfg.get("relative") else self._map_scheduler.configured_bundle_count
         )
         self._track_preview_geometry: Optional[TrackPreviewGeometry] = None
         self._track_preview_last_indices = {
@@ -277,9 +280,15 @@ class RaceEnv:
         )
 
         self._finish_line_override = merged.get("finish_line")
-        lap_counting_cfg = merged.get("lap_counting") or {}
-        if not isinstance(lap_counting_cfg, Mapping):
-            raise TypeError("environment.lap_counting must be a mapping")
+        self.relative_lap = None
+        if relative := lap_counting_cfg.get("relative"):
+            from env.rolling import RelativeLap
+            if (self.section or len(self.possible_agents) != 1 or self.target_laps != 1
+                    or not self.lifecycle.finish_on_laps or not self.track_limits_enabled
+                    or not self.terminate_on_track_boundary
+                    or not self.terminate_on_collision[self.possible_agents[0]]):
+                raise ValueError("Relative laps require one solo clean lap")
+            self.relative_lap = RelativeLap(relative)
         self._require_finish_line = lap_counting_cfg.get("require_finish_line", False)
         if not isinstance(self._require_finish_line, bool):
             raise ValueError("lap_counting.require_finish_line must be boolean")
@@ -557,6 +566,8 @@ class RaceEnv:
         if self.section:
             return self.section.reset(self, options or {})
         self._maybe_cycle_map()
+        if self.relative_lap:
+            return self.relative_lap.reset(self)
         return self._reset_episode(options)
 
     def _reset_episode(self, options):
@@ -648,8 +659,8 @@ class RaceEnv:
 
     def step(self, actions: Dict[str, np.ndarray]):
 
-        if self.section and self.episode_done:
-            raise RuntimeError("Reset before stepping another section")
+        if (self.section or self.relative_lap) and self.episode_done:
+            raise RuntimeError("Reset before stepping another episode")
         joint = np.zeros((self.n_agents, 2), dtype=np.float32)
         agent_index = self._agent_id_to_index
         active_before_step = tuple(self.agents)
@@ -707,6 +718,14 @@ class RaceEnv:
             lap_crossings = {}
         rewards = dict.fromkeys(active_before_step, 0.0)
         collision_array = np.asarray(obs_joint["collisions"])
+        if self.relative_lap:
+            aid = self.possible_agents[0]
+            complete = self.relative_lap.advance(infos[aid]["centerline"], self.sim.agents[0], self.timestep)
+            if not collision_array[0] and not infos[aid]["track_limits"]["exceeded"]:
+                if complete:
+                    lap_crossings[aid] = self.lifecycle.record_lap_crossing(aid, step=self._elapsed_steps)
+                elif self.current_time + 1e-9 >= self.relative_lap.timeout:
+                    self.lifecycle.end_task(aid, "timeout", self._elapsed_steps)
         if self.section:
             aid = self.possible_agents[0]
             rewards[aid] = self.section.advance(self, infos[aid], bool(collision_array[0]))
@@ -806,7 +825,7 @@ class RaceEnv:
         *,
         map_data: Optional[Any] = None,
     ) -> None:
-        config = resolve_finish_line_config(self._finish_line_override, metadata)
+        config = None if self.relative_lap else resolve_finish_line_config(self._finish_line_override, metadata)
         try:
             map_hash = file_sha256(self.yaml_path)[:16]
         except OSError:

@@ -1,0 +1,201 @@
+"""Behavioral v1 controls, spawn-relative laps and matched selection panels."""
+
+from collections import Counter
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from application.configuration import validate_experiment_scenario
+from core.scenario import load_and_expand_scenario
+from core.task_builder import create_race_task
+from env.map_schedule import MapScheduler
+from env.rolling import RelativeLap, rolling_pose
+from marl_race.execution.resources import training_cpus
+from metrics.racing_eval import section_means, section_totals
+from training.configuration import CollectionConfig
+from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol
+from training.hooks import CheckpointHook
+from utils.centerline import prepare_centerline_geometry, project_to_centerline
+from wrappers.rewards.composer import RewardComposer
+
+
+def scenario(name, *overrides):
+    return load_and_expand_scenario(
+        f"configs/scenarios/ppo_behavioral_{name}.yaml", overrides=list(overrides)
+    )
+
+
+def test_matched_profiles():
+    configs = [
+        scenario("p0"),
+        scenario("p1"),
+        *(scenario("section", f"environment.section.skill={s}") for s in "ABSTR"),
+    ]
+    for i, cfg in enumerate(configs):
+        validate_experiment_scenario(cfg)
+        env, exp, params = (
+            cfg["environment"],
+            cfg["experiment"],
+            cfg["training_defaults"],
+        )
+        assert cfg["agents"]["car_0"]["observation"] == configs[0]["agents"]["car_0"]["observation"]
+        assert cfg["network"] == configs[0]["network"]
+        assert env["lidar_beams"] == 108 and env["track_preview"] == {
+            "points": 20,
+            "spacing": 0.3,
+        }
+        wheel = env["vehicle_params"]["wheel_actuators"]
+        assert wheel["wheel_speed_max"] * wheel["wheel_radius"] == pytest.approx(9.28)
+        assert params["learning_rate"] == (0.0003 if i < 2 else 0.0001)
+        assert params["lr_schedule"] == "constant" and params["ent_coef"] == 0
+        layout = CollectionConfig.resolve(exp)
+        assert (
+            layout.workers,
+            layout.slots,
+            training_cpus(cfg, layout.workers, layout.envs_per_worker),
+        ) == (24, 192, 30)
+        assert layout.effective_frames(params["frames_per_batch"]) == 6144
+        assert params["n_steps"] == 61440 == 60 * params["batch_size"]
+        assert exp["total_steps"] == (300 if i == 0 else 600 if i == 1 else 20) * 61440
+        assert cfg["evaluation"]["every_steps"] % 61440 == 0
+
+
+def test_local_epochs_subset_and_midpoint(tmp_path, monkeypatch):
+    cfg = scenario("p1")
+    maps = cfg["maps"]
+    assert [len(maps[k]) for k in ("train", "selection", "final_test")] == [364, 92, 89]
+    assert len(set(maps["train"] + maps["selection"] + maps["final_test"])) == 545
+    assert maps["train"] == [b for b in maps["available"] if b in maps["train"]]
+    panel = resolve_evaluation_protocol(cfg, "selection")
+    selected = panel["map_bundles"]
+    assert len(set(selected)) == 24 and set(selected) <= set(maps["selection"])
+    assert Counter(b.split("/")[0] for b in selected) == {
+        "speed": 2,
+        "braking": 2,
+        "sweeper": 2,
+        "hairpin": 2,
+        "chicane": 2,
+        "precision": 2,
+        "sequence": 2,
+        "composite": 2,
+        "round3": 4,
+        "round4": 4,
+    }
+    assert resolve_evaluation_protocol(cfg, "final")["episodes"] == 267
+    assert not evaluation_scenario(cfg, panel)["environment"]["epoch_shuffle"]
+
+    def stream(seed, state=None):
+        scheduler = MapScheduler(cfg["environment"], rng=np.random.default_rng(seed))
+        scheduler.training_stream(seed, state=state)
+        return scheduler
+
+    def draw(scheduler, n):
+        result = []
+        for seed in range(n):
+            scheduler.reseed(np.random.default_rng(seed))
+            result.append(scheduler.select_next_bundle("train"))
+        return result
+
+    scheduler = stream(42)
+    first = draw(scheduler, 364)
+    assert set(first) == set(maps["train"]) and first != draw(stream(43), 364)
+    prefix = draw(scheduler, 23)
+    restored = stream(42, scheduler.training_state())
+    rest = draw(scheduler, 341)
+    assert rest == draw(restored, 341) and set(prefix + rest) == set(first)
+    hook = CheckpointHook(None, tmp_path, configuration=cfg)
+    saved = []
+    monkeypatch.setattr(
+        hook,
+        "_save",
+        lambda path, resumable: saved.append((path.name, hook._environment_steps)),
+    )
+    for i in range(1, 601):
+        hook.on_update({"train/environment_steps": i * 61440, "train/updates": i})
+        hook.on_checkpoint_boundary()
+    assert saved == [("latest.pt", 18432000), ("step_18432000.pt", 18432000)]
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_signed_circuit_and_jump_rejection(direction):
+    lap = RelativeLap(scenario("p0")["environment"]["lap_counting"]["relative"])
+    angles = direction * np.linspace(0, 2 * np.pi, 128, endpoint=False)
+    geometry = prepare_centerline_geometry(np.column_stack((np.cos(angles), np.sin(angles))))
+    lap.length = geometry.total_length
+    tick = lap.length / 40
+    lap.distance, lap.s, lap.speed = 0.0, lap.length - tick / 2, tick / 0.05
+    lap.xy = rolling_pose(geometry, lap.s, 0, 0)[:2]
+    car = SimpleNamespace(body_velocity=(lap.speed, 0.0))
+
+    def move(ds, teleport=False):
+        pose = rolling_pose(geometry, lap.s + ds, 0, 0)
+        projection = project_to_centerline(geometry, pose[:2], pose[2])
+        car.physics_state = pose if teleport or abs(ds) <= 2 * tick else lap.xy
+        return lap.advance({"s": projection.arc_length}, car, 0.05)
+
+    assert not move(tick) and lap.s < tick
+    assert not move(-tick) and lap.distance == pytest.approx(0)
+    assert not move(3.0) and not move(3.0, teleport=True) and lap.distance == pytest.approx(0)
+    assert not any(move(tick) for _ in range(39))
+    assert move(tick * 1.1) and lap.distance == lap.length
+
+
+def test_relative_lap_boundaries():
+    cfg = scenario("p0")
+    task = create_race_task(cfg)
+    try:
+        env = task.env
+        for seed, reason, terminal in [
+            (17, "race_complete", 2),
+            (22, "timeout", -1),
+            (28, "time_limit", 0),
+        ]:
+            task.reset(seed=seed)
+            lap = env.relative_lap
+            assert lap.spawn_s == env._last_centerline_facts["car_0"]["s"]
+            if terminal == 2:
+                lap.distance = lap.length - 0.001
+            elif terminal == -1:
+                lap.timeout = env.timestep
+            else:
+                env.max_steps = 1
+            d = task.step({"car_0": np.zeros(2, np.float32)}).decisions["car_0"]
+            assert d.info["terminal_reason"] == reason
+            assert d.truncated == (terminal == 0) and d.terminated != d.truncated
+            assert d.individual_reward == pytest.approx(
+                d.info["centerline"]["progress_delta"] - 0.00025 * 0.05 + terminal
+            )
+            assert d.info["lap_time_steps"] == (1 if terminal == 2 else None)
+    finally:
+        task.close()
+    for failure in ("boundary_event", "collision_event"):
+        reward = RewardComposer.from_config(cfg["reward"])
+        info = {
+            failure: True,
+            "race_completed": True,
+            "lap_crossed": True,
+            "centerline": {"progress_delta": -0.01},
+        }
+        assert reward.compute({"done": True, "info": info, "timestep": 0.05})[0] == pytest.approx(-2.0100125)
+
+
+def test_multiple_handoff_failures():
+    row = {
+        "exit_s": 1.0,
+        "invalid_spawn_count": 2,
+        "normalized_progress": 1.0,
+        "terminal_reason": "invalid_handoff",
+        "criteria": {"checks": {"speed": False, "minimum_ratio": False, "heading": True}},
+    }
+    totals = section_totals(row)
+    totals.update(section_totals(dict(row, terminal_reason="collision", criteria=None)))
+    summary = section_means(totals)
+    assert summary["handoff_evaluated"] == 1
+    assert summary["handoff_failure_counts"] == {
+        "speed": 1,
+        "minimum_ratio": 1,
+        "maximum_ratio": 0,
+        "heading": 0,
+        "sideslip": 0,
+    }

@@ -1,0 +1,24 @@
+# @package _global_
+defaults:
+- ppo_section_lora
+- /training: behavioral
+- override /execution: single_node_gpu
+- _self_
+paths:
+  pretrained_checkpoint: ${paths.output_root}/ppo-behavioral-v1/P0.pt
+experiment:
+  name: section-${environment.section.skill}-s${experiment.seed}
+  require_p0_pin: true
+  total_steps: 1228800
+algorithm:
+  params:
+    learning_rate: 0.0001
+evaluation:
+  episodes: 64
+  every_steps: 122880
+  selection_strategy: handoff
+checkpoint:
+  every_updates: 2
+environment:
+  section:
+    selection_seed: 10042

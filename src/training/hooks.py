@@ -258,7 +258,8 @@ class EvaluationCheckpointHook(_CheckpointWriter):
                     -duration if duration is not None else -float("inf"))
         if strategy == "clean_progress_time":
             values = (summary["clean_completion_rate"], summary["earned_normalized_progress"])
-            if any(v is None or not np.isfinite(v) or not 0 <= v <= 1 for v in values):
+            if (any(v is None or not np.isfinite(v) or v > 1 for v in values)
+                    or values[0] < 0 or (values[1] < 0 and not summary.get("relative_lap"))):
                 raise ValueError("Invalid completion or earned progress")
             lap = summary.get("successful_lap_time_s")
             valid = lap is not None and np.isfinite(lap) and lap > 0
@@ -409,7 +410,8 @@ class EvaluationCheckpointHook(_CheckpointWriter):
             fields += ("clean_completion_rate", "earned_normalized_progress", "successful_lap_time_s")
         if self._selection_strategy == "handoff":
             fields += ("section_completion_rate", "handoff_success_rate", "normalized_progress",
-                       "successful_traversal_time_s", "terminal_reason_counts", "invalid_spawn_count")
+                       "successful_traversal_time_s", "terminal_reason_counts", "invalid_spawn_count",
+                       "handoff_evaluated", "handoff_failure_counts")
         path = self._evaluation_csv.with_suffix(".tmp") if rebuild else self._evaluation_csv
         header = rebuild or not path.exists()
         with path.open("w" if rebuild else "a", encoding="utf-8", newline="") as stream:

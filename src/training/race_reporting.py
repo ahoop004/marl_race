@@ -295,3 +295,15 @@ def map_metrics(bundles, exposure, races):
         metrics["train/episodes/normalized_progress"] = sum(
             min(1., max(0., r["net_progress_laps"])) for r in races) / len(races)
     return metrics
+
+
+def group_map_metrics(exposure):
+    """Balanced-map paths start with the map family. Count assignments once per reset."""
+    metrics = Counter()
+    for (bundle, field), value in exposure.items():
+        if field in ("steps", "episodes"):
+            group = bundle.split("/", 1)[0]
+            metrics[f"train/map/{group}/{field}"] += value
+            if field == "episodes" and value:
+                metrics["train/map/unique"] += 1
+    return metrics

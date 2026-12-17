@@ -273,13 +273,18 @@ def evaluation_summaries(episodes, *, selection=False, clean_laps=None, **option
                 row.pop(key, None)
             if options.get("focal_agent_id") is not None:
                 row["strict_clean_finish_count"] = sum(r["strict_clean_finish"] for r in records)
-        if clean_laps:
+        relative = any(a.relative_lap for a in facts[0].agents.values())
+        if clean_laps or relative:
             successes = [r for r in records if r["strict_clean_finish"]]
             times = [t for r in successes for a in r["agents"].values() for t in a["valid_lap_times_s"]]
             progress = [r["mean_net_progress_laps"] for r in records]
-            row.update(clean_completion_rate=len(successes) / len(rows),
-                       earned_normalized_progress=(sum(min(1., max(0., x / clean_laps)) for x in progress)
-                                                   / len(rows) if None not in progress else None),
+            if relative:
+                earned = row["mean_net_progress"]
+                row.update(relative_lap=True, normalized_progress=earned)
+            else:
+                earned = (sum(min(1., max(0., x / clean_laps)) for x in progress) / len(rows)
+                          if None not in progress else None)
+            row.update(clean_completion_rate=len(successes) / len(rows), earned_normalized_progress=earned,
                        successful_lap_time_s=sum(times) / len(times) if times else None)
         return row
 

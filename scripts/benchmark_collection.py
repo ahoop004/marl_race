@@ -106,6 +106,7 @@ def training_command(args, frames, destination, mask=None, *, backend="process",
                  *(f"algorithm.params.{key}={workload[key]}" for key in ("n_steps", "batch_size", "n_epochs")),
                  f"execution.params.device={args.learner_device}",
                  f"execution.params.collection_device={collection_device}", "evaluation.enabled=false",
+                 *args.config.get("overrides", []),
                  "++experiment.measure_services=true", "++logging.telemetry=true",
                  f"++experiment.measure_stages={str(getattr(args, 'profile', False)).lower()}",
                  f"++experiment.measure_cuda_sync={str(getattr(args, 'profile', False)).lower()}",
@@ -219,7 +220,8 @@ def matrix_candidates(args, masks):
         return [(args.workers, args.envs_per_worker, args.frames_per_batch, name, None,
                  args.collection_backend, args.collection_device) for name in config["compilation"]]
     if args.matrix == "layouts":
-        layouts = args.layout or [parse_layout(item) for item in config["algorithms"][args.algorithm]["layouts"]]
+        defaults = config["algorithms"][args.algorithm].get("layouts", config.get("layouts", []))
+        layouts = args.layout or [parse_layout(item) for item in defaults]
         return [(workers, envs, size, "inherited", None, "process", "cpu")
                 for workers, envs, size in dict.fromkeys(layouts)]
     frames = config["batches"] if args.matrix == "batches" else (args.frames_per_batch,)
@@ -237,7 +239,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--matrix", choices=("layouts", "batches", "affinity", "inference", "compilation", "devices"), required=True)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
-    parser.add_argument("--algorithm", choices=("ppo", "mappo"), default="ppo")
+    parser.add_argument("--algorithm", default="ppo", help="Workload key from the matrix configuration")
     for key in ("workers", "envs-per-worker", "frames-per-batch", "total-steps", "repetitions",
                 "torch-threads", "compile-warmup-updates", "seed"):
         parser.add_argument(f"--{key}", type=int)
@@ -257,6 +259,8 @@ def main():
                         help="Enable detailed inference/transfer timing; use separate runs for throughput")
     args = parser.parse_args()
     args.config = json.loads(args.config.read_text())
+    if args.algorithm not in args.config["algorithms"]:
+        parser.error("Unknown workload in collection matrix")
     for key, value in args.config["defaults"].items():
         if getattr(args, key) is None:
             setattr(args, key, value)

@@ -1,0 +1,24 @@
+# @package _global_
+defaults:
+- /config
+- /wandb
+- /training: behavioral
+- override /execution: single_node_gpu
+- override /reward: clean_progress
+- _self_
+experiment:
+  name: P0-s${experiment.seed}
+environment:
+  lap_counting:
+    require_finish_line: false
+    relative:
+      attempts: 32
+      lateral_fraction: 0.2
+      heading_deg: 5.0
+      speed: 2.0
+      minimum_s: 30
+      timeout_speed: 1.75
+reward:
+  reward:
+    progress_delta_bonus: {max_delta: null}
+    terminal_outcome: {task_timeout: true}

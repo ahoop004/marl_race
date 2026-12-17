@@ -146,6 +146,9 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     collection = CollectionConfig.resolve(exp_cfg, distributed)
     initial_checkpoint, resume_path, resume_payload, backbone = _resolve_sources(
         scenario, args, trainable_ids, collection, total_steps, training_episodes)
+    if exp_cfg.get("require_p0_pin"):
+        from application.behavioral import verify_p0
+        p0_sha = verify_p0(scenario["adaptation"]["checkpoint"], scenario)
     rl_agent_id = trainable_ids[0]
     algorithm = select_algorithm(scenario, trainable_ids)
     continual_enabled = bool(scenario.get("continual"))
@@ -162,6 +165,12 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     output_dir = args.output_dir or (str(resume_path.parent) if resume_path else None) or os.path.join(
         scenario.get("paths", {}).get("output_root", "outputs"), exp_cfg.get("name", "unnamed"), run_id
     )
+    extension = exp_cfg.get("extend_from") and not resume_payload
+    if extension:
+        from application.behavioral import extend_p1
+        if initial_checkpoint or not exp_cfg.get("group_map_metrics"):
+            raise ValueError("P1 extension cannot be combined with transfer")
+        resume_payload = extend_p1(scenario, output_dir)
     set_run_id_env(run_id)
 
     # Loggers
@@ -169,7 +178,7 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     wandb_cfg = scenario.get("wandb", {})
     wandb_enabled = (primary and logging_policy.enabled and wandb_cfg.get("enabled", False)
                      and wandb_cfg.get("mode") != "disabled")
-    wandb_logger = (_open_dashboard(scenario, algorithm, run_id, resume_payload, console, resources)
+    wandb_logger = (_open_dashboard(scenario, algorithm, run_id, None if extension else resume_payload, console, resources)
                     if wandb_enabled else None)
     render = bool(env_cfg.get("render", False))
     seed_process(exp_cfg.get("seed"))
@@ -233,7 +242,7 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     recovery_state = None
     if resume_payload:
         recovery_state, _ = learner.resume_training(resume_payload)
-        console.print_info(f"Restoring worker state from {resume_path}" if restore_workers else
+        console.print_info(f"Restoring worker state from {resume_path or exp_cfg.get('extend_from')}" if restore_workers else
                            f"Recovering from {resume_path}; partial episode discarded, environment schedules restart at the training seed.")
     elif initial_checkpoint is not None:
         learner.initialize_from_checkpoint(initial_checkpoint, scope=scenario["adaptation"]["load_scope"],
@@ -244,6 +253,9 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
         learner.initialize_from_checkpoint(pretrained_actor_path, scope=scenario["adaptation"]["load_scope"],
             observation_extension=params.get("pretrained_actor_observation_extension"))
         console.print_info(f"Initialized MAPPO actors from checkpoint: {pretrained_actor_path}")
+    if exp_cfg.get("require_p0_pin") and (learner.source_checkpoint["sha256"] != p0_sha
+                                          or getattr(learner, "adapter_warm_start", None)):
+        raise ValueError("Specialist requires the pinned P0 source")
     if backbone is not None:
         if (learner.source_checkpoint or {}).get("sha256") != backbone["_identity"]["sha256"]:
             raise ValueError("Learner source differs from the transfer checkpoint")

@@ -95,10 +95,12 @@ class RaceLifecycle:
             )
         return False
 
-    def end_section(self, agent_id, reason, step):
+    def end_task(self, agent_id, reason, step):
         status = (AgentRaceStatus.CRASHED if reason in ("collision", "track_boundary")
                   else AgentRaceStatus.TASK_COMPLETE)
         self._transition(agent_id, status, TerminalReason(reason), step=step)
+
+    end_section = end_task
 
     def record_collision(self, agent_id: str, *, step: int) -> bool:
         return self._transition(

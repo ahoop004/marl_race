@@ -1,0 +1,28 @@
+# @package _global_
+defaults:
+- recoverable_ppo
+- _self_
+experiment:
+  total_steps: 18432000
+environment:
+  max_speed: 9.28
+  max_steps: 8000  # external safety cap, independent of the task deadline
+algorithm:
+  params:
+    ent_coef: 0.0
+    target_kl: null
+evaluation:
+  episodes: 10
+  every_steps: 614400
+  selection_strategy: clean_progress_time
+checkpoint:
+  every_updates: 10
+  milestones: []
+diagnostics: {transfer_metrics: false, characteristics: false, training_aggregates: false}
+logging: {episodes: false, physics_episodes: false}
+launch:
+  wandb_group: ${wandb.group}
+wandb:
+  group: ppo-behavioral-v1
+  logging:
+    groups: {reward_components: false}

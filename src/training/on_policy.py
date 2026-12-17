@@ -549,7 +549,11 @@ class OnPolicyTrainer(TrainingProfile):
                     from training.race_reporting import map_metrics
                     policy = self.reports.logging
                     if policy is None or policy.aggregate:
-                        updated.update(map_metrics(self.scenario["maps"]["train"], self.exposure, self.finished_races))
+                        if self.scenario["experiment"].get("group_map_metrics"):
+                            from training.race_reporting import group_map_metrics
+                            updated.update(group_map_metrics(self.exposure))
+                        elif not self.scenario["environment"].get("section"):
+                            updated.update(map_metrics(self.scenario["maps"]["train"], self.exposure, self.finished_races))
                     self.finished_races.clear()
                 self._updates += 1
                 self._optimizer_steps += int(updated["train/optimizer_steps"])
