@@ -46,6 +46,8 @@ def execution(before, result, aid, index, progress, collision):
 def count_step(counts, feature, progress, collision):
     counts['ll'] += 1
     counts['progress'] += progress
+    if feature is None:
+        return
     counts['steps', feature] += 1
     counts['progress', feature] += progress
     counts['collisions', feature] += int(collision)
@@ -80,6 +82,8 @@ def count_macro(counts, skill, previous, requested, k, progress, exposure, coeff
             counts['change'] += change
     # K is conditioned on entry state. Execution and coefficient exposure
     # follow the actual pre-action feature on every step of the macro.
+    if not exposure:
+        return
     start = next(iter(exposure))
     counts['starts', start] += 1
     counts['duration', start] += k
@@ -91,31 +95,43 @@ def count_macro(counts, skill, previous, requested, k, progress, exposure, coeff
             counts['abs', feature] += abs(c) * steps
 
 
-def summarize(counts, manifest=(), layers=()):
+def summarize(counts, manifest=(), layers=(), *, groups=None, dominant=False):
+    def enabled(group):
+        return groups is None or group in groups
+
     hl, ll, transitions, distance = (counts[key] for key in ('hl', 'll', 'transitions', 'progress'))
     result = dict(ll_decisions=ll, forward_progress_m=distance)
     composition = 'sum' in counts
+    dominant = dominant or composition
     if hl:
-        result.update(early_macro_fraction=counts['early']/hl, hl_decisions=hl, mean_requested_k=counts['requested']/hl, mean_executed_k=ll/hl,
-                      switches=counts['switches'], switch_frequency=counts['switches']/max(1, transitions))
-        if distance:
-            result.update(decisions_per_km=1000*hl/distance, switches_per_100m=100*counts['switches']/distance, decisions_per_100m=100*hl/distance)
-        if counts['entropy_samples']:
-            result['policy_entropy'] = counts['entropy']/counts['entropy_samples']
-        for key, value in counts.items():
-            if isinstance(key, tuple) and key[0] in ('requested', 'executed'):
-                result[f'{key[0]}_k/{key[1]}'] = value
-        fractions = [counts['choices', i]/hl for i in range(len(manifest))]
-        choice = 'dominant' if composition else 'selection'
-        result[choice + '_entropy'] = -sum(p*log(p) for p in fractions if p)
-        for i, entry in enumerate(manifest):
-            prefix = f"{choice}/{entry['name']}/"
-            result[prefix+'count'] = counts['choices', i]
-            result[prefix+'fraction'] = fractions[i]
-            result[prefix+'execution_fraction'] = counts['steps', i]/ll
+        result['hl_decisions'] = hl
+        if enabled('duration'):
+            result.update(early_macro_fraction=counts['early']/hl, mean_requested_k=counts['requested']/hl,
+                          mean_executed_k=ll/hl)
             if distance:
-                result[prefix+'distance_fraction'] = counts['distance', i]/distance
-        if composition:
+                result.update(decisions_per_km=1000*hl/distance, decisions_per_100m=100*hl/distance)
+            for key, value in counts.items():
+                if isinstance(key, tuple) and key[0] in ('requested', 'executed'):
+                    result[f'{key[0]}_k/{key[1]}'] = value
+        if enabled('switches'):
+            result.update(switches=counts['switches'], switch_frequency=counts['switches']/max(1, transitions))
+            if distance:
+                result['switches_per_100m'] = 100*counts['switches']/distance
+        choice = 'dominant' if dominant else 'selection'
+        if enabled('routing_entropy'):
+            if counts['entropy_samples']:
+                result['policy_entropy'] = counts['entropy']/counts['entropy_samples']
+            fractions = [counts['choices', i]/hl for i in range(len(manifest))]
+            result[choice + '_entropy'] = -sum(p*log(p) for p in fractions if p)
+        if enabled('specialists'):
+            for i, entry in enumerate(manifest):
+                prefix = f"{choice}/{entry['name']}/"
+                result[prefix+'count'] = counts['choices', i]
+                result[prefix+'fraction'] = counts['choices', i]/hl
+                result[prefix+'execution_fraction'] = counts['steps', i]/ll
+                if distance:
+                    result[prefix+'distance_fraction'] = counts['distance', i]/distance
+        if composition and enabled('composition'):
             for j, layer in enumerate(layers or (None,)):
                 prefix = f'layer/{layer}/' if layers else ''
                 if transitions:
@@ -133,6 +149,8 @@ def summarize(counts, manifest=(), layers=()):
                         result[name+'active_distance_fraction'] = float(np.atleast_2d(counts['active_distance'])[j, i])/distance
                     if layers:
                         result[name+'dominant_fraction'] = float(counts['dominance'][j,i])/hl
+    if not enabled('geometry'):
+        return result
     for feature in FEATURES:
         steps = counts['steps', feature]
         prefix = 'feature/' + feature + '/'
@@ -140,14 +158,15 @@ def summarize(counts, manifest=(), layers=()):
         result[prefix+'exposure_fraction'] = steps/max(1, ll)
         result[prefix+'collisions'] = counts['collisions', feature]
         result[prefix+'progress_m'] = counts['progress', feature]
-        if counts['starts', feature]:
+        if enabled('duration') and counts['starts', feature]:
             result[prefix+'mean_k'] = counts['duration', feature]/counts['starts', feature]
         if not steps:
             continue
         for i, entry in enumerate(manifest):
             name = prefix + entry['name'] + '/'
-            result[name+('dominant_fraction' if composition else 'execution_fraction')] = counts['use', feature, i]/steps
-            if composition:
+            if enabled('specialists'):
+                result[name+('dominant_fraction' if dominant else 'execution_fraction')] = counts['use', feature, i]/steps
+            if composition and enabled('composition'):
                 result[name+'active_fraction'] = float(counts['active', feature][i])/steps
                 for key, label in (('sum', 'mean'), ('abs', 'mean_abs')):
                     values = np.atleast_2d(counts[key, feature])[:, i]

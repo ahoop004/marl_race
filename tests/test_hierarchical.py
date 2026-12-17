@@ -21,7 +21,7 @@ def test_real_bank_parity_and_routing(bank, monkeypatch):
     expected = torch.cat([a.get_action(obs[i:i+1], deterministic=True)[0] for i, a in enumerate(bank.actors)])
     assert torch.equal(bank(obs, ids), expected)
     before = {k: v.clone() for k, v in bank.state_dict().items()}
-    monkeypatch.setattr('hierarchical.bank.read_checkpoint', lambda *a: pytest.fail('step-time checkpoint I/O'))
+    monkeypatch.setattr('hierarchical.bank.read_inference', lambda *a, **kw: pytest.fail('step-time checkpoint I/O'))
     for _ in range(5):
         bank(obs, ids.roll(1))
     assert all(torch.equal(v, before[k]) for k, v in bank.state_dict().items())
@@ -32,14 +32,36 @@ def test_real_bank_parity_and_routing(bank, monkeypatch):
 
 def test_changed_base_rejected(bank, monkeypatch):
     original = read_checkpoint
-    def changed(path):
+    def changed(path, **kwargs):
         c = original(path)
         if c['metadata']['adaptation']['lora']:
             c['metadata']['adaptation']['source_checkpoint']['sha256'] = '0' * 64
         return c
-    monkeypatch.setattr('hierarchical.bank.read_checkpoint', changed)
+    monkeypatch.setattr('hierarchical.bank.read_inference', changed)
     with pytest.raises(ValueError, match='source hash'):
         AdapterBank({'skills': [{k: v for k, v in e.items() if k != 'sha256'} for e in bank.manifest]})
+
+
+def test_bank_reuses_referenced_base_and_adapter_only_exports(bank, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from agents.common.inference import export_inference
+    from utils.artifacts import file_sha256
+
+    base = PROJECT_ROOT / bank.manifest[0]["checkpoint"]
+    skills = []
+    for index, skill in enumerate(bank.manifest[:2]):
+        output = tmp_path / f"skill_{index}.pt"
+        if index:
+            export_inference(PROJECT_ROOT / skill["checkpoint"], output, kind="adapter", backbone=base)
+        else:
+            export_inference(base, output, kind="reference")
+        skills.append({**skill, "checkpoint": str(output), "sha256": file_sha256(output)})
+    reader = Mock(wraps=read_checkpoint)
+    monkeypatch.setattr("agents.common.inference.read_checkpoint", reader)
+    exported = AdapterBank({"skills": skills})
+    reader.assert_called_once_with(base.resolve(), expected_sha256=bank.manifest[0]["sha256"])
+    inputs = torch.randn(2, bank.obs_dim, generator=torch.Generator().manual_seed(14))
+    assert torch.equal(exported(inputs, torch.arange(2)), bank(inputs, torch.arange(2)))
 
 
 def test_residual_bank_materializes_only_base_and_preserves_one_hot_actions(bank, monkeypatch):
@@ -2004,3 +2026,59 @@ def test_extended_preview_contract_and_invalid_scales(bank):
         assert np.isfinite(initial.observations['car_0']).all()
     finally:
         task.close()
+
+
+@pytest.mark.parametrize('distribution', ['logistic_normal', 'dirichlet'])
+def test_training_diagnostics_leave_macro_actions_rewards_and_updates_unchanged(distribution, monkeypatch):
+    from core.scenario import load_and_expand_scenario
+    from core.task_builder import create_race_task
+    from adapters.native_torchrl import NativeRaceTorchRLEnv
+    from loggers.metric_policy import TrainingLogPolicy
+    from training.algorithms import create_learner, learner_params
+    from training.on_policy import OnPolicyTrainer
+    from training.runtime import preserve_random_state, seed_process
+    from utils.torch_io import validate_checkpoint_compatibility
+
+    config = load_and_expand_scenario('scenarios/ppo_hierarchical_composition.yaml', overrides=[
+        f'composition_distribution={distribution}', '++hierarchical.composition.granularity=layerwise',
+        'environment.max_steps=7', 'wandb.enabled=false'])
+    config['hierarchical']['regularization'] = dict(temporal_cost=.01, sparsity_cost=.02, magnitude_cost=.03)
+    config['diagnostics'].update(training_aggregates=False, characteristics=True)
+
+    def run(profile):
+        config['logging']['profile'] = profile
+        seed_process(17)
+        task = create_race_task(config)
+        env = NativeRaceTorchRLEnv(task)
+        try:
+            params = dict(learner_params(config, task.spec, 'ppo'), device='cpu', n_steps=4,
+                          frames_per_batch=4, batch_size=4, n_epochs=1)
+            agent = create_learner('ppo', task.spec, params)
+            policy = TrainingLogPolicy(config)
+            OnPolicyTrainer(task, agent, logging_policy=policy)
+            with torch.no_grad():
+                batch = env.rollout(4, agent.collection_policy, break_when_any_done=False)
+            metrics = agent.update(batch)
+            if profile != 'detailed':
+                assert not hasattr(task, 'composition_outer') and not task.dwell_times
+                assert not any(key.startswith('train/composition/') for key in metrics)
+            else:
+                assert 'train/composition/layer/0/mean/straight' in metrics
+            assert ('train/policy_loss' in metrics) == (profile != 'off')
+            return dict(observation=batch['agents', 'observation'], action=batch['raw_action'],
+                        reward=batch['next', 'agents', 'reward'], actor=agent.actor.state_dict(),
+                        critic=agent.critic.state_dict(), optimizer=agent.optimizer.state_dict(),
+                        rng=torch.random.get_rng_state())
+        finally:
+            env.close()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('unused training diagnostic was collected')
+
+    with preserve_random_state():
+        reference = run('detailed')
+        monkeypatch.setattr('hierarchical.task.HierarchicalTask._composition_statistics', unexpected)
+        monkeypatch.setattr('hierarchical.task.for_environment', unexpected)
+        validate_checkpoint_compatibility(run('standard'), reference)
+        monkeypatch.setattr('agents.torchrl_updates.mean_update_metrics', unexpected)
+        validate_checkpoint_compatibility(run('off'), reference)

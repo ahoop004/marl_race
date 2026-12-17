@@ -98,12 +98,15 @@ def _run_evaluation(
 
     focal_agent_id = trainable_ids[0]
     focal_cfg = agent_configs[focal_agent_id]
-    from agents.common.checkpoints import read_checkpoint, evaluation_routing
+    from agents.common.checkpoints import evaluation_routing
+    from agents.common.inference import read_inference
 
-    checkpoint_hash = checkpoint_steps = stored_provenance = training_seed = None
+    checkpoint_hash = checkpoint_steps = stored_provenance = training_seed = export = None
     trained_reward = None
     if checkpoint_path is not None:
-        checkpoint_payload = read_checkpoint(checkpoint_path)
+        checkpoint_payload = read_inference(checkpoint_path)
+        if "kind" in checkpoint_payload:
+            export = {k: checkpoint_payload[k] for k in ("kind", "source", "backbone") if k in checkpoint_payload}
         checkpoint_hash = checkpoint_payload["_identity"]["sha256"]
         metadata = checkpoint_payload["metadata"]
         checkpoint_steps = metadata["progress"].get("environment_steps")
@@ -375,6 +378,7 @@ def _run_evaluation(
     report = {
         "checkpoint": str(checkpoint_path.resolve()) if checkpoint_path is not None else None,
         "checkpoint_sha256": checkpoint_hash,
+        **({"inference_export": export} if export else {}),
         "checkpoint_provenance": stored_provenance,
         "actor_identity": actor_identity,
         "provenance_mismatches": mismatches,

@@ -219,7 +219,7 @@ def test_collection_devices_sync_batches_and_checkpoint_loading(
     inference_handles = []
     if collection_backend == "centralized":
         import weakref
-        import training.on_policy as pipeline
+        import training.collection as pipeline
         from utils.torch_io import resolve_device
         expected_inference = resolve_device([collection_device])
         if expected_inference.type == "cuda" and expected_inference.index is None:
@@ -530,7 +530,9 @@ def test_process_rollouts_preserve_races_masks_and_fixed_only_endpoints(single_c
         assert profile.boundary_calls["initialization"].get("sampled_inactive_filtering", 0) == detail_samples
 
 
-def test_worker_batch_reports_preserve_reset_order_and_packet_lifetime(monkeypatch):
+@pytest.mark.parametrize("profiled", [False, True])
+def test_worker_batch_reports_preserve_reset_order_and_packet_lifetime(monkeypatch, profiled):
+    from training.on_policy import OnPolicyTrainer
     from dataclasses import asdict, is_dataclass
     import numpy as np
     from torchrl.envs import step_mdp
@@ -544,12 +546,14 @@ def test_worker_batch_reports_preserve_reset_order_and_packet_lifetime(monkeypat
     envs = [NativeRaceTorchRLEnv(team_task(retirements), reward_mode="team_shared",
                                environment_id=0, batch_reports=buffered) for buffered in (False, True)]
     reporters = []
+    profiling = dict(measure_stages=True, measure_mpc=True, measure_hybrid=True) if profiled else None
+    monkeypatch.setattr(OnPolicyTrainer, "__init__", lambda *args, **kwargs: pytest.fail("worker built trainer"))
     for env in envs:
         reports = collection._WorkerReports(
             env, algorithm="mappo", run_id="reports", worker=0, workers=2, episode_offset=0,
             agent_options=dict(reward_mode="team_shared", team_reward_reduction="mean",
                                team_return_mode="joint", critic_mode="shared_team"),
-            transitions=True, focal_id="car_0")
+            transitions=True, focal_id="car_0", profiling=profiling if env.batch_reports else None)
         reports.worker_id = 0
         env.on_reset, env.on_physics_step, env.on_decision = reports.reports.reset, reports.reports.physics, reports.decision
         reporters.append(reports)
@@ -577,6 +581,14 @@ def test_worker_batch_reports_preserve_reset_order_and_packet_lifetime(monkeypat
             batch = TensorDict({}, [frames])
             collection.post_collect_profile(batch)
             packet = batch[0]["worker_profile"]
+            if profiled:
+                profile = reporters[1].profiler
+                assert not hasattr(profile, "agent")
+                assert packet["stage_calls"]["steady"]["environment_adapter"] == frames
+                assert not any(profile.stage_calls.values()) and not any(profile.stage_seconds.values())
+                assert not profile.mpc_totals and not profile.hybrid_totals
+                assert profile.mpc_environment_decisions == profile.hybrid_environment_decisions == {
+                    "steady": reporters[1].trainer._environment_steps}
             np.testing.assert_equal(comparable(legacy), comparable(packet["race_events"][0]))
             expected.append(comparable(legacy))
             packets.append(packet)
@@ -720,7 +732,7 @@ def test_stage_timers_are_exclusive_and_optional(monkeypatch):
 def test_attribution_boundaries_are_optional_inclusive_and_phase_scoped(monkeypatch):
     training, _ = trainer(Capture(False))
     monkeypatch.setattr("training.on_policy.time.perf_counter", lambda: pytest.fail("disabled clock"))
-    monkeypatch.setattr("training.on_policy.tensor_payload", lambda *a, **k: pytest.fail("disabled payload scan"))
+    monkeypatch.setattr("training.profiling.tensor_payload", lambda *a, **k: pytest.fail("disabled payload scan"))
     with training.measure_boundary("outer"):
         training.record_payload("retained", None)
         training.record_workload("fragment_count")
@@ -877,9 +889,42 @@ def test_rollout_group_limits_and_layout_fallback_preserve_order():
     assert [len(group) for group in rollout_groups(policy, nested)] == [1, 1]
 
 
-def test_parent_attribution_with_reused_collector_batch(monkeypatch):
+@pytest.mark.parametrize("failure", ["initialize", "shutdown"])
+def test_collector_failure_closes_environments_and_restores_parent_threads(monkeypatch, failure):
+    from training import collection
+
+    training, _ = trainer(Capture(False))
+    training.centralized_collection = training.process_collection = True
+    training.scenario = {"experiment": {"seed": 42}}
+    initial_threads = torch.get_num_threads()
+    closed = []
+    parallel = SimpleNamespace(is_closed=False, close=lambda: closed.append("parallel"))
+
+    def start_parallel(*args, **kwargs):
+        torch.set_num_threads(initial_threads + 1)
+        return parallel
+
+    def fail(*args, **kwargs):
+        raise RuntimeError(failure)
+
+    monkeypatch.setattr(collection, "ParallelEnv", start_parallel)
+    monkeypatch.setattr(collection, "TransformedEnv", lambda env: env)
+    monkeypatch.setattr(collection, "Collector", fail if failure == "initialize" else
+                        lambda *args, **kwargs: SimpleNamespace(shutdown=fail))
+    try:
+        with pytest.raises(RuntimeError, match=failure):
+            with collection.CollectorSession(training).open() as session:
+                session.start()
+        assert closed == ["parallel"] and training.env.is_closed
+        assert torch.get_num_threads() == initial_threads
+    finally:
+        torch.set_num_threads(initial_threads)
+
+
+@pytest.mark.parametrize("target", [16, 24], ids=["ordinary", "partial"])
+def test_parent_attribution_with_reused_collector_batch(monkeypatch, target):
     """Exercise the parent handoff without processes or a physics benchmark."""
-    training, _ = trainer(Capture(False), n_steps=16, n_epochs=1, batch_size=4, frames_per_batch=8)
+    training, _ = trainer(Capture(False), n_steps=target, n_epochs=1, batch_size=4, frames_per_batch=8)
     training.parallel_envs = training.envs_per_worker = 2
     training.total_envs, training.process_collection = 4, True
     training.scenario = {"experiment": {"seed": 42}}
@@ -914,12 +959,13 @@ def test_parent_attribution_with_reused_collector_batch(monkeypatch):
     seen = []
     handle = training.agent.gae.register_forward_pre_hook(
         lambda m, a: seen.append(a[0]["observation"].flatten().tolist()))
-    monkeypatch.setattr("training.on_policy.Collector", ReusedCollector)
+    monkeypatch.setattr("training.collection.Collector", ReusedCollector)
     try:
-        training.train(total_steps=16)
+        training.train(total_steps=target)
     finally:
         handle.remove()
     assert seen == [[0, 1, 10, 11] * 4]
+    assert training.checkpoint_ready and training._pending_learning_steps == 0
     counts = training.workload_counts["warmup"]
     assert counts["fragment_count"] == counts["reporting_streams"] == 8
     assert counts["trajectory_count"] == 4 and counts["trajectory_rows"] == 16

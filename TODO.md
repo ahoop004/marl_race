@@ -6,10 +6,11 @@ Mark items complete when their checks pass.
 
 ## Scope and order
 
-Start with the [local baseline](#measure-current-costs) in Phase 4. Then
-simplify training logs and checkpoint writes, separate selection from final
-evaluation in Phase 5, and move optional analysis offline in Phase 6. Apply
-Phase 7 checks as each change lands. Record the plan and results here.
+Simplify training logs and checkpoint writes in Phase 4, separate selection
+from final evaluation in Phase 5, and move optional analysis offline in Phase 6.
+Run focused correctness checks as each change lands. Defer performance
+measurements to Phase 7 and use `8823ca1` as the pre-refactor reference if
+quantifying savings. Record the plan and results here.
 
 - Use small local fixtures and read-only samples of existing results. Do not
   submit HPC jobs, run large training experiments or start a new campaign.
@@ -100,6 +101,75 @@ Phase 3 removed 744 Python lines across `src/` and `scripts/` relative to
   fixtures for Slurm resources, preflight reports, job dependencies, timing
   and Git status. Slurm commands were simulated locally.
 
+## Third pass
+
+Phase 4 started with [training log profiles](README.md#training-logs). The
+first slice adds 168 Python lines in `src/` and 122 in `tests/` relative to
+`8823ca1`. No throughput, memory or storage comparison was run.
+
+- Across focused runs, 639 distinct tests passed and five needed a second GPU.
+  Short seeded PPO runs produced identical model, optimizer, scheduler, RNG
+  and progress state across all profiles and logging off.
+- CPU 2v2 MAPPO runs with process and centralized collection each finished
+  six races over three updates. At a two-update interval, the two rows covered
+  four and two races. Standard mode wrote no individual episode files.
+  Two-rank PPO and MAPPO checks covered one writer and checkpoint recovery.
+- CSV, console and a test W&B logger received the same interval record.
+  The follow-up checks below cover collection, external logging and recovery.
+
+The [output inventory](reports/training_outputs.md) traces all four paths.
+All 71 focused checks passed. A short CPU PPO fixture stopped at step four,
+resumed to eight and wrote two updates covering two races each. The async
+winner matched the journal at update two with seeds 10042–10043. A standalone
+final run loaded that winner by directory, verified its hash and reported
+20 races with seeds 20042–20061. The two-step horizon checks data flow only.
+
+The next 114 focused logging, routing, hierarchy and adaptation checks passed.
+An interrupted interval restored the update and episode counters without
+replaying buffered samples. The next record reached CSV, console and a mock
+offline W&B client once. Two-slot Unified CPU runs matched the earlier model,
+optimizer, scheduler, RNG, worker streams, exposure and progress in standard,
+detailed and off modes and after a stop halfway through training. Both
+two-rank collector backends and a short V2 recovery run passed. No uploads
+or performance measurements were made.
+
+Logging hooks now live in `loggers/training.py`. The original imports and
+serialized recovery and selection hook names remain available. Unified kept
+its default preemption cadence. Both uninterrupted and resumed fixtures
+wrote latest at updates zero, one and two, with no redundant exit write.
+Queue and curriculum changes can still save at the same update. A distributed
+test exposed a stale summary on the second rank. Both backends passed after
+adding a final writer synchronization. The rerun passed 39 tests with one
+CUDA-only skip.
+
+The checkpoint, LoRA, bank and evaluation run passed 163 tests.
+The PPO actor export and verified reference each reproduced the original
+20 final race records apart from the checked file hash. MAPPO checks covered
+shared and independent actors, shared and per-agent LoRA, expanded inputs,
+and missing or modified dependencies. A bank using a reference and an
+adapter loaded its backbone once and reproduced the original actions.
+
+The trainer comparison against `8823ca1` matched 57 performance keys with
+profiling off and 890 with it on. The nine-step CPU fixture matched actions,
+actor, critic, optimizer, RNG and progress. MPC and hybrid instrumentation
+both counted four warmup and five steady decisions. The collector and learner
+run passed 177 tests with 37 CUDA skips. Separate checks verified worker
+counter resets, cleanup on startup and shutdown failures, thread restoration
+and identical reconstruction for full and partial updates.
+
+A short LoRA transfer stopped after the first four-step task and resumed
+through all five. Its source digest, optimizer progress and final checkpoint
+matched the curriculum state. A profiled Unified run and a resumed run both
+matched the earlier two-slot fixture. Test totals above are per run and
+overlap.
+
+The final two disjoint checks passed 222 tests with 12 CUDA skips, including
+both distributed backends, asynchronous selection and V2 recovery in a new
+attempt. Relative to `8823ca1`, Phase 4 adds 740 Python lines in `src/`
+and 569 in `tests/`, with no net change in `scripts/`. The current totals
+are 39,918 source, 17,363 test and 9,216 script lines. Performance comparisons
+remain scheduled for Phase 7.
+
 ## 1. Correct training and evaluation
 
 - [x] Reproduce the asynchronous PPO budget bug with three training episodes
@@ -157,52 +227,46 @@ Phase 3 removed 744 Python lines across `src/` and `scripts/` relative to
 
 ## 4. Simplify the trainer, logging and checkpoints
 
-### Measure current costs
+### Review logging and evaluation paths
 
 The previous campaign suggests where to look first. Its evaluation histories
 occupied about 1,415 MB, or 42 MB with aggregate records alone. Two overlapping
 analysis directories contributed to about 721 MB of reports. Standalone
 segments accounted for 39,772 of 51,972 trials. Comparing all 61 policies
-produced 1,830 pairs per metric. Treat these as historical estimates and
-measure the local baseline separately.
+produced 1,830 pairs per metric. Treat these as historical estimates.
 
-- [ ] Trace one update, selection, recovery save and final evaluation from
+- [x] Trace one update, selection, recovery save and final evaluation from
   producers to files and readers. Inventory duplicate outputs, required fields,
   retention and write frequency. Include `training/hooks.py`, `loggers/`,
   `training/selection.py`, `hierarchical/` and `unified_v2/`.
-- [ ] Record the metrics listed in Phase 7 with small seeded runs. Profile repeated
-  reductions, device transfers and synchronization, tensor/NumPy/Python
-  conversions, deep copies, serialization, growing histories, metadata reads,
-  small files, flushes and duplicate writes across workers. Rank costs and
-  record a short implementation order before structural edits.
 
 ### Logging and metrics
 
-- [ ] Resolve one logging profile through existing Hydra and CLI settings.
+- [x] Resolve one logging profile through existing Hydra and CLI settings.
   Extend `loggers/metric_policy.py` beyond dashboard filtering. Support minimal
   for sweeps, standard by default, detailed for selected analysis and debug for
   troubleshooting. Allow independent group overrides and logging off. Preserve
   existing `wandb.logging` options, explicit overrides and frozen profiles.
-- [ ] Gate collection in `RaceTrainingReports`, worker reports and hooks before
+- [x] Gate collection in `RaceTrainingReports`, worker reports and hooks before
   building records or moving tensors to the CPU. By default skip individual
   episode, step and environment histories, reward breakdowns, observation
   vectors, activations, physics histories, detailed worker telemetry, coefficient
   histories, covariance, coactivation and geometry diagnostics. Keep facts
   required by learning, stopping, evaluation gates and recovery.
-- [ ] Share metric definitions in `metrics/`. Stream counts, sums and valid
+- [x] Share metric definitions in `metrics/`. Stream counts, sums and valid
   denominators across slots, workers and ranks with bounded memory. Have one
   writer emit a record at a configurable rollout or optimizer-update interval.
   Cover uneven batches, empty ranks and the last partial interval. Avoid
   per-minibatch logs and averaging worker averages.
-- [ ] Include environment steps, episodes, optimizer updates, mean reward,
+- [x] Include environment steps, episodes, optimizer updates, mean reward,
   completion, normalized progress, successful lap time, mean speed, collision
   rate, termination counts, wall time and throughput in standard aggregates.
   Include policy/value losses, entropy, KL divergence and clip fraction when
   the learner provides them.
-- [ ] Enable relevant groups independently for specialist usage, switch frequency,
+- [x] Enable relevant groups independently for specialist usage, switch frequency,
   decision duration, routing entropy, composition, agent and team performance,
   curriculum, adaptation and learning-rate schedules.
-- [ ] Send the same aggregate record to console, CSV and W&B. Batch related
+- [x] Send the same aggregate record to console, CSV and W&B. Batch related
   values in one call per destination at the requested cadence. Keep metric
   names stable across workers, environments, episodes and checkpoints. Skip
   external serialization when disabled. Keep offline mode and optional sync,
@@ -210,16 +274,16 @@ measure the local baseline separately.
 
 ### Checkpoint storage and recovery
 
-- [ ] Separate logging hooks from recovery and evaluation checkpoint logic.
+- [x] Separate logging hooks from recovery and evaluation checkpoint logic.
   Keep serialized hook names, async queue recovery and scoring. Use `best.pt`
   for the selected policy, `latest.pt` for recovery and `final.pt` for the final
   training state. Keep selection and recovery independent of log frequency.
-- [ ] Review `configs/training/unified.yaml`, `CheckpointHook` and exit paths in
+- [x] Review `configs/training/unified.yaml`, `CheckpointHook` and exit paths in
   `application/train.py` for repeated writes at the same update. Make step or
   update cadence and milestone retention configurable. Use one distributed
   writer and atomic recovery replacement. Preserve required preemption saves,
   optimizer, scheduler, RNG, progress, hook state and pending evaluations.
-- [ ] Reuse verified references to frozen backbones and policy checkpoints in
+- [x] Reuse verified references to frozen backbones and policy checkpoints in
   evaluation and analysis. Support shared and independently trained policies,
   lightweight inference exports and adapter-only exports where applicable.
   Check identity, compatibility and missing or altered dependencies before
@@ -227,19 +291,19 @@ measure the local baseline separately.
 
 ### Trainer internals
 
-- [ ] Extract profiling state, timers, MPC and hybrid statistics from
+- [x] Extract profiling state, timers, MPC and hybrid statistics from
   `OnPolicyTrainer`. Let workers use them directly without constructing a
   trainer or a dummy learner. Preserve per-phase decision counts from
   `RaceTrainingReports.decision` and per-batch resets in `worker_collection_report`.
   Compare profile keys, enabled and disabled runs, action sequences, optimizer
   state and RNG state.
-- [ ] Move serial, process and centralized collector construction and shutdown
+- [x] Move serial, process and centralized collector construction and shutdown
   into one resource owner. Keep policy version checks, synchronization, worker
   seeding, thread restoration and failure cleanup.
-- [ ] Unify rollout assembly for ordinary updates and the final partial batch.
+- [x] Unify rollout assembly for ordinary updates and the final partial batch.
   Check trajectory boundaries, inactive agents, fixed-only continuation,
   truncation, GAE and distributed ranks with no local samples.
-- [ ] Extract training setup, provenance and hook construction from
+- [x] Extract training setup, provenance and hook construction from
   `application/train.py`. Keep update cadence and stop decisions in the trainer.
   Exercise scratch, transfer, resume, continual and distributed runs.
 
@@ -383,8 +447,13 @@ measure the local baseline separately.
   parallel joins and file ownership. Exercise new, overlapping and missing
   labels, changed annotations and expanded specialist banks. Verify offline
   analysis on historical and compact fixtures without simulation or training.
-- [ ] Repeat the Phase 4 baseline with identical seeds, work, warmup, worker
-  layout and hardware. Tabulate training decisions/s, evaluation episodes/s,
+- [ ] When profiling is useful, use small seeded runs to rank repeated
+  reductions, device transfers and synchronization, tensor/NumPy/Python
+  conversions, deep copies, serialization, growing histories, metadata reads,
+  small files, flushes and duplicate writes across workers.
+- [ ] Before reporting savings, compare a separate checkout of `8823ca1` with
+  the revised code using identical seeds, work, warmup, worker layout and
+  hardware. Tabulate training decisions/s, evaluation episodes/s,
   peak memory, logging time, checkpoint writes per update, checkpoint bytes,
   file count and total output bytes before and after. Report savings from
   evaluating less often separately from changes in evaluation throughput.

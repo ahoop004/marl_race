@@ -5,6 +5,7 @@ from functools import partial
 from collections import Counter
 from types import SimpleNamespace
 from contextlib import ExitStack
+import os
 import time
 import sys
 
@@ -21,6 +22,7 @@ except ImportError:
     resource = None
 
 from adapters.native_torchrl import NativeRaceTorchRLEnv
+from loggers.metric_policy import TrainingLogPolicy
 from training.race_reporting import RaceTrainingReports
 from training.runtime import seed_process, CudaCollectionProfile
 from utils.cpu_affinity import cpu_placement
@@ -137,38 +139,34 @@ def instrument_policy_inference(policy, resources, *, cuda_sync=False):
 
 def pre_collect_profile():
     global _collection_started, _collection_cpu_started, _cuda_profile
-    _collection_started, _collection_cpu_started = time.perf_counter(), time.process_time()
     first = next(iter(_worker_reports.values()))
+    if first.telemetry or first.measure_stages:
+        _collection_started = time.perf_counter()
+    if first.telemetry:
+        _collection_cpu_started = time.process_time()
     if getattr(first, "resume_rng", None) is not None:
         from agents.common.checkpoints import restore_rng
         restore_rng(first.resume_rng)
         first.resume_rng = None
-    reset_inference_profile()
+    if first.measure_stages:
+        reset_inference_profile()
     for reports in _worker_reports.values():
         reports.batch_events = []
         reports.batch_start = (reports.trainer._agent_steps if getattr(reports.env.task, "hierarchical", False) else reports.trainer._environment_steps)
         if reports.profiler is not None:
             reports.profiler._timing_phase = "steady"
-    _cuda_profile = CudaCollectionProfile(any(
-        reports.profile_cuda_collection for reports in _worker_reports.values()))
-    _cuda_profile.__enter__()
+    if first.profile_cuda_collection:
+        _cuda_profile = CudaCollectionProfile(True)
+        _cuda_profile.__enter__()
 
 
-def worker_collection_report():
+def _worker_telemetry(wall):
     global _collection_wall, _collection_cpu
-    wall = time.perf_counter() - _collection_started
-    cpu = time.process_time() - _collection_cpu_started
-    _cuda_profile.__exit__(None, None, None)
-    first = next(iter(_worker_reports.values()))
-    first.cuda_copy_seconds += _cuda_profile.device_to_cpu_seconds
-    first.cuda_copy_calls += _cuda_profile.device_to_cpu_calls
-    first.cuda_upload_seconds += _cuda_profile.cpu_to_device_seconds
-    first.cuda_upload_calls += _cuda_profile.cpu_to_device_calls
     _collection_wall += wall
-    _collection_cpu += cpu
+    _collection_cpu += time.process_time() - _collection_cpu_started
     process = dict(collection_seconds=_collection_wall, collection_cpu_seconds=_collection_cpu,
                    collection_cpu_percent=100 * _collection_cpu / max(_collection_wall, 1e-9),
-                   cpu_seconds=time.process_time(), factory_seconds=_factory_seconds,
+                   factory_seconds=_factory_seconds,
                    environment_steps=sum(r.trainer._environment_steps for r in _worker_reports.values()),
                    learner_samples=sum(r.trainer._agent_steps for r in _worker_reports.values()),
                    completed_episodes=sum(r.reports.completed for r in _worker_reports.values()))
@@ -177,20 +175,38 @@ def worker_collection_report():
                     if key != "process_started"})
     from agents.common.compilation import compilation_metrics
     process.update({"compilation/" + key: value for key, value in compilation_metrics().items()})
-    if _cuda_profile.enabled:
+    return process
+
+
+def worker_collection_report():
+    first = next(iter(_worker_reports.values()))
+    policy = first.reports.logging
+    # Sparse chronological events and recovery state are needed even with logging off.
+    packet = dict(race_events={environment: reports.batch_events
+                               for environment, reports in _worker_reports.items()
+                               if reports.batch_events})
+    if first.telemetry or first.measure_stages:
+        packet["collection_seconds"] = time.perf_counter() - _collection_started
+    if first.measure_stages:
+        packet["inference"] = inference_profile()
+    process = _worker_telemetry(packet["collection_seconds"]) if first.telemetry else {}
+    if first.telemetry or policy.pipeline:
+        process["cpu_seconds"] = time.process_time()
+        if resource is not None:
+            process["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (
+                1 if sys.platform == "darwin" else 1024)
+    if first.profile_cuda_collection:
+        _cuda_profile.__exit__(None, None, None)
+        first.cuda_copy_seconds += _cuda_profile.device_to_cpu_seconds
+        first.cuda_copy_calls += _cuda_profile.device_to_cpu_calls
+        first.cuda_upload_seconds += _cuda_profile.cpu_to_device_seconds
+        first.cuda_upload_calls += _cuda_profile.cpu_to_device_calls
         process.update(collection_device_to_cpu_seconds=first.cuda_copy_seconds,
                        collection_device_to_cpu_calls=first.cuda_copy_calls,
                        collection_cpu_to_device_seconds=first.cuda_upload_seconds,
                        collection_cpu_to_device_calls=first.cuda_upload_calls)
-    if resource is not None:
-        process["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
-    # Sparse chronological reports share the existing batch transport. Empty
-    # transitions need no NonTensorData allocation, stacking, or serialization.
-    packet = dict(collection_seconds=wall, process=process,
-                  inference=inference_profile(),
-                  race_events={environment: reports.batch_events
-                               for environment, reports in _worker_reports.items()
-                               if reports.batch_events})
+    if process:
+        packet["process"] = process
     for reports in _worker_reports.values():
         if isinstance(reports.env, RecoverableRaceEnv):
             packet.setdefault("exposure", Counter()).update(reports.env.exposure)
@@ -205,12 +221,8 @@ def worker_collection_report():
         if counts is not None:
             packet.setdefault("routing", Counter()).update(counts)
             counts.clear()
-        profiler = reports.profiler
-        if profiler is not None:
-            for name in ("stage_seconds", "stage_calls", "scope_seconds", "mpc_totals", "hybrid_totals"):
-                profiler._merge_profile(packet.setdefault(name.removesuffix("_totals"), {}), getattr(profiler, name))
-                setattr(profiler, name, {phase: {} for phase in profiler.stage_seconds}
-                        if not name.endswith("_totals") else {})
+        if reports.profiler is not None:
+            reports.profiler.drain_worker_batch(packet)
     return packet
 
 
@@ -221,21 +233,24 @@ def post_collect_profile(batch):
 class _WorkerReports:
     """Reuse race reporting locally; send hook arguments, never execute user hooks."""
     def __init__(self, env, *, algorithm, run_id, worker, workers, episode_offset,
-                 agent_options, transitions, focal_id, profiling=None, collection_device="cpu"):
+                 agent_options, transitions, focal_id, profiling=None, collection_device="cpu",
+                 logging_policy=None):
         self.env = env
         self.batch_events = []
         self.batch_start = 0
         self.requires_transition_record = transitions
         self.trainer = SimpleNamespace(
-            task=env.task, agent=SimpleNamespace(**agent_options), env=env,
+            task=env.task, env=env,
             algorithm=algorithm, run_id=run_id, focal_id=focal_id,
             hooks=[self], environment_id=worker, episode_stride=workers,
             _updates=0, _environment_steps=0, _physics_steps=0, _agent_steps=0,
-            _pending_learning_steps=0, measure_mpc=False, measure_hybrid=False,
+            _pending_learning_steps=0,
             budget_reached=lambda: False, _should_stop=lambda: False,
             call_hook=lambda hook, method, *args: getattr(hook, method)(*args),
             counter_metrics=lambda: {})
         self.profiler = None
+        self.telemetry = logging_policy is None or logging_policy.telemetry
+        self.measure_stages = bool(profiling and profiling.get("measure_stages"))
         self.collection_device = collection_device
         self.cuda_copy_seconds = 0.
         self.cuda_copy_calls = 0
@@ -245,15 +260,8 @@ class _WorkerReports:
                                        and profiling.get("measure_stages", False)
                                        and profiling.get("measure_cuda_sync", False))
         if profiling and any(profiling.values()):
-            # Reuse only the trainer's instrumentation; no worker learner or
-            # optimization loop is created.
-            from training.on_policy import OnPolicyTrainer
-            agent = SimpleNamespace(**agent_options, agent_ids=list(env.agent_ids),
-                                    collection_policy=None, gae=None, device=torch.device("cpu"))
-            self.trainer = self.profiler = OnPolicyTrainer(
-                env.task, agent, hooks=[self], algorithm=algorithm, run_id=run_id,
-                focal_agent_id=focal_id, collection_device=collection_device, **profiling)
-            self.trainer.env = env
+            from training.profiling import CollectionProfile
+            self.profiler = CollectionProfile(env.task, env, **profiling)
             env.profile_resources = ExitStack()
             if profiling["measure_stages"]:
                 self.profiler._instrument_stages(env.profile_resources)
@@ -261,7 +269,8 @@ class _WorkerReports:
                 self.profiler._instrument_mpc(env.profile_resources)
             if profiling["measure_hybrid"]:
                 self.profiler._instrument_hybrid(env.profile_resources)
-        self.reports = self.profiler.reports if self.profiler else RaceTrainingReports(self.trainer)
+        self.reports = RaceTrainingReports(self.trainer, logging_policy, reward_options=agent_options,
+                                           profile=self.profiler)
         self.reports.environment_id, self.reports.episode_stride = worker, workers
         self.reports.next_episode = episode_offset + worker
 
@@ -308,6 +317,7 @@ class RaceEnvFactory:
     envs_per_worker: int = 1
     parent_cpu_affinity: tuple | None = None
     recovery: dict | None = None
+    logging_policy: TrainingLogPolicy | None = None
 
     def __call__(self):
         global _worker_reports, _worker_started, _collection_wall, _collection_cpu, _factory_seconds
@@ -315,16 +325,17 @@ class RaceEnvFactory:
         _worker_started = time.perf_counter()
         _collection_wall = _collection_cpu = 0.
         _worker_reports = {}
-        _worker_placement = cpu_placement()
-        # Topology is inspected once at construction, not on every decision.
-        _worker_placement.pop("cpu_topology")
-        if self.parent_cpu_affinity is not None and _worker_placement["cpu_affinity"] is not None:
-            _worker_placement["cpu_affinity_within_parent"] = set(
-                _worker_placement["cpu_affinity"]).issubset(self.parent_cpu_affinity)
-            _worker_placement["cpu_affinity_matches_parent"] = set(
-                _worker_placement["cpu_affinity"]) == set(self.parent_cpu_affinity)
-            if not _worker_placement["cpu_affinity_within_parent"]:
+        _worker_placement = {}
+        if self.logging_policy is None or self.logging_policy.telemetry:
+            _worker_placement = cpu_placement()
+            _worker_placement.pop("cpu_topology")
+        if self.parent_cpu_affinity is not None and hasattr(os, "sched_getaffinity"):
+            affinity = os.sched_getaffinity(0)
+            if not affinity.issubset(self.parent_cpu_affinity):
                 raise RuntimeError("Collector CPU affinity exceeds the parent allocation")
+            if _worker_placement:
+                _worker_placement["cpu_affinity_within_parent"] = True
+                _worker_placement["cpu_affinity_matches_parent"] = affinity == set(self.parent_cpu_affinity)
         torch.set_num_threads(self.scenario["experiment"].get("torch_threads", 1))
         seed_process(self.seed)
         if self.envs_per_worker == 1:
@@ -369,7 +380,8 @@ class RaceEnvFactory:
                 env, algorithm=self.algorithm, run_id=self.run_id, worker=environment_id,
                 workers=self.workers * self.envs_per_worker, episode_offset=self.episode_offset,
                 agent_options=self.agent_options, transitions=self.transitions,
-                focal_id=self.focal_id, profiling=self.profiling, collection_device=self.collection_device)
+                focal_id=self.focal_id, profiling=self.profiling, collection_device=self.collection_device,
+                logging_policy=self.logging_policy)
             if unified:
                 params = scenario["training_defaults"]
                 reports.batch_index = 0
@@ -420,7 +432,8 @@ class RecoverableRaceEnv(NativeRaceTorchRLEnv):
             self.recovery = None
             self.reporter.batch_events.clear()
             self.exposure.clear()
-            self.task.training_counts.clear()
+            if getattr(self.task, "training_counts", None) is not None:
+                self.task.training_counts.clear()
             if self.action_count:
                 self.report_events.clear()
             output = self._output(self.snapshot)
@@ -434,7 +447,7 @@ class RecoverableRaceEnv(NativeRaceTorchRLEnv):
         output = super()._step(tensordict)
         self.exposure[bundle, "steps"] += self.last_step.ll_decisions
         if self.snapshot.episode_done:
-            self.exposure[bundle, "laps"] += int(self.reporter.reports.last_info["car_0"].get("lap_count", 0))
+            self.exposure[bundle, "laps"] += int(self.snapshot.infos[self.agent_ids[0]].get("lap_count", 0))
         return output
 
     def recovery_state(self):

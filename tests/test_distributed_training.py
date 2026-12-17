@@ -1,4 +1,5 @@
 """Small real process-group tests; production launch remains CUDA/NCCL only."""
+import csv
 from datetime import timedelta
 from pathlib import Path
 
@@ -221,7 +222,8 @@ def _collector_worker(rank, rendezvous, directory, backend):
                 "experiment.distributed=true", "experiment.parallel_envs=2", "experiment.envs_per_worker=2",
                 f"++experiment.collection_backend={backend}", "experiment.total_steps=16",
                 "++experiment.stop_after_steps=8", "environment.max_steps=2", "evaluation.enabled=false",
-                "wandb.enabled=false", "execution.params.device=cpu", "algorithm.params.n_steps=8",
+                "wandb.enabled=false", "logging.profile=detailed", "execution.params.device=cpu",
+                "algorithm.params.n_steps=8",
                 "algorithm.params.n_epochs=1", "algorithm.params.batch_size=4",
                 "++algorithm.params.frames_per_batch=4", "network.actor_hidden_dims=[4]",
                 "network.critic_hidden_dims=[4]", "checkpoint.every_updates=1"])
@@ -232,6 +234,8 @@ def _collector_worker(rank, rendezvous, directory, backend):
             with ExitStack() as resources:
                 _run_training(scenario, args, ConsoleLogger(False), scenario_path.parent, roles,
                               resources, execution)
+            summary = json.loads((output / "run_summary.json").read_text())
+            assert summary["environment_steps"] == 8
             state = read_checkpoint(output / "latest.pt")
             assert state["training"]["progress"]["environment_steps"] == 8
             assert len(state["training"]["distributed"]["ranks"]) == 2
@@ -246,6 +250,9 @@ def _collector_worker(rank, rendezvous, directory, backend):
             with ExitStack() as resources:
                 _run_training(scenario, args, ConsoleLogger(False), scenario_path.parent, roles,
                               resources, execution)
+            summary = json.loads((output / "run_summary.json").read_text())
+            assert summary["environment_steps"] == 16
+            assert summary["agent_steps"] == 16 * (1 if algorithm == "ppo" else 2)
             state = read_checkpoint(output / "latest.pt")
             assert state["training"]["progress"]["environment_steps"] == 16
             assert state["training"]["progress"]["updates"] >= 2
@@ -259,11 +266,12 @@ def _collector_worker(rank, rendezvous, directory, backend):
                     torch.testing.assert_close(value, state["models"]["actor"][key], atol=0, rtol=0)
             finally:
                 task.close()
-            summary = json.loads((output / "run_summary.json").read_text())
-            assert summary["environment_steps"] == 16
-            assert summary["agent_steps"] == 16 * (1 if algorithm == "ppo" else 2)
             # Every completed race from both ranks is written exactly once by rank zero.
             records = [json.loads(line) for line in (output / "race_metrics.jsonl").read_text().splitlines()]
+            with (output / "update_metrics.csv").open() as stream:
+                rows = list(csv.DictReader(stream))
+            assert len(rows) == summary["updates"]
+            assert sum(int(row["train/episodes/count"] or 0) for row in rows) == len(records)
             assert len({record["episode_id"] for record in records}) == len(records)
             assert {record["environment_id"] for record in records} == {0, 1, 2, 3}
             assert {record["environment_seed"] for record in records} == {42, 43, 44, 45}

@@ -46,6 +46,24 @@ environment:
 hydra:
   job:
     chdir: false
+logging:
+  profile: standard  # minimal, standard, detailed, debug or off
+  every_updates: 1
+  episodes: null  # Override the profile's per-episode logging.
+  physics_episodes: null
+  telemetry: null  # Per-worker and per-rank update fields.
+  groups:
+    specialists: null
+    switches: null
+    duration: null
+    routing_entropy: null
+    composition: null
+    geometry: null
+    agents: null
+    team: null
+    curriculum: null
+    adaptation: null
+    learning_rate: null
 diagnostics:
   characteristics: false
   training_aggregates: false

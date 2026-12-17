@@ -12,6 +12,7 @@ from utils.torch_io import atomic_save, safe_load, validate_checkpoint_compatibi
 
 SCHEMA_VERSION = 1
 FORMAT = "marl_race"
+INFERENCE_FORMAT = "marl_race_inference"
 RESUME_BOUNDARY = "completed_update_fresh_episode"
 WORKER_RESUME_BOUNDARY = "completed_update_worker_streams_v1"
 
@@ -109,18 +110,32 @@ def save_checkpoint(policy, path, *, provenance=None, configuration=None, traini
     atomic_save(_plain(payload), path)
 
 
-def read_checkpoint(path):
+def _read_snapshot(path, expected_sha256=None):
     with Path(path).open("rb") as handle:
         digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise ValueError(f"Checkpoint content hash changed for {path}")
         handle.seek(0)
         checkpoint = safe_load(handle, map_location="cpu")
-    _validate_schema(checkpoint)
+    if not isinstance(checkpoint, dict):
+        raise ValueError("Unsupported checkpoint format")
     checkpoint["_identity"] = {"path": str(Path(path).resolve()), "sha256": digest}
     return checkpoint
 
 
-def _validate_schema(checkpoint):
-    if not isinstance(checkpoint, dict) or checkpoint.get("format") != FORMAT:
+def read_checkpoint(path, *, expected_sha256=None):
+    checkpoint = _read_snapshot(path, expected_sha256)
+    _validate_schema(checkpoint)
+    return checkpoint
+
+
+def _validate_schema(checkpoint, *, evaluation=False):
+    if not isinstance(checkpoint, dict):
+        raise ValueError("Unsupported checkpoint format")
+    exported = checkpoint.get("format") == INFERENCE_FORMAT
+    if exported and not evaluation:
+        raise ValueError("Inference exports are for evaluation only")
+    if not exported and checkpoint.get("format") != FORMAT:
         raise ValueError("Unsupported checkpoint format; historical checkpoints must be retrained")
     if type(checkpoint.get("schema_version")) is not int or checkpoint["schema_version"] != SCHEMA_VERSION:
         raise ValueError(f"Unsupported checkpoint schema version: {checkpoint.get('schema_version')!r}")
@@ -129,8 +144,11 @@ def _validate_schema(checkpoint):
             raise ValueError(f"Checkpoint missing {section} section")
     required = {"algorithm", "implementation", "network", "structure", "contracts", "adaptation",
                 "versions", "provenance", "configuration", "progress", "selection"}
-    if not required <= checkpoint["metadata"].keys() or not {"actor", "critic"} <= checkpoint["models"].keys():
+    models = {"actor"} if exported else {"actor", "critic"}
+    if not required <= checkpoint["metadata"].keys() or not models <= checkpoint["models"].keys():
         raise ValueError("Checkpoint missing required model metadata or state")
+    if exported and (checkpoint.get("training") is not None or set(checkpoint["models"]) != models):
+        raise ValueError("Inference exports must contain only the actor")
     if "training" not in checkpoint:
         raise ValueError("Checkpoint missing training section (use null for model-only checkpoints)")
 
@@ -168,7 +186,10 @@ def _validate_models(policy, checkpoint, *, critic=False):
 
 
 def load_for_evaluation(policy, source):
-    checkpoint = _payload(source)
+    from agents.common.inference import read_inference
+
+    checkpoint = read_inference(source) if isinstance(source, (str, Path)) else source
+    _validate_schema(checkpoint, evaluation=True)
     _validate_models(policy, checkpoint)
     policy.actor.load_state_dict(checkpoint["models"]["actor"], strict=True)
     policy.source_checkpoint = checkpoint["metadata"]["adaptation"]["source_checkpoint"]

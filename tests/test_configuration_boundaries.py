@@ -22,6 +22,17 @@ def ppo_scenario():
     return load_and_expand_scenario(str(SCENARIOS / "ppo_lap_completion_pretrain.yaml"))
 
 
+def test_milestones_are_an_explicit_list_of_steps():
+    scenario = load_and_expand_scenario(str(SCENARIOS / "ppo_lap_completion_pretrain.yaml"),
+        overrides=["checkpoint.every_steps=null", "checkpoint.every_updates=4", "checkpoint.milestones=[3,7]"])
+    assert scenario["checkpoint"]["milestones"] == [3, 7]
+    validate_experiment_scenario(scenario)
+    for invalid in (3, [True], [1.5], [0], [2, 2]):
+        scenario["checkpoint"]["milestones"] = invalid
+        with pytest.raises(ScenarioError, match="checkpoint.milestones"):
+            validate_experiment_scenario(scenario)
+
+
 def test_explicit_action_ownership_does_not_require_a_supported_learner():
     scenario = ppo_scenario()
     scenario["agents"]["car_0"]["algorithm"] = "future_learner"

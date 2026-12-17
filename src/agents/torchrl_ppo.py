@@ -200,7 +200,8 @@ class TorchRLPPOAgent(PPOPolicy):
         if not metrics and getattr(self, "distributed", None):
             self._pending_environment_steps = 0
             return {}
-        if getattr(self, "unified_metrics", False):
+        policy = getattr(self, "logging_policy", None)
+        if getattr(self, "unified_metrics", False) and (policy is None or policy.learner_metrics):
             target = data["value_target"]
             variance = target.var(correction=0)
             if variance > 0:

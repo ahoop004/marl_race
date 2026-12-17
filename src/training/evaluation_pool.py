@@ -8,7 +8,7 @@ import threading
 import time
 import traceback
 
-from agents.common.checkpoints import read_checkpoint
+from agents.common.inference import read_inference
 from training.algorithms import create_learner
 from training.runtime import evaluation_mode
 from training.selection import create_selection_evaluator
@@ -38,7 +38,7 @@ def configure_cpu():
 
 
 def load_policy(agent, checkpoint):
-    snapshot = read_checkpoint(checkpoint)
+    snapshot = read_inference(checkpoint)
     agent.load_for_evaluation(snapshot)
     return snapshot["_identity"]["sha256"], snapshot["metadata"]["progress"]["updates"]
 

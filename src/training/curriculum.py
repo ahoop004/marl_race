@@ -187,7 +187,7 @@ class CurriculumHook(ContinualHook):
             if self.gate and i:
                 values["cl/mastery_rate"] = values["cl/mastered"] / i
             self.wandb.log_metrics(values)
-        self.checkpointer._save(self.output / "latest.pt", resumable=True)
+        self.checkpointer.save_recovery()
         if self._trainer.collected_steps in self.scenario["checkpoint"]["milestones"]:
             self.checkpointer._save(self.output / f"step_{self._trainer.collected_steps}.pt", resumable=True)
 

@@ -137,6 +137,66 @@ def balanced_sizes(samples, count):
     return [width + (i < extra) for i in range(count)]
 
 
+@torch.no_grad()
+def _distribution_metrics(agent, data, key, distribution, policy):
+    from hierarchical.composition import coefficient_transform
+
+    actions = data[key('raw_action')]
+    old_log_prob = data[key('raw_log_prob')]
+    valid = agent.actor.valid_action(actions) & old_log_prob.isfinite().all()
+    composition = not distribution.categorical and (policy is None or policy.composition)
+    entropy = policy is None or policy.legacy or 'routing_entropy' in policy.groups
+    duration = distribution.durations and (policy is None or policy.legacy or 'duration' in policy.groups)
+    if not (composition or entropy or duration):
+        if not valid:
+            raise ValueError('Invalid composition action or nonfinite rollout likelihood')
+        return {}
+    parameters = agent.actor(data[key('observation')][:1024])
+    metric_keys, overall = [], []
+    if composition or (duration and distribution.categorical):
+        likelihood = 'duration/joint' if distribution.categorical else 'composition'
+        metric_keys += [f'{likelihood}/log_probability_mean', f'{likelihood}/log_probability_std']
+        overall += [old_log_prob.mean(), old_log_prob.std(correction=0)]
+    if (duration or entropy) and distribution.durations:
+        routing_entropy, duration_entropy = agent.actor.distribution(*parameters).entropy_parts()
+        if duration:
+            metric_keys.append('duration/duration_policy_entropy')
+            overall.append(duration_entropy.mean())
+        if entropy:
+            joint = (routing_entropy + duration_entropy).mean()
+            metric_keys += ['duration/routing_policy_entropy', 'duration/joint_policy_entropy', 'distribution_entropy']
+            overall += [routing_entropy.mean(), joint, joint]
+    elif entropy:
+        metric_keys.append('distribution_entropy')
+        overall.append(agent.actor.entropy_from_parameters(*parameters).mean())
+    values = []
+    if composition:
+        coefficient = coefficient_transform(actions, distribution, agent.actor.temperature)
+        names = [entry['name'] for entry in agent.hierarchical['bank']['skills']]
+        if not distribution.convex:
+            names = names[1:]
+        if not distribution.layerwise:
+            metric_keys += ['composition/coefficient_mean', 'composition/coefficient_std']
+            overall += [coefficient.mean(), coefficient.std(correction=0)]
+        values = [coefficient.mean(dim=0).flatten(), coefficient.std(dim=0, correction=0).flatten()]
+        prefixes = [f'composition/layer/{layer}' for layer in distribution.layers] or ['composition']
+        metric_keys += [f'{prefix}/{stat}/{name}' for stat in ('mean', 'std') for prefix in prefixes for name in names]
+        if distribution.simplex:
+            concentration = coefficient_transform(parameters[0], distribution)
+            metric_keys += [f'{prefix}/concentration_mean' for prefix in prefixes]
+            metric_keys += [f'{prefix}/concentration/{name}' for prefix in prefixes for name in names]
+            values += [concentration.mean(dim=(0, -1)).flatten(), concentration.mean(dim=0).flatten()]
+        else:
+            for stat, parameter in zip(('latent_mean', 'latent_std'), parameters[:2]):
+                metric_keys += [f'composition/{stat}']
+                metric_keys += [f'composition/{stat}/{i}' for i in range(distribution.composition_dim)]
+                values += [parameter.mean().reshape(1), parameter.mean(dim=0)]
+    packed = torch.cat([valid.reshape(1), torch.stack(overall), *values]).cpu().tolist()
+    if not packed[0]:
+        raise ValueError('Invalid composition action or nonfinite rollout likelihood')
+    return {f'train/{name}': value for name, value in zip(metric_keys, packed[1:])}
+
+
 def optimize_ppo(agent, data, *, group=None):
     def key(name):
         return (group, name) if group else name
@@ -146,53 +206,11 @@ def optimize_ppo(agent, data, *, group=None):
     total_samples = int(execution.sum(local_samples)) if execution else local_samples
     if not total_samples:
         return {}
-    composition_stats = {}
+    policy = getattr(agent, "logging_policy", None)
+    report = policy is None or policy.learner_metrics
     distribution = getattr(agent.actor, 'spec', None)
-    if local_samples and distribution is not None:
-        from hierarchical.composition import coefficient_transform
-        with torch.no_grad():
-            actions = data[key('raw_action')]
-            old_log_prob = data[key('raw_log_prob')]
-            parameters = agent.actor(data[key('observation')][:min(local_samples, 1024)])
-            valid = agent.actor.valid_action(actions) & old_log_prob.isfinite().all()
-            likelihood = 'duration/joint' if distribution.categorical else 'composition'
-            metric_keys = [f'{likelihood}/log_probability_mean', f'{likelihood}/log_probability_std']
-            overall = [old_log_prob.mean(), old_log_prob.std(correction=0)]
-            if distribution.durations:
-                routing_entropy, duration_entropy = agent.actor.distribution(*parameters).entropy_parts()
-                joint = (routing_entropy + duration_entropy).mean()
-                metric_keys += ['duration/routing_policy_entropy', 'duration/duration_policy_entropy',
-                                'duration/joint_policy_entropy', 'distribution_entropy']
-                overall += [routing_entropy.mean(), duration_entropy.mean(), joint, joint]
-            else:
-                metric_keys.append('distribution_entropy')
-                overall.append(agent.actor.entropy_from_parameters(*parameters).mean())
-            values = []
-            if not distribution.categorical:
-                coefficient = coefficient_transform(actions, distribution, agent.actor.temperature)
-                names = [entry['name'] for entry in agent.hierarchical['bank']['skills']]
-                if not distribution.convex:
-                    names = names[1:]
-                if not distribution.layerwise:
-                    metric_keys += ['composition/coefficient_mean', 'composition/coefficient_std']
-                    overall += [coefficient.mean(), coefficient.std(correction=0)]
-                values = [coefficient.mean(dim=0).flatten(), coefficient.std(dim=0, correction=0).flatten()]
-                prefixes = [f'composition/layer/{layer}' for layer in distribution.layers] or ['composition']
-                metric_keys += [f'{prefix}/{stat}/{name}' for stat in ('mean', 'std') for prefix in prefixes for name in names]
-                if distribution.simplex:
-                    concentration = coefficient_transform(parameters[0], distribution)
-                    metric_keys += [f'{prefix}/concentration_mean' for prefix in prefixes]
-                    metric_keys += [f'{prefix}/concentration/{name}' for prefix in prefixes for name in names]
-                    values += [concentration.mean(dim=(0, -1)).flatten(), concentration.mean(dim=0).flatten()]
-                else:
-                    for stat, parameter in zip(('latent_mean', 'latent_std'), parameters[:2]):
-                        metric_keys += [f'composition/{stat}']
-                        metric_keys += [f'composition/{stat}/{i}' for i in range(distribution.composition_dim)]
-                        values += [parameter.mean().reshape(1), parameter.mean(dim=0)]
-            packed = torch.cat([valid.reshape(1), torch.stack(overall), *values]).cpu().tolist()
-            if not packed[0]:
-                raise ValueError('Invalid composition action or nonfinite rollout likelihood')
-            composition_stats = {f'train/{name}': value for name, value in zip(metric_keys, packed[1:])}
+    composition_stats = (_distribution_metrics(agent, data, key, distribution, policy)
+                         if local_samples and distribution is not None else {})
     region = getattr(agent, "profile_region", None)
     count = getattr(agent, "profile_count", None)
     with region("advantage_normalization") if region else nullcontext():
@@ -274,7 +292,7 @@ def optimize_ppo(agent, data, *, group=None):
                 with detail("sampled_gradient_clipping") if detail else nullcontext():
                     norm = torch.nn.utils.clip_grad_norm_(agent._optim_parameters, agent.max_grad_norm,
                                                          error_if_nonfinite=getattr(agent,'require_finite',False))
-                    if getattr(agent, "unified_metrics", False):
+                    if report and getattr(agent, "unified_metrics", False):
                         norms.append(norm.detach())
                 with detail("sampled_optimizer_step") if detail else nullcontext():
                     agent.optimizer.step()
@@ -285,11 +303,17 @@ def optimize_ppo(agent, data, *, group=None):
         count("ppo_minibatches", minibatches)
         count("replay_samples", replay_samples)
         count("optimization_actor_forwards", actor_forwards)
-    with region("final_metric_aggregation") if region else nullcontext():
-        profile = getattr(agent, "profile_call", None)
-        names = update_metric_names(agent)
-        metrics = (profile("metric_reduction", mean_update_metrics, rows, names=names, profile=profile, device=agent.device)
-                   if profile else mean_update_metrics(rows, names=names))
+    metrics = {"train/rollout_steps": local_samples, "train/optimizer_steps": len(rows)}
+    if policy is None or "learning_rate" in policy.groups:
+        metrics["train/learning_rate"] = agent.optimizer.param_groups[0]["lr"]
+    if report:
+        with region("final_metric_aggregation") if region else nullcontext():
+            profile = getattr(agent, "profile_call", None)
+            names = update_metric_names(agent)
+            metrics.update(profile("metric_reduction", mean_update_metrics, rows, names=names, profile=profile, device=agent.device)
+                           if profile else mean_update_metrics(rows, names=names))
+            metrics.update({"train/kl_early_stop": float(early_stop), "train/last_checked_kl": float(last_kl)})
+    if report and not getattr(agent, "hierarchical", None):
         log_stds = [p.detach().reshape(-1) for name, p in agent.actor.named_parameters()
                     if name == "log_std" or name.endswith(".log_std") or name.startswith("log_stds.")]
         saturation = ((data[key("action")].abs() >= 1 - 1e-6).float() if local_samples else None)
@@ -301,9 +325,6 @@ def optimize_ppo(agent, data, *, group=None):
         else:
             saturation_mean = float(saturation.mean())
         metrics.update({
-            "train/learning_rate": agent.optimizer.param_groups[0]["lr"],
-            "train/rollout_steps": local_samples, "train/optimizer_steps": len(rows),
-            "train/kl_early_stop": float(early_stop), "train/last_checked_kl": float(last_kl),
             "train/action_saturation": saturation_mean,
             "train/action_std": float(torch.cat(log_stds).clamp(agent.actor.LOG_STD_MIN, agent.actor.LOG_STD_MAX).exp().mean()) if log_stds else 0.0,
         })
@@ -316,7 +337,7 @@ def optimize_ppo(agent, data, *, group=None):
         metrics["train/gradient_norm"] = float(torch.stack(norms).mean())
     agent.step_update_scheduler(len(rows))
     metrics.update(composition_stats)
-    if getattr(agent, "hierarchical", None):
+    if report and getattr(agent, "hierarchical", None):
         objective = getattr(agent, "entropy_objective", None) or {}
         metrics[_ENTROPY_METRIC + "routing_entropy_coef"] = objective.get("routing_entropy_coef", agent.ent_coef)
         if getattr(distribution, "durations", ()):
@@ -324,8 +345,6 @@ def optimize_ppo(agent, data, *, group=None):
                 min(1., max(0., metrics[_ENTROPY_METRIC + "duration_policy_entropy"] / math.log(len(distribution.durations))))
                 if len(distribution.durations) > 1 else 0.)
             metrics[_ENTROPY_METRIC + "duration_entropy_coef"] = objective.get("duration_entropy_coef", agent.ent_coef)
-        metrics.pop("train/action_std", None)
-        metrics.pop("train/action_saturation", None)
         metrics.update({"hierarchical/" + key.removeprefix("train/"): value
                         for key, value in list(metrics.items())
                         if key in {"train/policy_loss", "train/value_loss", "train/entropy", "train/approx_kl"}})

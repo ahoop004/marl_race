@@ -11,7 +11,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from agents.common.checkpoints import read_checkpoint, solo_evaluation_actor, validate_solo_actor_checkpoint
+from agents.common.checkpoints import solo_evaluation_actor, validate_solo_actor_checkpoint
+from agents.common.inference import read_inference
 from agents.common.networks import ResidualMLP
 from utils.torch_io import validate_checkpoint_compatibility
 
@@ -30,17 +31,20 @@ class _FrozenBank(nn.Module):
         self.training_seeds = []
         self.device = torch.device(device)
         base_state = None
+        dependencies = {}  # Reuse verified inputs only during this bank construction.
         for entry in entries:
             path = Path(entry["checkpoint"])
-            checkpoint = read_checkpoint(path if path.is_absolute() else Path(root) / path)
-            if entry.get("sha256", checkpoint["_identity"]["sha256"]) != checkpoint["_identity"]["sha256"]:
-                raise ValueError(f"{entry['name']}: checkpoint content hash changed")
+            checkpoint = read_inference(path if path.is_absolute() else Path(root) / path,
+                                        expected_sha256=entry.get("sha256"), dependencies=dependencies)
             metadata = checkpoint["metadata"]
             if metadata["algorithm"] != "ppo":
                 raise ValueError(f"{entry['name']}: expected a single-agent PPO checkpoint")
             if base_state is None:
                 base_state = checkpoint["models"]["actor"]
-                base_hash = checkpoint["_identity"]["sha256"]
+                base_hash = (checkpoint["source"]["sha256"] if checkpoint.get("kind") == "reference"
+                             else checkpoint["_identity"]["sha256"])
+                if "kind" not in checkpoint:
+                    dependencies[Path(checkpoint["_identity"]["path"]), base_hash] = checkpoint
                 if metadata["adaptation"]["lora"] is not None:
                     raise ValueError("Skill 0 must be the unadapted pretrained base")
                 self.metadata = metadata

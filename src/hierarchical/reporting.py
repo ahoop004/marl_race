@@ -60,6 +60,9 @@ def _evaluation_identity(report, record, hierarchy, path, protocol_key, bank):
         bank='|'.join(bank), protocol=report.get('protocol', protocol.get('name', 'custom')),
         evaluation_schedule=protocol_key,
     )
+    if export := report.get('inference_export'):
+        fields.update(export_kind=export['kind'], source_checkpoint_sha256=export['source']['sha256'],
+                      backbone_sha256=export.get('backbone', {}).get('sha256'))
     trained_reward = actor.get('training_high_level_reward') or provenance.get('high_level_reward') or {}
     evaluation_reward = hierarchy.get('high_level_reward') or {}
     if trained_reward or evaluation_reward:

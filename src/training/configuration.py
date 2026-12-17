@@ -4,6 +4,7 @@ from typing import Any, Dict
 from core.scenario import ScenarioError
 from core.agent_builder import fixed_controller_names
 from core.agent_roles import is_policy_agent
+from loggers.metric_policy import TrainingLogPolicy
 from training.evaluation_config import resolve_evaluation_protocol
 
 
@@ -87,9 +88,10 @@ def validate_training_scenario(scenario):
     warmup = experiment.get("profiling_warmup_updates", PROFILING_DEFAULTS["profiling_warmup_updates"])
     if type(warmup) is not int or warmup < 0:
         raise ScenarioError("experiment.profiling_warmup_updates must be a nonnegative integer")
-    logging_config = scenario.get("logging", {}) or {}
-    if not isinstance(logging_config, dict) or type(logging_config.get("physics_episodes", True)) is not bool:
-        raise ScenarioError("logging.physics_episodes must be boolean")
+    try:
+        TrainingLogPolicy(scenario)
+    except ValueError as error:
+        raise ScenarioError(str(error)) from error
     # Reject old execution options even when their value requested one worker.
     removed = {"num_envs", "num_workers", "rollout_steps_per_env", "collector",
                "terminal_recent_episodes", "terminal_every_updates",

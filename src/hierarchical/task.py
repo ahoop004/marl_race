@@ -27,6 +27,8 @@ class HierarchicalTask:
         self.diagnostics = getattr(task, 'diagnostics', {})
         self.evaluation = evaluation
         self.training_counts = Counter() if not evaluation and self.diagnostics.get('training_aggregates') else None
+        self.training_details = True  # Direct task consumers can request metrics after stepping.
+        self.training_groups = None
         self.policy_diagnostics = {}
         self.high_level_reward = high_level_reward_contract(config)
         costs = self.high_level_reward or {}
@@ -166,13 +168,18 @@ class HierarchicalTask:
         self.executor.reset()
         self.last_duration = 0
         self.trace = []
-        self.track = for_environment(self.env) if self.diagnostics.get('characteristics') else None
         evaluating = evaluating or self.evaluation
+        self.collect_metrics = evaluating or self.training_details
+        groups = None if evaluating else self.training_groups
+        self.geometry = groups is None or 'geometry' in groups
+        self.collect_coefficients = groups is None or 'composition' in groups
+        use_track = self.geometry and (groups is not None or self.diagnostics.get('characteristics'))
+        self.track = for_environment(self.env) if use_track else None
         self.detail = evaluating and self.diagnostics.get('evaluation_traces', False)
         self.routing_counts = (Counter() if evaluating and (self.detail or self.diagnostics.get('characteristics'))
                                else self.training_counts)
         self.policy_diagnostics.clear()
-        record_trajectory = self.detail or self.config.get('record_trajectory', False)
+        record_trajectory = self.detail or (self.collect_metrics and self.config.get('record_trajectory', False))
         if record_trajectory:
             if not self.categorical:
                 self.composition_trace = []
@@ -183,20 +190,21 @@ class HierarchicalTask:
             self.selector_holds = 0
         self.composition_count = 0
         layer_shape = self.action_contract.layer_shape
-        shape = (*layer_shape, self.n_skills)
-        self.composition_sum = np.zeros(shape)
-        self.composition_abs_sum = np.zeros(shape)
-        self.composition_outer = np.zeros((*shape, self.n_skills))
-        self.composition_min = np.full(shape, np.inf)
-        self.composition_max = np.full(shape, -np.inf)
-        self.composition_entropy, self.residual_entropy, self.composition_change = (np.zeros(layer_shape) for _ in range(3))
-        self.composition_effective, self.negative_count, self.zero_residual = (np.zeros(layer_shape) for _ in range(3))
-        if self.composition_layout:
-            self.layer_selection_counts = np.zeros(shape, dtype=np.int64)
-            self.layer_transition_counts = np.zeros((*shape, self.n_skills), dtype=np.int64)
-            self.layer_disagreement = 0.
+        if self.collect_metrics and not self.categorical:
+            shape = (*layer_shape, self.n_skills)
+            self.composition_sum = np.zeros(shape)
+            self.composition_abs_sum = np.zeros(shape)
+            self.composition_outer = np.zeros((*shape, self.n_skills))
+            self.composition_min = np.full(shape, np.inf)
+            self.composition_max = np.full(shape, -np.inf)
+            self.composition_entropy, self.residual_entropy, self.composition_change = (np.zeros(layer_shape) for _ in range(3))
+            self.composition_effective, self.negative_count, self.zero_residual = (np.zeros(layer_shape) for _ in range(3))
+            if self.composition_layout:
+                self.layer_selection_counts = np.zeros(shape, dtype=np.int64)
+                self.layer_transition_counts = np.zeros((*shape, self.n_skills), dtype=np.int64)
+                self.layer_disagreement = 0.
         self.influence_sums, self.influence_count = {}, 0
-        if self.duration_layout:
+        if self.collect_metrics and self.duration_layout:
             self.requested_durations = Counter(dict.fromkeys(self.action_contract.durations, 0))
             self.actual_durations = Counter()
             self.duration_execution = Counter()
@@ -212,10 +220,11 @@ class HierarchicalTask:
         self.episode_discounted_decision_cost = 0.
         self.episode_coefficient_costs = {
             key: dict(penalty=np.zeros(layer_shape), undiscounted_cost=0., macro_cost=0., globally_discounted_cost=0.)
-            for key in self.coefficient_costs}
+            for key in self.coefficient_costs if self.collect_metrics}
         self.episode_inference_seconds = 0.
         self.net_progress_m = self.physical_distance_m = 0.
-        self.last_position = np.asarray(self.task.env.get_agent_state(self.aid).pose[:2], dtype=float).copy()
+        if self.collect_metrics:
+            self.last_position = np.asarray(self.task.env.get_agent_state(self.aid).pose[:2], dtype=float).copy()
         self.skill_distance = np.zeros(self.n_skills)
         self.episode_ll = self.episode_hl = 0
         self.selection_counts.fill(0)
@@ -228,7 +237,7 @@ class HierarchicalTask:
         self.selector_seed = int(self.selector_rng.integers(0, 2**63))
         self.selector = self._make_selector(self.selector_seed)
         self.annotations = None
-        if (record_trajectory or self.duration_layout
+        if (record_trajectory or (self.collect_metrics and self.geometry and self.duration_layout)
                 or (self.categorical and self.selector is not None and not self.preview_geometry_selector)):
             path = self.task.env.yaml_path.with_name(self.task.env.yaml_path.stem + '_metadata.json')
             if path.exists():
@@ -242,9 +251,9 @@ class HierarchicalTask:
         if set(actions) != {self.aid}:
             raise ValueError('Supply exactly the active solo skill action')
         selected = actions[self.aid]
-        record_trajectory = self.detail or self.config.get('record_trajectory', False)
+        record_trajectory = self.detail or (self.collect_metrics and self.config.get('record_trajectory', False))
         counts = self.routing_counts
-        exposure = Counter() if counts is not None else None
+        exposure = Counter() if counts is not None and self.geometry else None
         start_distance = self.distance
         start_physical = self.physical_distance_m
         coefficients = change = None
@@ -330,14 +339,15 @@ class HierarchicalTask:
         if not self.categorical:
             self.executor.coefficients = coefficients
         if old != skill:
-            if old >= 0:
+            if self.collect_metrics and old >= 0:
                 self.dwell_durations.append(self.dwell_seconds)
             self.dwell_seconds = 0.
-        self.selection_counts[skill] += 1
-        if old >= 0 and old != skill:
-            self.dwell_times.append(old_dwell)
-        if old >= 0:
-            self.transitions[old, skill] += 1
+        if self.collect_metrics:
+            self.selection_counts[skill] += 1
+            if old >= 0 and old != skill:
+                self.dwell_times.append(old_dwell)
+            if old >= 0:
+                self.transitions[old, skill] += 1
         reward, components, substeps = 0., {}, []
         macro = None
         if record_trajectory and self.categorical:
@@ -366,7 +376,7 @@ class HierarchicalTask:
             macro_reward = 0.
             macro_collision = False
         for i in range(requested):
-            if record_trajectory or counts is not None:
+            if record_trajectory or exposure is not None:
                 s = routing.position(self._snapshot, self.aid)
                 if record_trajectory:
                     pre = routing.pre_action(self.env, self.aid, self.track, s, self.elapsed, self.distance)
@@ -374,46 +384,54 @@ class HierarchicalTask:
                         macro['pre_action'] = pre
                         if self.categorical and self.track and s is not None:
                             macro['to_selected_entry_m'] = self.track.distance_to_entry(s, name)
-                if counts is not None:
+                if exposure is not None:
                     feature = pre['feature'] if record_trajectory else routing.feature_at(self.track, s)
                     exposure[feature] += 1
-            previous_action = self.executor.last_action.copy()
-            inference_started = time.perf_counter()
-            if not self.categorical and self.influence_every and i == 0 and self.episode_hl % self.influence_every == 0:
+            if record_trajectory:
+                previous_action = self.executor.last_action.copy()
+            if self.collect_metrics:
+                inference_started = time.perf_counter()
+            if (self.collect_metrics and not self.categorical and self.influence_every
+                    and i == 0 and self.episode_hl % self.influence_every == 0):
                 ll_action = self.executor.action(self._snapshot.observations[self.aid], collect_influence=True)
                 self.influence_count += 1
                 for name, value in self.executor.last_influence.items():
                     self.influence_sums[name] = self.influence_sums.get(name, 0.) + value
             else:
                 ll_action = self.executor.action(self._snapshot.observations[self.aid])
-            inference_elapsed = time.perf_counter() - inference_started
-            self.ll_inference_seconds += inference_elapsed
-            self.episode_inference_seconds += inference_elapsed
+            if self.collect_metrics:
+                inference_elapsed = time.perf_counter() - inference_started
+                self.ll_inference_seconds += inference_elapsed
+                self.episode_inference_seconds += inference_elapsed
             result = self.task.step({self.aid: ll_action}, on_physics_step=on_physics_step)
             decision = result.decisions[self.aid]
-            physical = np.asarray(decision.action_physical)
-            physical_previous = physical if self.previous_physical_action is None else self.previous_physical_action
+            if record_trajectory:
+                physical = np.asarray(decision.action_physical)
+                physical_previous = physical if self.previous_physical_action is None else self.previous_physical_action
             self.elapsed += result.elapsed_seconds
             self.dwell_seconds += result.elapsed_seconds
             ll_reward = decision.individual_reward
-            self.episode_ll_return += ll_reward
-            self.episode_discounted_ll_return += self.gamma ** self.episode_ll * ll_reward
+            if self.collect_metrics:
+                self.episode_ll_return += ll_reward
+                self.episode_discounted_ll_return += self.gamma ** self.episode_ll * ll_reward
             self.episode_ll += 1
-            distance = sum(max(0., substep.facts.info[self.aid].get('centerline', {}).get('progress_delta', 0.))
-                           for substep in result.substeps) * self.task.env.centerline_track_length
-            self.net_progress_m += sum(substep.facts.info[self.aid].get('centerline', {}).get('progress_delta', 0.)
-                                       for substep in result.substeps) * self.task.env.centerline_track_length
-            before_distance = self.distance
-            for substep in result.substeps:
-                position = np.asarray(substep.facts.agent_states[self.aid].pose[:2], dtype=float)
-                self.physical_distance_m += float(np.linalg.norm(position - self.last_position))
-                self.last_position = position.copy()
-            self.distance += distance
-            self.skill_distance[skill] += distance
+            if self.collect_metrics or counts is not None:
+                distance = sum(max(0., substep.facts.info[self.aid].get('centerline', {}).get('progress_delta', 0.))
+                               for substep in result.substeps) * self.task.env.centerline_track_length
+                if self.collect_metrics:
+                    self.net_progress_m += sum(substep.facts.info[self.aid].get('centerline', {}).get('progress_delta', 0.)
+                                               for substep in result.substeps) * self.task.env.centerline_track_length
+                    before_distance = self.distance
+                    for substep in result.substeps:
+                        position = np.asarray(substep.facts.agent_states[self.aid].pose[:2], dtype=float)
+                        self.physical_distance_m += float(np.linalg.norm(position - self.last_position))
+                        self.last_position = position.copy()
+                    self.skill_distance[skill] += distance
+                self.distance += distance
             if record_trajectory or counts is not None:
                 collision = any(step.facts.info[self.aid].get('collision', False) for step in result.substeps)
                 if counts is not None:
-                    routing.count_step(counts, feature, distance, collision)
+                    routing.count_step(counts, feature if exposure is not None else None, distance, collision)
             if record_trajectory or (self.duration_layout and self.annotations):
                 annotation = geometry_annotation(self.annotations, decision.info.get('centerline', {}).get('s', 0.),
                                                  self.bank.manifest[skill]['name'])
@@ -439,7 +457,7 @@ class HierarchicalTask:
                     'speed': float(np.linalg.norm(state.velocity)),
                     **({'switched': old >= 0 and old != skill and i == 0} if self.categorical else
                        {'dominant_changed': old >= 0 and old != skill and i == 0})})
-            self.previous_physical_action = physical.copy()
+                self.previous_physical_action = physical.copy()
             reward += self.gamma ** i * decision.individual_reward
             for name, value in decision.reward_components.items():
                 components[name] = components.get(name, 0.) + self.gamma ** i * value
@@ -452,7 +470,7 @@ class HierarchicalTask:
         k = i + 1
         if counts is not None:
             routing.count_macro(counts, skill, old, requested, k, self.distance-start_distance,
-                                exposure, coefficients, change,
+                                exposure, coefficients if self.collect_coefficients else None, change,
                                 macro.get('routing_policy_entropy') if record_trajectory else None)
         if record_trajectory:
             macro.update(reward=float(macro_reward), progress_m=self.distance-start_distance,
@@ -463,7 +481,7 @@ class HierarchicalTask:
                          end_forward_centerline_progress_m=self.distance)
             if self.decision_cost:
                 macro['decision_cost'] = self.decision_cost
-        if durations:
+        if self.collect_metrics and durations:
             self.requested_durations[requested] += 1
             self.actual_durations[k] += 1
             self.duration_execution[requested] += k
@@ -483,7 +501,8 @@ class HierarchicalTask:
         self.total_ll += k
         self.total_hl += 1
         self.episode_hl += 1
-        self.execution_counts[skill] += k
+        if self.collect_metrics:
+            self.execution_counts[skill] += k
         self.total_seconds += sum(s.timestep for s in substeps)
         transition_info = ({'skill': skill, 'switches': self.executor.state.switches} if self.categorical else
                            {'dominant_option': skill, 'dominant_transitions': self.executor.state.switches})
@@ -499,10 +518,28 @@ class HierarchicalTask:
         return TaskStep(before, self.snapshot(result.after), {self.aid: final}, 0., {}, tuple(substeps), ll_decisions=k)
 
     def _record_composition(self, coefficients, skill, record_trajectory):
+        if not (self.collect_metrics or self.coefficient_costs
+                or (self.routing_counts is not None and self.collect_coefficients)):
+            return None, None
         c = np.asarray(coefficients, dtype=np.float64)
-        change = None
-        if self.composition_count:
-            change = np.abs(c - self.executor.coefficients).sum(axis=-1)
+        change = np.abs(c - self.executor.coefficients).sum(axis=-1) if self.episode_hl else None
+        if self.collect_metrics:
+            self._composition_statistics(c, skill, change, record_trajectory)
+        if not self.coefficient_costs:
+            return None, change
+        penalties = {}
+        if 'temporal_cost' in self.coefficient_costs:
+            penalties['temporal_cost'] = change if change is not None else np.zeros(self.action_contract.layer_shape)
+        if 'sparsity_cost' in self.coefficient_costs:
+            # The simplex may round slightly past a squared sum of one.
+            penalties['sparsity_cost'] = (np.maximum(1. - np.square(c).sum(axis=-1), 0.)
+                                          if self.action_contract.convex else np.abs(c[..., 1:]).mean(axis=-1))
+        if 'magnitude_cost' in self.coefficient_costs:
+            penalties['magnitude_cost'] = np.square(c[..., 1:]).mean(axis=-1)
+        return penalties, change
+
+    def _composition_statistics(self, c, skill, change, record_trajectory):
+        if change is not None:
             self.composition_change += change
         self.composition_count += 1
         self.composition_sum += c
@@ -539,7 +576,7 @@ class HierarchicalTask:
         if record_trajectory:
             previous = self.executor.state.active
             self.composition_trace.append({
-                'hl_decision_index': self.episode_hl, 'coefficients': coefficients.tolist(),
+                'hl_decision_index': self.episode_hl, 'coefficients': c.tolist(),
                 'start_forward_centerline_progress_m': self.distance, 'timestamp': self.elapsed,
                 'coefficient_l1_change': change.tolist() if change is not None else None,
                 'effective_residual_adapters': effective.tolist(),
@@ -549,18 +586,6 @@ class HierarchicalTask:
             if self.composition_layout:
                 self.composition_trace[-1].update(layer_dominant_options=dominant.tolist(),
                     cross_layer_mean_pairwise_l1=disagreement)
-        if not self.coefficient_costs:
-            return None, change
-        penalties = {}
-        if 'temporal_cost' in self.coefficient_costs:
-            penalties['temporal_cost'] = change if change is not None else np.zeros_like(self.composition_change)
-        if 'sparsity_cost' in self.coefficient_costs:
-            # The simplex may round slightly past a squared sum of one.
-            penalties['sparsity_cost'] = (np.maximum(1. - np.square(c).sum(axis=-1), 0.)
-                                          if self.action_contract.convex else residual_weights.mean(axis=-1))
-        if 'magnitude_cost' in self.coefficient_costs:
-            penalties['magnitude_cost'] = np.square(c[..., 1:]).mean(axis=-1)
-        return penalties, change
 
     def _charge_coefficient_costs(self, penalties, duration, start_discount, components, macro):
         # Stable geometric sum over executed LL decisions, including gamma near one.
@@ -571,8 +596,12 @@ class HierarchicalTask:
         for key, layer_penalties in penalties.items():
             penalty = float(layer_penalties.mean())
             unit_cost = self.coefficient_costs[key] * penalty
-            undiscounted = unit_cost if key == 'temporal_cost' else unit_cost * duration
             applied = unit_cost if key == 'temporal_cost' else unit_cost * exposure
+            components[f'hl_{key}'] = -applied
+            total += applied
+            if not self.collect_metrics:
+                continue
+            undiscounted = unit_cost if key == 'temporal_cost' else unit_cost * duration
             discounted = start_discount * applied
             costs = dict(undiscounted_cost=undiscounted, macro_cost=applied, globally_discounted_cost=discounted)
             totals = self.episode_coefficient_costs[key]
@@ -584,8 +613,6 @@ class HierarchicalTask:
                 if self.composition_layout:
                     row['layer_penalties'] = layer_penalties.tolist()
                 macro['regularization'][key] = row
-            components[f'hl_{key}'] = -applied
-            total += applied
         return total
 
     def metrics(self):

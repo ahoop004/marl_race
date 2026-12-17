@@ -1,4 +1,4 @@
-"""Training hooks — called by trainers at step, episode, and update boundaries."""
+"""Recovery and selection hooks, with the original hook imports kept public."""
 from __future__ import annotations
 
 import csv
@@ -7,360 +7,32 @@ import os
 import time
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Deque, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 import numpy as np
 
+from loggers.training import CSVHook, ConsoleHook, PhysicsEpisodeHook, TrainingLogHook, WandbHook, log_selection
+from training.contracts import TrainingHook, transition_record_hooks
 from training.evaluation_config import EVALUATION_STRATEGIES
-from loggers.console import ConsoleLogger
-from loggers.lap_completion import episode_lap_summary
-from loggers.wandb_logger import WandbLogger
 
 if TYPE_CHECKING:
-    from env.types import TransitionRecord
-    from loggers.csv_logger import CSVLogger
+    from loggers.console import ConsoleLogger
+    from loggers.wandb_logger import WandbLogger
     from training.selection import BackgroundSelectionEvaluator
 
-
-class TrainingHook:
-    """Base class — all methods are no-ops by default."""
-
-    requires_transition_record: Optional[bool] = None
-    service_name = None
-
-    def bind_trainer(self, trainer):
-        self._trainer = trainer
-
-    def on_episode_start(self, metadata: Dict) -> None:
-        """Small reset provenance record, independent of transition capture."""
-        pass
-
-    def on_step(self, record: "TransitionRecord") -> None:
-        """Called after each agent decision with the full transition record.
-
-        Override to collect transitions for dataset logging, custom metrics,
-        or any per-step side-effect.  Default is a no-op.
-        """
-        pass
-
-    def on_episode_end(
-        self,
-        episode: int,
-        reward: float,
-        info: Dict,
-        metrics: Dict[str, float],
-    ) -> None:
-        pass
-
-    def on_update(self, metrics: Dict[str, float]) -> None:
-        pass
-
-    def on_training_end(self) -> None:
-        pass
+__all__ = ["TrainingHook", "transition_record_hooks", "CheckpointHook", "EvaluationCheckpointHook",
+           "CSVHook", "ConsoleHook", "PhysicsEpisodeHook", "TrainingLogHook", "WandbHook"]
 
 
-def transition_record_hooks(hooks: List[Any]) -> List[Any]:
-    """Return hooks that consume full per-agent transition records.
-
-    Explicit ``requires_transition_record`` declarations take priority.  For
-    custom hooks without a declaration, an overridden ``on_step`` method is
-    treated as requiring the full stable record contract.
-    """
-    consumers: List[Any] = []
-    for hook in hooks:
-        explicit = getattr(hook, "requires_transition_record", None)
-        if explicit is not None:
-            if bool(explicit):
-                consumers.append(hook)
-            continue
-        on_step = getattr(type(hook), "on_step", None)
-        if on_step is not None and on_step is not TrainingHook.on_step:
-            consumers.append(hook)
-    return consumers
-
-
-class ConsoleHook(TrainingHook):
-    """Logs per-episode stats to the console."""
-    service_name = "logging"
-
-    def __init__(
-        self,
-        logger: ConsoleLogger,
-        summary_every: int = 25,
-        lap_completion: bool = False,
-    ) -> None:
-        self._log = logger
-        self._summary_every = max(1, summary_every)
-        self._rewards: Deque[float] = deque(maxlen=summary_every)
-        self._outcomes: Deque[str] = deque(maxlen=self._summary_every)
-        self._agent_outcomes: Dict[str, Deque[str]] = {}
-        self._lap_completion = lap_completion
-
-    def on_episode_end(self, episode: int, reward: float, info: Dict, metrics: Dict) -> None:
-        self._rewards.append(reward)
-        outcome = info.get("outcome", "?") if isinstance(info, dict) else "?"
-        self._outcomes.append(str(outcome))
-
-        agent_outcomes = metrics.get("agent_outcomes") if isinstance(metrics, dict) else None
-        if isinstance(agent_outcomes, dict):
-            for aid, agent_outcome in agent_outcomes.items():
-                self._agent_outcomes.setdefault(aid, deque(maxlen=self._summary_every)).append(
-                    str(agent_outcome)
-                )
-        agent_terminal_reasons = (
-            metrics.get("agent_terminal_reasons") if isinstance(metrics, dict) else None
-        )
-
-        mean_r = np.mean(self._rewards) if self._rewards else 0.0
-        laps, lap_time, outcomes = episode_lap_summary(info, metrics)
-        laps_text = "n/a" if laps is None else f"{laps:g}"
-        time_text = "n/a" if lap_time is None else f"{lap_time:.2f}s"
-        completion_index = metrics.get("episode/completion_index", episode)
-        environment_id = metrics.get("environment_id", metrics.get("race_record", {}).get("environment_id"))
-        environment_text = f"env={environment_id}  " if environment_id is not None else ""
-        self._log.print_info(
-            f"ep {completion_index:>6}  {environment_text}reward={reward:+.2f}  mean={mean_r:+.2f}  "
-            f"laps={laps_text}  lap_time={time_text}  outcome={outcomes}")
-
-        agent_rewards = metrics.get("agent_rewards") if isinstance(metrics, dict) else None
-        if not self._lap_completion and isinstance(agent_rewards, dict) and len(agent_rewards) > 1:
-            rewards_str = "  ".join(f"{aid}={r:+.2f}" for aid, r in agent_rewards.items())
-            self._log.print_info(f"  agent rewards: {rewards_str}")
-            if isinstance(agent_terminal_reasons, dict):
-                terminal_str = "  ".join(
-                    f"{aid}={reason or 'active'}"
-                    for aid, reason in agent_terminal_reasons.items()
-                )
-                self._log.print_info(f"  terminal reasons: {terminal_str}")
-            individual_rewards = metrics.get("agent_individual_rewards")
-            if metrics.get("reward_mode") == "team_shared" and isinstance(individual_rewards, dict):
-                individual_str = "  ".join(
-                    f"{aid}={r:+.2f}" for aid, r in individual_rewards.items()
-                )
-                self._log.print_info(f"  individual reward signals: {individual_str}")
-
-        if (completion_index + 1) % self._summary_every == 0 and self._outcomes:
-            from collections import Counter
-            if self._lap_completion and len(self._agent_outcomes) > 1:
-                counts = Counter(value for outcomes in self._agent_outcomes.values() for value in outcomes)
-                self._log.print_info(f"  learner outcomes (last {len(self._rewards)} episodes): {dict(counts)}")
-                return
-            counts = Counter(self._outcomes)
-            self._log.print_info(f"  outcomes (last {self._summary_every}): {dict(counts)}")
-            for aid, outcomes in self._agent_outcomes.items():
-                if len(self._agent_outcomes) == 1:
-                    break
-                agent_counts = Counter(outcomes)
-                self._log.print_info(f"    {aid} outcomes: {dict(agent_counts)}")
-
-    def on_update(self, metrics: Dict[str, float]) -> None:
-        self._log.print_info(
-            f"update {metrics['train/updates']}  "
-            f"environment_steps={metrics['train/environment_steps']}  "
-            f"physics_steps={metrics['train/physics_steps']}  "
-            f"learner_samples={metrics['train/agent_steps']}  "
-            f"episodes={metrics['train/completed_episodes']}  "
-            f"optimizer_steps={metrics['train/optimizer_steps_total']}")
-
-    def on_training_end(self) -> None:
-        trainer = getattr(self, "_trainer", None)
-        if trainer is not None:
-            progress = trainer.checkpoint_progress()
-            self._log.print_info("Training stopped: " + "  ".join(
-                f"{key}={value}" for key, value in progress.items() if key != "next_episode"))
-
-
-class WandbHook(TrainingHook):
-    """Log completed episode facts without requesting per-step transitions."""
-
-    requires_transition_record = False
-    service_name = "logging"
-
-    def __init__(self, wandb_logger: WandbLogger) -> None:
-        self._wandb = wandb_logger
-        self._update = 0
-
-    def on_episode_end(self, episode: int, reward: float, info: Dict, metrics: Dict) -> None:
-        should_log = getattr(self._wandb, "should_log", lambda group: True)
-        if not should_log("train"):
-            return
-        race = metrics.get("race_record", {})
-        learners = {aid: facts for aid, facts in race.get("agents", {}).items()
-                    if facts["team"] == "trainable"}
-        log = {"episode/reward": reward, "episode/number": episode}
-        log.update({f"episode/{key}": value for key, value in metrics.items()
-                    if key.startswith(("hierarchical/", "composition/", "duration/", "regularization/"))
-                    and isinstance(value, (int, float))})
-        if "episode/completion_index" in metrics:
-            log["episode/completion_index"] = metrics["episode/completion_index"]
-        for key in ("episode_id", "environment_id", "environment_episode"):
-            value = metrics.get(key, race.get(key))
-            if value is not None:
-                log[f"episode/{key}"] = value
-        log.update({key.replace("train/", "episode/"): value for key, value in metrics.items() if key in {
-            "train/environment_steps", "train/physics_steps", "train/agent_steps",
-            "train/completed_episodes", "train/updates", "train/optimizer_steps_total"}})
-        for key in ("outcome", "map_bundle"):
-            value = info.get(key)
-            if value is not None:
-                log[f"episode/{key}"] = value
-        if race.get("map_id") is not None:
-            log["episode/map_bundle"] = race["map_id"]
-        laps, lap_time, _ = episode_lap_summary(info, metrics)
-        for name, value in (
-            ("steps", metrics.get("episode_steps")), ("lap_count", laps),
-            ("lap_time_s", lap_time),
-            ("net_progress_laps", race.get("mean_net_progress_laps")),
-        ):
-            if value is not None:
-                log[f"episode/{name}"] = value
-
-        agent_rewards = metrics.get("agent_rewards", {})
-        agent_outcomes = metrics.get("agent_outcomes", {})
-        terminal_reasons = metrics.get("agent_terminal_reasons", {})
-        multi = len(learners or agent_rewards or agent_outcomes) > 1
-        if multi:
-            for aid, value in agent_rewards.items():
-                log[f"episode/reward/{aid}"] = value
-            if metrics.get("reward_mode") == "team_shared":
-                for aid, value in metrics.get("agent_individual_rewards", {}).items():
-                    log[f"episode/individual_reward/{aid}"] = value
-            for name in ("agent_outcomes", "agent_terminal_reasons", "agent_finish_positions", "agent_lap_counts"):
-                for aid, value in metrics.get(name, {}).items():
-                    if value is not None:
-                        log[f"episode/{name.removeprefix('agent_')}/{aid}"] = value
-        outcomes = list(agent_outcomes.values()) or [info.get("outcome")]
-        reasons = list(terminal_reasons.values()) or [info.get("terminal_reason")]
-        if multi:
-            log["episode/team/completion_rate"] = sum(v == "finished" for v in outcomes) / len(outcomes)
-            log["episode/team/all_finished"] = float(all(v == "finished" for v in outcomes))
-            log["episode/team/failure_rate"] = sum(v in {"collision", "track_boundary"} for v in reasons) / len(reasons)
-            log["episode/team/timeout_rate"] = sum(v == "time_limit" for v in reasons) / len(reasons)
-            for key in ("first_place", "sweep", "rank_score"):
-                if race.get(key) is not None:
-                    log[f"episode/team/{key}"] = race[key]
-        else:
-            log["episode/completed"] = float(outcomes[0] == "finished")
-            log["episode/failed"] = float(reasons[0] in {"collision", "track_boundary"}
-                                           or outcomes[0] in {"self_crash", "collision", "track_boundary"})
-            log["episode/timeout"] = float(reasons[0] == "time_limit" or outcomes[0] == "timeout")
-            if getattr(self._wandb, "logging_config", {}).get("episode_details"):
-                facts = next(iter(learners.values()), {})
-                log["episode/no_progress"] = float(reasons[0] == "no_progress")
-                log["episode/collision"] = float(facts.get("collision_dnf", reasons[0] == "collision"))
-                log["episode/track_limit"] = float(facts.get("boundary_dnf", reasons[0] == "track_boundary"))
-                if facts.get("mean_speed_m_s") is not None:
-                    log["episode/mean_speed_m_s"] = facts["mean_speed_m_s"]
-        if should_log("reward_components"):
-            totals: Dict[str, float] = {}
-            for aid, facts in learners.items():
-                for component, value in facts.get("reward_components", {}).items():
-                    log[f"episode/reward_component/{component}/{aid}"] = value
-                    totals[component] = totals.get(component, 0.) + value
-            if multi:
-                for component, total in totals.items():
-                    log[f"episode/reward_component_mean/{component}"] = total / len(learners)
-            for component, value in race.get("team_reward_components", {}).items():
-                log[f"episode/team_reward_component/{component}"] = value
-        self._wandb.log_metrics(log)
-
-    def on_update(self, metrics: Dict[str, float]) -> None:
-        self._update += 1
-        self._wandb.log_metrics({"train/updates": self._update, **metrics})
-
-    def on_training_end(self) -> None:
-        trainer = getattr(self, "_trainer", None)
-        if trainer is not None:
-            self._wandb.log_metrics(trainer.counter_metrics())
-
-
-class CSVHook(TrainingHook):
-    """Persist normal training metrics locally, independent of W&B."""
-    service_name = "logging"
-
-    def __init__(self, csv_logger: "CSVLogger") -> None:
-        self._csv = csv_logger
-
-    def on_episode_end(self, episode: int, reward: float, info: Dict, metrics: Dict) -> None:
-        self._csv.log_training_episode(episode, reward, info, metrics)
-
-    def on_update(self, metrics: Dict[str, float]) -> None:
-        self._csv.log_update(metrics)
-
-    def on_training_end(self) -> None:
-        trainer = getattr(self, "_trainer", None)
-        if trainer is not None:
-            self._csv.save_summary({**trainer.checkpoint_progress(), **trainer.performance_metrics(),
-                                   **({"mpc_profile": trainer.mpc_summary()} if trainer.measure_mpc else {}),
-                                   **({"hybrid_profile": trainer.hybrid_summary()} if trainer.measure_hybrid else {})})
-        self._csv.close()
-
-
-
-class CheckpointHook(TrainingHook):
-    """Atomically save latest recovery state and the final budget model."""
-    service_name = "checkpoint"
-
-    def __init__(self, agent, output_dir, *, provenance=None, configuration=None,
-                 save_every_steps=None, save_every_updates=None):
+class _CheckpointWriter(TrainingHook):
+    def __init__(self, agent, output_dir, *, provenance=None, configuration=None):
         self._agent = agent
         self._dir = Path(output_dir)
         self._dir.mkdir(parents=True, exist_ok=True)
         self._provenance = dict(provenance or {})
         self._configuration = dict(configuration or {})
-        for name, value in (("save_every_steps", save_every_steps), ("save_every_updates", save_every_updates)):
-            if value is not None and (type(value) is not int or value <= 0):
-                raise ValueError(f"{name} must be a positive integer")
-        self._save_every_steps, self._save_every_updates = save_every_steps, save_every_updates
-        self._environment_steps = self._policy_version = self._latest_update = 0
-        self._due = False
-        self._crossed = []
+        self._environment_steps = self._policy_version = 0
         self._trainer = None
-
-    def bind_trainer(self, trainer):
-        self._trainer = trainer
-
-    def state_dict(self):
-        return {"latest_update": self._latest_update}
-
-    def load_state_dict(self, state):
-        self._latest_update = state["latest_update"]
-
-    def on_update(self, metrics):
-        previous_steps, previous_updates = self._environment_steps, self._policy_version
-        self._environment_steps = int(metrics["train/environment_steps"])
-        self._policy_version = int(metrics["train/updates"])
-        milestones = self._configuration.get("checkpoint", {}).get("milestones", [])
-        self._due = ((self._save_every_steps is not None and
-                      self._environment_steps // self._save_every_steps > previous_steps // self._save_every_steps)
-                     or (self._save_every_updates is not None and
-                         self._policy_version // self._save_every_updates > previous_updates // self._save_every_updates))
-        if self._configuration.get("pipeline"):
-            self._crossed = [n for n in milestones if previous_steps < n <= self._environment_steps]
-            self._due |= bool(self._crossed)
-        else:
-            self._crossed = [self._environment_steps] if self._environment_steps in milestones else []
-
-    def on_checkpoint_boundary(self):
-        if self._due:
-            self._latest_update = self._policy_version
-            self._save(self._dir / "latest.pt", resumable=True)
-            for milestone in self._crossed:
-                self._save(self._dir / f"step_{milestone}.pt", resumable=True)
-            self._crossed.clear()
-            self._due = False
-
-    def request_recovery_checkpoint(self):
-        self._due = True
-
-    def on_training_end(self):
-        if self._trainer is None:
-            return
-        if self._trainer.checkpoint_ready and self._policy_version > self._latest_update:
-            self._latest_update = self._policy_version
-            self._save(self._dir / "latest.pt", resumable=True)
-        if self._trainer.budget_reached() and not self._configuration.get("pipeline"):
-            self._save(self._dir / "final.pt")
 
     def _save(self, path, *, selection=None, resumable=False):
         training = self._trainer.checkpoint_state() if resumable else None
@@ -375,7 +47,67 @@ class CheckpointHook(TrainingHook):
                  progress=progress, selection=selection, training_state=training)
 
 
-class EvaluationCheckpointHook(CheckpointHook):
+class CheckpointHook(_CheckpointWriter):
+    """Save restart state at safe boundaries and the final policy at the budget."""
+    service_name = "checkpoint"
+
+    def __init__(self, agent, output_dir, *, provenance=None, configuration=None,
+                 save_every_steps=None, save_every_updates=None):
+        super().__init__(agent, output_dir, provenance=provenance, configuration=configuration)
+        for name, value in (("save_every_steps", save_every_steps), ("save_every_updates", save_every_updates)):
+            if value is not None and (type(value) is not int or value <= 0):
+                raise ValueError(f"{name} must be a positive integer")
+        self._save_every_steps, self._save_every_updates = save_every_steps, save_every_updates
+        self._milestones = self._configuration.get("checkpoint", {}).get("milestones", [])
+        self._latest_update = 0
+        self._due = False
+        self._crossed = []
+
+    def state_dict(self):
+        return {"latest_update": self._latest_update}
+
+    def load_state_dict(self, state):
+        self._latest_update = state["latest_update"]
+
+    def on_update(self, metrics):
+        previous_steps, previous_updates = self._environment_steps, self._policy_version
+        self._environment_steps = int(metrics["train/environment_steps"])
+        self._policy_version = int(metrics["train/updates"])
+        self._crossed = [step for step in self._milestones if previous_steps < step <= self._environment_steps]
+        self._due |= bool(self._crossed) or any(
+            cadence and current // cadence > previous // cadence
+            for cadence, current, previous in (
+                (self._save_every_steps, self._environment_steps, previous_steps),
+                (self._save_every_updates, self._policy_version, previous_updates),
+            )
+        )
+
+    def request_recovery_checkpoint(self):
+        self._due = True
+
+    def on_checkpoint_boundary(self):
+        if self._due:
+            self.save_recovery()
+
+    def save_recovery(self):
+        """Commit current hook state, including changes within the same update."""
+        self._latest_update = self._policy_version
+        self._save(self._dir / "latest.pt", resumable=True)
+        for milestone in self._crossed:
+            self._save(self._dir / f"step_{milestone}.pt", resumable=True)
+        self._crossed.clear()
+        self._due = False
+
+    def on_training_end(self):
+        if self._trainer is None:
+            return
+        if self._trainer.checkpoint_ready and (self._due or self._policy_version > self._latest_update):
+            self.save_recovery()
+        if self._trainer.budget_reached() and not self._configuration.get("pipeline"):
+            self._save(self._dir / "final.pt")
+
+
+class EvaluationCheckpointHook(_CheckpointWriter):
     """Select ``best.pt`` using deterministic racing outcomes.
 
     Completion selection uses earned progress, clean finishes and lap times.
@@ -419,7 +151,6 @@ class EvaluationCheckpointHook(CheckpointHook):
         self._evaluation_count = 0
         self._blocked = 0.0
         self.evaluation_seconds = 0.0
-        self._policy_version = 0
         self._background = background
         self._recovery_checkpoint = recovery_checkpoint
         self._backbone = backbone
@@ -434,9 +165,14 @@ class EvaluationCheckpointHook(CheckpointHook):
         self._start_evaluation()
 
     def on_training_end(self):
+        draining = bool(self._pending)
         self._start_evaluation()
         while self._pending:
             self._collect_evaluation(wait=True)
+        # Unified recovery carries the completed queue to the next attempt.
+        if (draining and self._configuration.get("protocol") == "ppo-unified-v1"
+                and self._recovery_checkpoint is not None and self._trainer is not None and self._trainer.checkpoint_ready):
+            self._recovery_checkpoint.save_recovery()
         if self._background is not None and self._trainer is not None and self._trainer.budget_reached():
             if self._best_score is None or not (self._dir / "best.pt").is_file():
                 raise RuntimeError("Training reached its budget without a validation-selected best.pt")
@@ -744,76 +480,11 @@ class EvaluationCheckpointHook(CheckpointHook):
                 self._publish_best(record)
             self._write_evaluation_csv([record])
 
-        if self._wandb is not None:
-            scalar_metrics = {
-                f"eval/{key}": value
-                for key, value in summary.items()
-                if isinstance(value, (int, float)) and value is not None
-            }
-            if completed_episodes is not None:
-                scalar_metrics["eval/training_episode"] = completed_episodes
-            scalar_metrics["eval/environment_steps"] = environment_steps
-            for group in ("transfer", "adaptation"):
-                scalar_metrics.update({f"{group}/{k}": v for k, v in record.get(group, {}).items()})
-            if self._selection_strategy in ("clean_progress", "clean_progress_time"):
-                best = score if is_best else self._best_score
-                scalar_metrics.update({"eval/policy_version": policy_version,
-                    "eval/best_clean_completion_rate": best[0], "eval/best_earned_normalized_progress": best[1]})
-                for bundle, row in summary["per_map"].items():
-                    name = Path(bundle).parent.name or bundle
-                    for key in ("clean_completion_rate", "earned_normalized_progress", "successful_lap_time_s"):
-                        if row[key] is not None:
-                            scalar_metrics[f"eval/map/{name}/{key}"] = row[key]
-            self._wandb.log_metrics(scalar_metrics)
-
-        if self._console is not None and self._selection_strategy in {"team_completion", "lap_time"}:
-            finish = summary.get("mean_clean_finish_time_s")
-            finish_text = "n/a" if finish is None else f"{finish:.2f}s"
-            completion_key = "team_both_finished_rate" if self._selection_strategy == "team_completion" else "completion_rate"
-            lap_time = summary.get("mean_valid_lap_time_s")
-            lap_text = "n/a" if lap_time is None else f"{lap_time:.2f}s"
-            self._console.print_info(
-                f"checkpoint eval races={summary.get('episodes', 0)} steps={environment_steps} "
-                f"{'both_finished' if self._selection_strategy == 'team_completion' else 'completion'}={summary.get(completion_key, 0):.1%} "
-                f"failed={summary.get('learner_failure_rate', 0):.1%} "
-                f"timeout={summary.get('timeout_rate', 0):.1%} "
-                f"lap_time={lap_text} clean_finish={finish_text} "
-                f"checkpoint={'saved best' if is_best else 'kept previous'}")
-        elif self._console is not None:
-            finish = summary.get("mean_clean_finish_time_s")
-            finish_text = "n/a" if finish is None else f"{float(finish):.1f}"
-            progress_key = {"clean_progress_time": "earned_normalized_progress", "clean_progress": "earned_normalized_progress",
-                            "completion_progress": "mean_net_progress"}.get(self._selection_strategy, "mean_progress")
-            completion_key = "clean_completion_rate" if self._selection_strategy in ("clean_progress", "clean_progress_time") else "completion_rate"
-            self._console.print_info(
-                "checkpoint eval  "
-                f"episode={completed_episodes}  steps={environment_steps}  "
-                f"completion={float(summary.get(completion_key, 0.0)):.1%}  "
-                f"collision={float(summary.get('collision_rate', 0.0)):.1%}  "
-                f"timeout={float(summary.get('timeout_rate', 0.0)):.1%}  "
-                f"{progress_key}={float(summary.get(progress_key, 0.0)):.3f}  "
-                f"clean_finish_s={finish_text}  best={is_best}"
-            )
-
         if is_best:
             self._best_score = score
             if self._background is None:
                 self._save(self._dir / "best.pt", selection=record)
 
-
-class PhysicsEpisodeHook(TrainingHook):
-    """Write sampled episode physics through the shared provenance logger."""
-    requires_transition_record = True
-    service_name = "logging"
-
-    def __init__(self, output_dir, *, transition_records=False) -> None:
-        from core.provenance import PhysicsEpisodeLog
-        self.requires_transition_record = transition_records
-        self._log = PhysicsEpisodeLog(output_dir)
-        self.path = self._log.path
-
-    def on_episode_start(self, metadata) -> None:
-        self._log.write(metadata['episode_id'], metadata['map_id'], metadata.get('physics'))
-
-    def on_step(self, record) -> None:
-        self._log.write(record.episode_id, record.map_id, record.info.get('physics'))
+        if self._console is not None or self._wandb is not None:
+            policy = getattr(getattr(self._trainer, "reports", None), "logging", None)
+            log_selection(record, summary, self._best_score, self._console, self._wandb, policy)

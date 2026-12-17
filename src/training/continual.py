@@ -611,7 +611,7 @@ class ContinualHook(TrainingHook):
         try:
             check_evaluation_spec(self.spec, task.spec)
             trainer.task, trainer.scenario = task, active
-            trainer.reports.task = task
+            trainer.reports.bind_task(task)
             # Worker trajectory IDs and local episode counters restart with collectors.
             if not trainer.worker_states:
                 trainer._worker_policy_starts.clear()
@@ -636,7 +636,7 @@ class ContinualHook(TrainingHook):
             # Make baseline evaluation recoverable even if the allocation ends
             # before its initial CPU evaluations finish.
             trainer.checkpoint_ready = True
-            self.checkpointer._save(self.output / "latest.pt", resumable=True)
+            self.checkpointer.save_recovery()
             baseline = self._evaluate(self.families if self.explicit_tasks else self.validation,
                                       episodes=10 if self.explicit_tasks else None)
             if self.explicit_tasks:
@@ -644,7 +644,7 @@ class ContinualHook(TrainingHook):
             self.evaluations.append(dict(completed_stages=0, global_steps=0, tasks=baseline))
             self._record_curve(baseline, task_steps=0)
             trainer.checkpoint_ready = True
-            self.checkpointer._save(self.output / "latest.pt", resumable=True)
+            self.checkpointer.save_recovery()
         self._write_results()  # Replace any output newer than the durable recovery checkpoint.
         try:
             if self.explicit_tasks:
@@ -694,7 +694,7 @@ class ContinualHook(TrainingHook):
                 if not self.complete:
                     self._record_curve(evaluation, task_steps=0)
                 # Metadata commits the evaluation and next stage in the same atomic payload as optimizer/RNG.
-                self.checkpointer._save(self.output / "latest.pt", resumable=True)
+                self.checkpointer.save_recovery()
                 self.checkpointer._save(self.output / f"task_{self.index}_{self.families[self.index - 1]}.pt", resumable=True)
                 self._write_results()
             for hook in trainer.hooks:

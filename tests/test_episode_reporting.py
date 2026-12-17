@@ -3,13 +3,16 @@ import csv
 import json
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from loggers.csv_logger import CSVLogger
-from loggers.metric_policy import MetricPolicy
+from loggers.metric_policy import MetricPolicy, TrainingLogPolicy
 from loggers.wandb_logger import WandbLogger
-from training.hooks import ConsoleHook, CSVHook, WandbHook
+from metrics.racing_eval import create_episode_facts, training_episode_totals
+from tasks.specification import EpisodeLimits
+from training.hooks import CheckpointHook, ConsoleHook, CSVHook, TrainingLogHook, WandbHook
 from training.race_reporting import RaceTrainingReports
 from test_torchrl_ppo import Capture, trainer
 
@@ -245,3 +248,284 @@ def test_metric_profiles_keep_new_default_axis_with_episode_values(config):
     if "metrics" not in config:
         assert selected == fields
     assert MetricPolicy({"groups": {"train": False}}).filter(fields) == {}
+
+
+def test_logging_overrides_and_legacy_defaults():
+    legacy = TrainingLogPolicy({})
+    assert legacy.episodes and legacy.physics and legacy.telemetry and not legacy.aggregate
+    scenario = {"logging": {"profile": "standard"},
+                "wandb": {"enabled": True, "logging": {"metrics": ["episode/reward"]}}}
+    policy = TrainingLogPolicy(scenario)
+    assert policy.wandb_episodes and not policy.episodes
+    scenario["logging"].update(episodes=False, physics_episodes=True, telemetry=True)
+    policy = TrainingLogPolicy(scenario)
+    assert policy.physics and policy.telemetry and not policy.details
+    scenario["logging"]["profile"] = "off"
+    policy = TrainingLogPolicy(scenario)
+    assert not (policy.enabled or policy.details or policy.physics or policy.telemetry)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("profile", "unknown"), ("episodes", 1), ("every_updates", 0), ("every_updates", True),
+])
+def test_invalid_training_logging_options(key, value):
+    with pytest.raises(ValueError, match=f"logging.{key}"):
+        TrainingLogPolicy({"logging": {key: value}})
+
+
+def test_interval_uses_eligible_samples_and_publishes_once_per_destination():
+    policy = TrainingLogPolicy({"logging": {"profile": "standard", "every_updates": 2}})
+    limits = EpisodeLimits(max_steps=20, target_laps=3, termination_mode="all_agents",
+                           finish_agents=("a",), finish_on_laps=True)
+    local, console, dashboard = Mock(), Mock(), Mock()
+    hook = TrainingLogHook(policy, local, console, dashboard)
+    for update in (1, 2):
+        race = create_episode_facts(episode=update, agent_ids=["a", "b", "opponent"],
+                                    trainable_ids=["a", "b"], opponent_ids=["opponent"])
+        a, b = race.agents["a"], race.agents["b"]
+        a.speed_sum, a.speed_count = (3., 1) if update == 1 else (9., 3)
+        b.speed_sum, b.speed_count = 1., 1
+        a.progress_delta_samples, a.net_progress = 1, 3.1 if update == 1 else 2.25
+        b.timed_out = True
+        if update == 1:
+            a.finish_step, a.terminal_reason = 20, "race_complete"
+            a.valid_lap_times_steps = [20]
+        else:
+            a.collision_step, a.terminal_reason = 2, "collision"
+        totals = training_episode_totals(race, reward=update, timestep=.1, limits=limits)
+        hook.on_update({"train/updates": update, "perf/workers/0/steps": 10})
+        hook.on_episode_end(update, update, {}, {"_episode_totals": totals})
+        hook.on_checkpoint_boundary()
+    expected = {"train/updates": 2, "train/episodes/count": 2, "train/episodes/reward": 1.5,
+                "train/episodes/completion_rate": .5, "train/episodes/collision_rate": .25,
+                "train/episodes/terminations/race_complete": 1, "train/episodes/terminations/collision": 1,
+                "train/episodes/terminations/time_limit": 2, "train/episodes/normalized_progress": .875,
+                "train/episodes/successful_lap_time_s": 2., "train/episodes/mean_speed": 14 / 6}
+    local.log_update.assert_called_once_with(expected)
+    console.on_update.assert_called_once_with(expected)
+    dashboard.log_metrics.assert_called_once_with(expected)
+    assert not hook.totals
+
+
+def test_interrupted_interval_recovers_progress_and_publishes_only_new_samples(tmp_path, monkeypatch):
+    wandb = Mock()
+    wandb.init.return_value = SimpleNamespace(name="offline", id="fixture", url=None)
+    monkeypatch.setitem(sys.modules, "wandb", wandb)
+    scenario = {"logging": {"profile": "standard", "every_updates": 2}}
+    policy = TrainingLogPolicy(scenario)
+    dashboard = WandbLogger("test", config=scenario, mode="offline")
+    messages = []
+    csv_logger = CSVLogger(tmp_path)
+
+    def setup():
+        console = ConsoleHook(SimpleNamespace(print_info=messages.append))
+        logging = TrainingLogHook(policy, csv_logger, console, dashboard)
+        owner, _ = trainer(logging)
+        recovery = CheckpointHook(owner.agent, tmp_path, save_every_updates=1)
+        owner.hooks.append(recovery)
+        recovery.bind_trainer(owner)
+        owner.total_steps, owner.checkpoint_ready = 12, True
+        return owner
+
+    def publish(owner, reward):
+        owner._updates += 1
+        owner._environment_steps += 4
+        owner.reports.completed += 1
+        for hook in owner.hooks:
+            hook.on_update(owner.counter_metrics())
+            hook.on_episode_end(0, reward, {}, {"_episode_totals": {"count": 1, "reward": reward}})
+            hook.on_checkpoint_boundary()
+
+    original = setup()
+    publish(original, 99.)
+    assert not messages and not (tmp_path / "update_metrics.csv").exists()
+    wandb.log.assert_not_called()
+    resumed = setup()
+    state, _ = resumed.agent.resume_training(tmp_path / "latest.pt")
+    assert state["hooks"] == {"CheckpointHook": {"latest_update": 1}}
+    resumed.restore_training_state(state)
+    assert resumed.checkpoint_progress() == original.checkpoint_progress()
+    publish(resumed, 3.)
+    csv_logger.close()
+    expected = {**resumed.counter_metrics(), "train/episodes/count": 1, "train/episodes/reward": 3.}
+    assert len(messages) == 1 and "update 2" in messages[0] and "reward=3" in messages[0]
+    with (tmp_path / "update_metrics.csv").open() as stream:
+        assert list(csv.DictReader(stream)) == [{k: str(v) for k, v in expected.items()}]
+    assert wandb.init.call_args.kwargs["mode"] == "offline"
+    wandb.log.assert_called_once_with(expected, step=None)
+    wandb.save.assert_not_called()
+    wandb.log_artifact.assert_not_called()
+
+
+def test_disabled_dashboard_skips_serialization(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("disabled dashboard prepared external data")
+
+    monkeypatch.setattr(WandbLogger, "_flatten_config", unexpected)
+    monkeypatch.setattr(WandbLogger, "_filter_metrics", unexpected)
+    logger = WandbLogger("test", config={"logging": {"profile": "standard"}}, mode="disabled")
+    logger.log_metrics({"train/updates": 2})
+    assert not logger.should_log("train")
+
+
+def test_logging_profiles_preserve_training_and_flush_partial_interval(tmp_path, monkeypatch):
+    from agents.common.checkpoints import read_checkpoint
+    from application.train import run_training
+    from core.agent_roles import resolve_agent_roles
+    from core.configuration import PROJECT_ROOT
+    from core.scenario import load_and_expand_scenario
+    from loggers.console import ConsoleLogger
+    from training.runtime import preserve_random_state
+    from utils.torch_io import validate_checkpoint_compatibility
+
+    source = PROJECT_ROOT / "scenarios/ppo_lap_completion_pretrain.yaml"
+    config = load_and_expand_scenario(source, overrides=[
+        "wandb.enabled=false", "execution.params.device=cpu", "experiment.parallel_envs=1",
+        "experiment.envs_per_worker=1", "experiment.total_steps=12", "environment.max_steps=2",
+        "evaluation.enabled=false", "algorithm.params.frames_per_batch=4", "algorithm.params.n_steps=4",
+        "algorithm.params.batch_size=4", "algorithm.params.n_epochs=1", "network.actor_hidden_dims=[8]",
+        "network.critic_hidden_dims=[8]", "logging.every_updates=2"])
+    assert config["logging"]["profile"] == "standard"
+    monkeypatch.setenv("F110_RUN_SUFFIX", "profiles")
+    reference = None
+    for profile in ("off", "minimal", "standard", "detailed", "debug"):
+        directory = tmp_path / profile
+        config["logging"]["profile"] = profile
+        args = SimpleNamespace(checkpoint=None, output_dir=str(directory), run_id="profiles", scenario=str(source))
+        with preserve_random_state():
+            run_training(config, args, ConsoleLogger(False), source.parent, resolve_agent_roles(config["agents"]))
+        saved = read_checkpoint(directory / "latest.pt")
+        state = saved["training"]
+        result = dict(models=saved["models"], optimizer=state["optimizer"], scheduler=state["scheduler"],
+                      rng=state["rng"], progress=state["progress"])
+        if reference is None:
+            reference = result
+        else:
+            validate_checkpoint_compatibility(result, reference)
+        assert state["progress"]["updates"] == 3
+        assert (directory / "episode_metrics.csv").exists() == (profile in ("detailed", "debug"))
+        assert (directory / "physics_episodes.jsonl").exists() == (profile == "debug")
+        path = directory / "update_metrics.csv"
+        if profile == "off":
+            assert not path.exists()
+            continue
+        with path.open() as handle:
+            rows = list(csv.DictReader(handle))
+        assert [r["train/updates"] for r in rows] == ["2", "3"]
+        if profile == "minimal":
+            assert "train/episodes/count" not in rows[0]
+            continue
+        assert [r["train/episodes/count"] for r in rows] == ["4", "2"]
+        if profile == "standard":
+            expected = [float(r["train/episodes/reward"]) for r in rows]
+        else:
+            with (directory / "episode_metrics.csv").open() as handle:
+                rewards = [float(r["reward"]) for r in csv.DictReader(handle)]
+            assert expected == pytest.approx([sum(rewards[:4]) / 4, sum(rewards[4:]) / 2])
+
+
+def test_compact_laps_keep_valid_denominators_without_histories(monkeypatch):
+    from metrics import racing_eval
+
+    def unexpected(*args):
+        pytest.fail("aggregate logging requested penalty details")
+
+    monkeypatch.setattr(racing_eval, "terminal_penalty_event", unexpected)
+    race = create_episode_facts(episode=0, agent_ids=["a"], trainable_ids=["a"], opponent_ids=[])
+    for step in range(1, 8):
+        info = dict(track_limits=dict(exceeded=step == 4), lap_start_step=1,
+                    lap_crossed=step in (3, 5, 7), lap_time_steps=step)
+        racing_eval.update_agent_step_facts(race, step_idx=step, infos={"a": info}, collect_details=False)
+    a = race.agents["a"]
+    assert not (a.lap_times_steps or a.valid_lap_times_steps or a.lap_boundary_violations or a.lap_offtrack_sums)
+    limits = SimpleNamespace(finish_on_laps=False, target_laps=1)
+    totals = training_episode_totals(race, 0, .1, limits)
+    assert totals["valid_laps"] == 2 and totals["lap_time"] == 1.
+
+
+@pytest.mark.parametrize("profile,pipeline", [("standard", False), ("off", True)])
+def test_unified_worker_keeps_recovery_without_building_races(monkeypatch, profile, pipeline):
+    from core.scenario import load_and_expand_scenario
+    from test_native_torchrl_env import zero_policy
+    from training import process_collection as collection
+    from training.runtime import preserve_random_state
+
+    scenario = load_and_expand_scenario("scenarios/ppo_p0.yaml", overrides=[
+        "wandb.enabled=false", "environment.max_steps=1", "diagnostics.training_aggregates=false",
+        f"logging.profile={profile}", "algorithm.params.frames_per_batch=2", "algorithm.params.n_steps=2"])
+    if pipeline:
+        scenario["pipeline"] = {"id": "fixture"}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("disabled diagnostics were collected")
+
+    monkeypatch.setattr(collection, "_worker_reports", {})
+    monkeypatch.setattr(collection, "_worker_telemetry", unexpected)
+    monkeypatch.setattr(RaceTrainingReports, "_episode_details", unexpected)
+    monkeypatch.setattr(RaceTrainingReports, "_record_details", unexpected)
+    monkeypatch.setattr("training.race_reporting.for_environment", unexpected)
+    factory = collection.RaceEnvFactory(
+        scenario, None, "ppo", "fixture", 0, 2, 0, 42,
+        dict(reward_mode="individual", team_reward_reduction="mean"), False,
+        next(iter(scenario["agents"])), logging_policy=TrainingLogPolicy(scenario))
+    with preserve_random_state():
+        env = factory._make_env(0, 42)
+        try:
+            collection.pre_collect_profile()
+            env.step(zero_policy(env.reset()))
+            packet = collection.worker_collection_report()
+            assert "inference" not in packet and "collection_seconds" not in packet
+            assert "routing" not in packet
+            assert ("process" in packet) == pipeline
+            assert set(packet.get("process", {})) <= {"cpu_seconds", "peak_rss_bytes"}
+            assert packet["recovery"]["slots"][0]["actions"].shape[0] == 1
+            bundle = scenario["maps"]["train"][0]
+            assert packet["exposure"][bundle, "steps"] == packet["exposure"][bundle, "episodes"] == 1
+            assert (bundle, "laps") in packet["exposure"]
+            start, end = packet["race_events"][0][0][1]
+            assert "physics" not in start[1][0]
+            metrics = end[1][-1]
+            assert set(metrics) == ({"_episode_totals"} if profile == "standard" else set())
+        finally:
+            env.close()
+
+
+def test_metric_groups_are_independent_and_use_interval_denominators():
+    from collections import Counter
+    from metrics.routing import count_macro, count_step
+
+    policy = TrainingLogPolicy({"logging": {"profile": "standard", "every_updates": 2,
+        "groups": {"team": True, "agents": True, "specialists": True, "switches": True,
+                   "learning_rate": False, "curriculum": False}}})
+    assert not policy.details
+    local = Mock()
+    hook = TrainingLogHook(policy, local, Mock())
+    task = SimpleNamespace(hierarchical=True, categorical=True, action_contract=SimpleNamespace(layers=()),
+                           bank=SimpleNamespace(manifest=[{"name": "first"}, {"name": "second"}]))
+    hook.bind_trainer(SimpleNamespace(task=task))
+    limits = SimpleNamespace(finish_on_laps=True, finish_agents=["blue", "green"], target_laps=1)
+    for index, duration in enumerate([1, 3]):
+        race = create_episode_facts(episode=index, agent_ids=limits.finish_agents,
+                                    trainable_ids=limits.finish_agents, opponent_ids=[])
+        race.agents["green"].individual_reward_total = 2 * index
+        if index:
+            race.agents["blue"].collision_step = 1
+        totals = training_episode_totals(race, 4, .1, limits, policy.groups)
+        counts = Counter()
+        for _ in range(duration):
+            count_step(counts, None, .1, False)
+        count_macro(counts, index, index - 1, 3, duration, .1 * duration, None, None, None, None)
+        hook.on_routing_counts(counts)
+        hook.on_update({"train/updates": index + 1, "train/learning_rate": .1, "cl/streak": index})
+        hook.on_episode_end(index, 4, {}, {"_episode_totals": totals})
+        hook.on_checkpoint_boundary()
+    local.log_update.assert_called_once()
+    row = local.log_update.call_args.args[0]
+    assert row["train/team/collision_rate"] == .5
+    assert row["train/agents/green/individual_reward"] == 1.
+    assert row["train/routing/selection/second/execution_fraction"] == .75
+    assert row["train/routing/switch_frequency"] == 1.
+    assert "train/learning_rate" not in row and "cl/streak" not in row
+    assert "train/routing/selection_entropy" not in row and "train/routing/mean_requested_k" not in row
+    assert not any(key.startswith("train/routing/feature/") for key in row)
+    assert not hook.routing_counts and not hook.totals

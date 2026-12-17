@@ -379,7 +379,7 @@ def test_supervisor_terminates_trainer_group(tmp_path, failure):
                                                               (None, None, (None, None))])
 def test_application_wandb_identity_keeps_native_resume_precedence(tmp_path, monkeypatch, saved_id, configured_id, expected):
     from contextlib import ExitStack
-    from application import train
+    from application import train, training_setup
 
     class StopSetup(Exception):
         pass
@@ -389,9 +389,9 @@ def test_application_wandb_identity_keeps_native_resume_precedence(tmp_path, mon
                 "checkpoint": {}, "wandb": {"enabled": True, "id": configured_id}}
     if saved_id:
         scenario["checkpoint"]["resume"] = "existing.pt"
-        monkeypatch.setattr(train, "resolve_checkpoint_path", lambda *a, **kw: tmp_path / "existing.pt")
-        monkeypatch.setattr(train, "read_checkpoint", lambda *a: {"metadata": {"provenance": {"wandb_run_id": saved_id}}, "training": {}})
-        monkeypatch.setattr(train, "validate_resume_experiment", lambda *a: None)
+        monkeypatch.setattr(training_setup, "resolve_checkpoint_path", lambda *a, **kw: tmp_path / "existing.pt")
+        monkeypatch.setattr(training_setup, "read_checkpoint", lambda *a: {"metadata": {"provenance": {"wandb_run_id": saved_id}}, "training": {}})
+        monkeypatch.setattr(training_setup, "validate_resume_experiment", lambda *a: None)
 
     def logger(**kwargs):
         observed.append(kwargs)
@@ -400,8 +400,8 @@ def test_application_wandb_identity_keeps_native_resume_precedence(tmp_path, mon
     def stop(*args, **kwargs):
         raise StopSetup
 
-    monkeypatch.setattr(train, "WandbLogger", logger)
-    monkeypatch.setattr(train, "create_race_task", stop)
+    monkeypatch.setattr(training_setup, "WandbLogger", logger)
+    monkeypatch.setattr(training_setup, "create_race_task", stop)
     args = SimpleNamespace(checkpoint=None, run_id="native-run", output_dir=str(tmp_path))
     with ExitStack() as resources, pytest.raises(StopSetup):
         train._run_training(scenario, args, None, tmp_path, SimpleNamespace(policy_agents=["policy"]), resources)

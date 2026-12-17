@@ -207,6 +207,7 @@ class NativeRaceTorchRLEnv(EnvBase):
         self.render_mode = task.render_mode
         self.snapshot: TaskSnapshot | None = None
         self.last_step: TaskStep | None = None
+        self.last_rewards = None
         self.on_physics_step = None
         self.on_reset = None
         self.on_decision = None
@@ -311,7 +312,7 @@ class NativeRaceTorchRLEnv(EnvBase):
         self._observations.fill(0)
         self._terminated.fill(False)
         self._truncated.fill(False)
-        self.snapshot, self.last_step = snapshot, None
+        self.snapshot, self.last_step, self.last_rewards = snapshot, None, None
         self.environment_episode += 1
         for i, aid in enumerate(self.agent_ids):
             self._observations[i, :len(snapshot.observations[aid])] = snapshot.observations[aid]
@@ -442,6 +443,7 @@ class NativeRaceTorchRLEnv(EnvBase):
             rewards = (self.profile_call("race_bookkeeping_reward", self.reward_mapping.from_step,
                                          result, self.agent_ids)
                        if self.profile_call else self.reward_mapping.from_step(result, self.agent_ids))
+            self.last_rewards = rewards
             real_values[obs_end + 1:obs_end + 1 + n] = [rewards.get(aid, 0.0) for aid in self.agent_ids]
             real_values[obs_end + 1 + n:obs_end + 1 + 2 * n] = [
                 result.decisions[aid].individual_reward if aid in result.decisions else 0.0

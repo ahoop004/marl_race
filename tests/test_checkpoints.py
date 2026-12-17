@@ -141,6 +141,75 @@ def test_atomic_failure_preserves_valid_file_and_cleans_temporary(tmp_path, monk
     assert [item.name for item in tmp_path.iterdir()] == ["latest.pt"]
 
 
+def test_checkpoint_cadence_and_retained_milestones_share_update_boundaries(tmp_path, monkeypatch):
+    training, _ = trainer(Capture(False), n_epochs=1)
+    config = {"checkpoint": {"milestones": [5, 6, 11, 18, 28]}}
+    recovery = CheckpointHook(training.agent, tmp_path, configuration=config,
+                              save_every_steps=10, save_every_updates=3)
+    training.hooks.append(recovery)
+    written = []
+    save = training.agent.save_checkpoint
+
+    def record(path, **kwargs):
+        written.append((path.name, kwargs["progress"]["environment_steps"]))
+        save(path, **kwargs)
+
+    monkeypatch.setattr(training.agent, "save_checkpoint", record)
+    recovery.request_recovery_checkpoint()
+    training.train(total_steps=21)
+    assert written == [
+        ("latest.pt", 4), ("latest.pt", 8), ("step_5.pt", 8), ("step_6.pt", 8),
+        ("latest.pt", 12), ("step_11.pt", 12), ("latest.pt", 20), ("step_18.pt", 20),
+        ("latest.pt", 21), ("final.pt", 21)]
+    for name, step in written:
+        if name.startswith("step_"):
+            state = read_checkpoint(tmp_path / name)["training"]
+            assert state["progress"]["environment_steps"] == step
+            assert state["hooks"]["CheckpointHook"]["latest_update"] == state["progress"]["updates"]
+
+
+def test_unified_recovery_records_pending_and_drained_selection_at_same_update(tmp_path, monkeypatch):
+    from agents.common.checkpoints import checkpoint_sha256
+
+    class Background:
+        def snapshot(self, version):
+            return tmp_path / f"snapshot_{version}.pt"
+
+        def start(self, version):
+            assert queue == [[version]]
+
+        def result(self, version, *, wait):
+            assert wait
+            return {"completion_rate": 1., "evaluation_started_unix": 0.,
+                    "snapshot_sha256": checkpoint_sha256(self.snapshot(version))}, 1.
+
+        def prune(self, versions):
+            pass
+
+    training, _ = trainer(Capture(False))
+    config = {"protocol": "ppo-unified-v1"}
+    recovery = CheckpointHook(training.agent, tmp_path, configuration=config, save_every_updates=1)
+    selection = EvaluationCheckpointHook(training.agent, tmp_path, None, 100, evaluate_every_steps=4,
+        background=Background(), configuration=config, recovery_checkpoint=recovery, selection_strategy="lap_time")
+    training.hooks.extend([recovery, selection])
+    queue = []
+    save = training.agent.save_checkpoint
+
+    def record(path, **kwargs):
+        if path.name == "latest.pt":
+            state = kwargs["training_state"]["hooks"]["EvaluationCheckpointHook"]
+            queue.append([job["policy_version"] for job in state["pending_evaluations"]])
+        save(path, **kwargs)
+
+    monkeypatch.setattr(training.agent, "save_checkpoint", record)
+    training.train(total_steps=4)
+    assert queue == [[1], []]
+    state = read_checkpoint(tmp_path / "latest.pt")["training"]
+    assert state["hooks"]["EvaluationCheckpointHook"]["evaluation_count"] == 1
+    assert read_checkpoint(tmp_path / "best.pt")["metadata"]["selection"]["is_best"]
+    assert read_checkpoint(tmp_path / "final.pt")["training"] is None
+
+
 def test_background_selection_bounds_work_and_publishes_in_policy_order(tmp_path):
     from agents.common.checkpoints import checkpoint_sha256
 
@@ -1008,3 +1077,76 @@ def test_recovery_preserves_launch_snapshots(tmp_path):
     original = [path.read_bytes() for path in files]
     CSVLogger(tmp_path, {"experiment": {"total_steps": 32}}, append=True).close()
     assert [path.read_bytes() for path in files] == original
+
+
+@pytest.mark.parametrize("mode", ["shared", "independent"])
+def test_inference_exports_keep_actor_ownership_and_pin_references(tmp_path, mode):
+    from agents.common.inference import export_inference, read_inference
+    from test_torchrl_mappo import IDS
+
+    _, trained = modular_transfer_pair(actor_mode=mode)
+    _, restored = modular_transfer_pair(actor_mode=mode)
+    source, actor, reference = (tmp_path / name for name in ("best.pt", "actor.pt", "reference.pt"))
+    trained.save_checkpoint(source, selection={"is_best": True, "episode_results": [{}]})
+    export_inference(source, actor)
+    export_inference(source, reference, kind="reference")
+    with pytest.raises(FileExistsError):
+        export_inference(source, source)
+    with pytest.raises(ValueError, match="evaluation only"):
+        read_checkpoint(actor)
+    observation = np.zeros((len(IDS), trained.obs_dim), dtype=np.float32)
+    expected, _ = trained.act_batch(IDS, observation, deterministic=True)
+    restored.load_for_evaluation(reference)
+    actual, _ = restored.act_batch(IDS, observation, deterministic=True)
+    for aid in IDS:
+        np.testing.assert_array_equal(expected[aid], actual[aid])
+    source.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="content hash"):
+        restored.load_for_evaluation(reference)
+    source.unlink()
+    with pytest.raises(FileNotFoundError):
+        restored.load_for_evaluation(reference)
+    payload = read_inference(actor)
+    assert payload["training"] is None and set(payload["models"]) == {"actor"}
+    assert payload["metadata"]["selection"] == {"is_best": True}
+    restored.load_for_evaluation(actor)
+    for k, v in trained.actor.state_dict().items():
+        assert torch.equal(restored.actor.state_dict()[k], v)
+
+
+@pytest.mark.parametrize("mode", ["shared", "per_agent"])
+def test_adapter_export_rebuilds_expanded_actor_and_checks_backbone_before_loading(tmp_path, mode):
+    from agents.common.inference import export_inference
+
+    base, trained, _ = modular_lora_pair(mode=mode)
+    _, restored, _ = modular_lora_pair(mode=mode)
+    source, checkpoint, output = (tmp_path / name for name in ("base.pt", "best.pt", "export/adapter.pt"))
+    base.save_checkpoint(source)
+    trained.initialize_from_checkpoint(source, scope="actor_only", observation_extension="frenet_neighbors")
+    with torch.no_grad():
+        for p in trained.actor.parameters():
+            if p.requires_grad:
+                p.add_(.25)
+    trained.save_checkpoint(checkpoint)
+    rng = torch.get_rng_state()
+    export_inference(checkpoint, output, kind="adapter")
+    assert torch.equal(torch.get_rng_state(), rng)
+    payload = safe_load(output)
+    assert not any(k.startswith("net.") for k in payload["models"]["actor"])
+    assert payload["backbone"]["path"] == "../base.pt"
+    checkpoint.unlink()
+    restored.load_for_evaluation(output)
+    assert torch.equal(torch.get_rng_state(), rng)
+    for key, value in trained.actor.state_dict().items():
+        assert torch.equal(restored.actor.state_dict()[key], value)
+    with torch.no_grad():
+        next(restored.actor.parameters()).add_(1)
+    original = deepcopy(restored.actor.state_dict())
+    source.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="content hash"):
+        restored.load_for_evaluation(output)
+    source.unlink()
+    with pytest.raises(FileNotFoundError):
+        restored.load_for_evaluation(output)
+    for key, value in original.items():
+        assert torch.equal(restored.actor.state_dict()[key], value)

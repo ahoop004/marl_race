@@ -119,3 +119,16 @@ def validate_resume_experiment(metadata, scenario):
             if "assets" not in details and name in current_maps:
                 current_maps[name].pop("assets", None)
     validate_checkpoint_compatibility(stored_provenance, {"map_protocols": current_maps})
+
+
+if __name__ == "__main__":
+    import argparse
+    from agents.common.inference import export_inference
+
+    parser = argparse.ArgumentParser(description="Create an evaluation-only export at a new path.")
+    parser.add_argument("checkpoint", help="Training checkpoint or run directory")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--kind", choices=("actor", "adapter", "reference"), default="actor")
+    parser.add_argument("--backbone", type=Path, help="Relocated frozen PPO checkpoint for an adapter")
+    args = parser.parse_args()
+    export_inference(resolve_checkpoint_path(args.checkpoint), args.output, kind=args.kind, backbone=args.backbone)

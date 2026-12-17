@@ -108,13 +108,11 @@ def run_group(job):
         learner = None
         descriptor = scenario.get('_benchmark_policy')
         if descriptor and descriptor.get('checkpoint'):
-            from agents.common.checkpoints import read_checkpoint
+            from agents.common.inference import read_inference
             from training.algorithms import create_learner, learner_params
             params = learner_params(scenario, task.spec, 'ppo')
             learner = create_learner('ppo', task.spec, dict(params, device='cpu'), training=False)
-            checkpoint = read_checkpoint(descriptor['checkpoint'])
-            if checkpoint['_identity']['sha256'] != descriptor['sha256']:
-                raise ValueError('Changed benchmark checkpoint')
+            checkpoint = read_inference(descriptor['checkpoint'], expected_sha256=descriptor['sha256'])
             learner.load_for_evaluation(checkpoint)
             learner.actor.eval()
         for trial in trials:

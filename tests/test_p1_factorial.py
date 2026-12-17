@@ -40,7 +40,7 @@ def test_design_and_allocation(monkeypatch, tmp_path):
 
 
 def test_frozen_wandb_init(tmp_path, monkeypatch):
-    from application import train
+    from application import train, training_setup
     from core.agent_roles import resolve_agent_roles
     from loggers.metric_policy import MetricPolicy
     row = row_for(1)
@@ -55,9 +55,9 @@ def test_frozen_wandb_init(tmp_path, monkeypatch):
     fake = Mock()
     fake.init.return_value = None
     monkeypatch.setitem(sys.modules, "wandb", fake)
-    monkeypatch.setattr(train.os, "sched_getaffinity", lambda _: range(38))
-    monkeypatch.setattr(train, "set_run_id_env", lambda _: None)
-    monkeypatch.setattr(train, "seed_process", Mock(side_effect=StopIteration))
+    monkeypatch.setattr(training_setup.os, "sched_getaffinity", lambda _: range(38))
+    monkeypatch.setattr(training_setup, "set_run_id_env", lambda _: None)
+    monkeypatch.setattr(training_setup, "seed_process", Mock(side_effect=StopIteration))
     args = SimpleNamespace(checkpoint=None, run_id=row["run_id"], output_dir=tmp_path)
     with ExitStack() as resources, pytest.raises(StopIteration):
         train._run_training(loaded, args, None, tmp_path, resolve_agent_roles(loaded["agents"]), resources)

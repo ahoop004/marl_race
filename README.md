@@ -68,6 +68,85 @@ scenario and its task overrides. Evaluation prefers `best.pt` and falls back
 to `final.pt` for completed runs without a selection checkpoint. The selection
 and final protocols use the scenario’s configured maps and seeds.
 
+### Checkpoints and evaluation exports
+
+`latest.pt` holds restart state, `best.pt` holds the policy selected on
+validation races and `final.pt` holds the policy at the end of training.
+Use `checkpoint.every_steps` or `checkpoint.every_updates` to set the recovery
+interval. Set either to `null` to disable that trigger. Unified saves every
+update by default. Logging frequency has no effect on these saves.
+
+Use `--set 'checkpoint.milestones=[10000,20000]'` to retain two additional
+restart files, or `--set 'checkpoint.milestones=[]'` to retain none. The first
+completed update reaching each threshold saves `step_<threshold>.pt` with
+the actual progress. Multiple triggers share one replacement of `latest.pt`.
+Queue changes, curriculum transitions and a controlled stop can require
+additional saves. Changing the list leaves existing files in place.
+
+To create an evaluation export, choose a new output path and run one of
+these commands from the repository root.
+
+```bash
+PYTHONPATH=src python -m application.checkpoints RUN_DIR actor.pt
+PYTHONPATH=src python -m application.checkpoints RUN_DIR policy_ref.pt --kind reference
+PYTHONPATH=src python -m application.checkpoints LORA_RUN_DIR adapter.pt --kind adapter
+```
+
+Pass the new file to `--eval --checkpoint` with the matching scenario.
+An actor export includes the trained actor and its routing and model contracts.
+A reference points to the full policy checkpoint. A LoRA adapter export
+includes the learned changes and references the original PPO backbone.
+Use `--backbone PATH` at export time if that checkpoint moved. Referenced
+files must remain at their relative paths and match their saved SHA-256
+hashes. Keep the original training files for resume and transfer.
+
+### Training logs
+
+New runs use `logging.profile=standard` and write `update_metrics.csv` once
+per training update. To log every fifth update, append
+`--set logging.every_updates=5` to a training command. To keep individual
+race records, add `--set logging.profile=detailed`.
+
+| Profile | Default training output |
+| --- | --- |
+| `off` | No routine training metrics or W&B session |
+| `minimal` | Progress counters, elapsed time and throughput |
+| `standard` | Minimal output plus learner statistics and completed-race aggregates |
+| `detailed` | Standard output plus individual episode records |
+| `debug` | Detailed output plus available physics data and telemetry by worker and rank |
+
+Each interval combines completed races across workers and ranks. Reward is
+averaged per race, speed per valid learner sample and lap time per valid lap.
+Progress is the fraction of the configured lap target earned by each learner,
+clipped to the range from zero to one. Completion includes only learners
+eligible to finish.
+Learner statistics describe the last update in the interval. Normal shutdown
+writes a final partial interval. An abrupt stop can lose buffered metrics.
+
+Set `logging.episodes`, `logging.physics_episodes` or `logging.telemetry`
+to `true` or `false` to override an enabled profile. Use `null` for its default.
+Explicit W&B episode metrics can request episode details independently of
+local files. Set `logging.episodes=false` to suppress both. Frozen configurations
+without a profile keep the legacy defaults. The configuration snapshot, run
+summary, evaluation schedule and recovery checkpoints remain available with
+logging off.
+
+To report switch frequency without individual race files, add
+`--set logging.groups.switches=true` to a standard run. The other optional
+aggregate groups are `specialists`, `duration`, `routing_entropy`, `composition`,
+`geometry`, `agents` and `team`. Debug enables all of them. Scenarios with
+`diagnostics.training_aggregates=true` also enable applicable routing and
+geometry groups in standard and detailed runs. Each group accepts an explicit
+`false`. Use `curriculum`, `adaptation` and `learning_rate` under the same
+prefix to control progress and dashboard metrics. Curriculum gates and
+selection records still retain the data needed to verify results. Unified V2
+keeps worker CPU time and peak memory for its separate resource report.
+
+Use `--set wandb.mode=offline` with W&B enabled to keep a run local. Sync a
+chosen run later with `wandb sync <offline-run-directory>`. Training sends
+scalar updates through the configured W&B filters. Uploads of checkpoints,
+artifacts and media require a separate action.
+
 ### Matched hierarchical composition controls
 
 CL-B is the learned K5 categorical control. The matched K20 control is

@@ -1,7 +1,103 @@
-"""Dashboard selection only; training and checkpoint selection retain all facts."""
+"""Training output policy and destination-specific dashboard filters."""
 from fnmatch import fnmatchcase
 
 from training.evaluation_config import EVALUATION_STRATEGIES
+
+
+class TrainingLogPolicy:
+    """Resolve optional training outputs independently of selection and recovery."""
+
+    _telemetry_prefixes = ("perf/workers/", "perf/ranks/", "perf/worker_")
+    _routing = {"specialists", "switches", "duration", "routing_entropy", "composition", "geometry"}
+    _progress = {
+        "train/environment_steps", "train/physics_steps", "train/agent_steps",
+        "train/updates", "train/completed_episodes", "train/optimizer_steps_total",
+        "perf/elapsed_seconds", "perf/environment_steps_per_second",
+    }
+
+    def __init__(self, scenario):
+        settings = scenario.get("logging", {})
+        if not isinstance(settings, dict):
+            raise ValueError("logging must be a mapping")
+        # Frozen configurations predating profiles retain their original outputs.
+        profile = settings.get("profile", "detailed")
+        if profile not in ("off", "minimal", "standard", "detailed", "debug"):
+            raise ValueError("logging.profile must be off, minimal, standard, detailed or debug")
+        self.every_updates = settings.get("every_updates", 1)
+        if type(self.every_updates) is not int or self.every_updates < 1:
+            raise ValueError("logging.every_updates must be a positive integer")
+        self.enabled = profile != "off"
+        self.minimal = profile == "minimal"
+        self.debug = profile == "debug"
+
+        def option(name, default, options=settings):
+            value = options.get(name)
+            if value is not None and type(value) is not bool:
+                path = "logging" if options is settings else "logging.groups"
+                raise ValueError(f"{path}.{name} must be boolean or null")
+            return self.enabled and (default if value is None else value)
+
+        self.legacy = legacy = "profile" not in settings
+        self.episodes = option("episodes", profile in ("detailed", "debug") or settings.get("csv_exports", False))
+        self.physics = option("physics_episodes", self.debug or legacy)
+        wandb = scenario.get("wandb", {})
+        dashboard = wandb.get("logging") or {}
+        custom = dashboard.get("metrics") or {}
+        rules = custom if isinstance(custom, dict) else dict.fromkeys(custom, True)
+        groups = dashboard.get("groups", {})
+        requested = (dashboard.get("profile") == "debug" or dashboard.get("episode_details")
+                     or groups.get("reward_components")
+                     or any(key.startswith("episode/") and value for key, value in rules.items()))
+        self.wandb_episodes = bool(wandb.get("enabled") and wandb.get("mode") != "disabled"
+                                   and groups.get("train", True) and option("episodes", self.episodes or requested))
+        self.details = self.episodes or self.wandb_episodes
+        self.reward_components = self.episodes or (self.wandb_episodes and
+            groups.get("reward_components", self.debug or dashboard.get("profile") == "debug"))
+        self.hierarchy_details = self.episodes or (self.wandb_episodes and (
+            not rules or any(key.startswith(("episode/hierarchical/", "episode/composition/",
+                                           "episode/duration/", "episode/regularization/", "episode/*"))
+                             and value for key, value in rules.items())))
+        self.aggregate = self.enabled and not (self.minimal or legacy)
+        experiment = scenario.get("experiment", {})
+        profiling = experiment.get("measure_stages") or experiment.get("measure_collector_startup", False)
+        self.telemetry = option("telemetry", legacy or self.debug or profiling)
+        self.pipeline = bool(scenario.get("pipeline"))
+        self.episode_update_metrics = settings.get("episode_update_metrics", False)
+        overrides = settings.get("groups", {})
+        defaults = dict.fromkeys(self._routing, self.debug or (
+            not self.minimal and scenario.get("diagnostics", {}).get("training_aggregates", False)))
+        defaults.update(agents=self.debug, team=self.debug, curriculum=not self.minimal,
+                        adaptation=not self.minimal, learning_rate=not self.minimal)
+        if not isinstance(overrides, dict) or overrides.keys() - defaults.keys():
+            raise ValueError("logging.groups must be a mapping of known training metric groups")
+        self.groups = {name for name, default in defaults.items() if option(name, default, overrides)}
+        self.routing = self.groups & self._routing
+        self.learner_metrics = self.enabled and not self.minimal
+        self.composition = option("composition", self.episodes or "composition" in self.groups, overrides)
+        self.agent_metrics = bool(self.groups & {"agents", "team"})
+
+    def update_metrics(self, metrics):
+        if not self.enabled:
+            return {}
+
+        def include(key):
+            if key.startswith(self._telemetry_prefixes):
+                return self.telemetry
+            if key.startswith(("cl/", "perf/cl_")):
+                return "curriculum" in self.groups
+            if key.endswith("/learning_rate"):
+                return "learning_rate" in self.groups
+            if key.startswith("train/routing/"):
+                return bool(self.routing)
+            if key.startswith("train/composition/"):
+                return self.composition
+            if key.startswith(("train/duration/", "train/optimizer_entropy/", "train/distribution_entropy")):
+                name = key.rsplit("/", 1)[-1]
+                group = "duration" if "duration" in name or "/joint/" in key else "routing_entropy"
+                return self.legacy or group in self.groups
+            return self.learner_metrics or key in self._progress
+        return {key: value for key, value in metrics.items()
+                if include(key) and (value is None or isinstance(value, (str, int, float, bool)))}
 
 
 AXES = {
@@ -30,7 +126,8 @@ CORE = (
     "episode/regularization/*", "eval/regularization/*",
     "train/*/policy_loss", "train/*/value_loss", "train/*/entropy", "train/*/approx_kl",
     "train/learning_rate", "train/*/learning_rate", "train/kl_early_stop",
-    "train/agent_steps", "train/update_agent_samples", "train/rollout_agent_samples",
+    "train/agent_steps", "train/physics_steps", "train/update_agent_samples", "train/rollout_agent_samples",
+    "train/episodes/*", "train/agents/*", "train/team/*", "train/completed_episodes", "perf/elapsed_seconds",
     "train/updates", "train/optimizer_steps", "train/optimizer_steps_total",
     "train/action_std", "train/action_saturation", "train/last_checked_kl",
     "perf/end_to_end_env_steps_per_second", "perf/update_seconds",
@@ -64,7 +161,7 @@ class MetricPolicy:
         profile = self.config.get("profile", "auto")
         if profile not in {"auto", "lap_completion", "racing", "debug"}:
             raise ValueError("wandb.logging.profile must be auto, lap_completion, racing, or debug")
-        self.debug = profile == "debug"
+        self.debug = profile == "debug" or scenario.get("logging", {}).get("profile") == "debug"
         self.shared_reward = scenario.get("mappo", {}).get("reward_mode") == "team_shared"
         self.finite_training = scenario.get("environment", {}).get("episode_termination", {}).get("lap_completion", True)
         self.selection_strategy = scenario.get("evaluation", {}).get("selection_strategy")
@@ -80,8 +177,8 @@ class MetricPolicy:
                       if scenario.get("experiment", {}).get("async_evaluation") else ())
         patterns = (*CORE, *profiling, *continual, *async_eval, *(LAP_COMPLETION if self.lap_completion else RACING))
         if scenario.get("protocol") == "ppo-unified-v1":
-            patterns += ("train/physics_steps", "train/completed_episodes", "train/explained_variance",
-                         "train/map/*", "train/episodes/*", "eval/map/*", "eval/best_*",
+            patterns += ("train/physics_steps", "train/explained_variance",
+                         "train/map/*", "eval/map/*", "eval/best_*",
                          "eval/policy_version", "eval/clean_completion_rate", "eval/earned_normalized_progress",
                          "eval/successful_lap_time_s")
         if scenario.get("phase2"):

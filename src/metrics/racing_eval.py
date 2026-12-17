@@ -67,7 +67,9 @@ class AgentEpisodeFacts:
     collision_step: Optional[int] = None
     timed_out: bool = False
     final_progress: Optional[float] = None
-    speed_samples: list[float] = field(default_factory=list)
+    speed_sum: float = 0.0
+    speed_count: int = 0
+    peak_speed: float = 0.0
     outcome: str = "unknown"
     terminal_reason: Optional[str] = None
     finish_position: Optional[int] = None
@@ -82,6 +84,8 @@ class AgentEpisodeFacts:
     _lap_started: bool = False
     _lap_offtrack_sum: float = 0.0
     _lap_exceeded: bool = False
+    valid_lap_steps: int = 0
+    valid_lap_count: int = 0
 
     @property
     def completed(self) -> bool:
@@ -150,6 +154,7 @@ def update_agent_step_facts(
     truncations: Optional[Mapping[str, bool]] = None,
     agent_states: Optional[Mapping[str, Any]] = None,
     collect_speed: bool = True,
+    collect_details: bool = True,
 ) -> None:
     episode.steps = max(episode.steps, int(step_idx))
     terminations = terminations or {}
@@ -167,21 +172,27 @@ def update_agent_step_facts(
         limits = info.get("track_limits")
         if isinstance(limits, Mapping):
             if facts._lap_started:
-                facts._lap_offtrack_sum += float(limits["offtrack_distance"])
+                if collect_details:
+                    facts._lap_offtrack_sum += float(limits["offtrack_distance"])
                 facts._lap_exceeded |= bool(limits["exceeded"])
             if info.get("lap_crossed") and info.get("lap_time_steps") is not None:
                 duration = int(info["lap_time_steps"])
-                facts.lap_times_steps.append(duration)
-                facts.lap_offtrack_sums.append(facts._lap_offtrack_sum)
-                facts.lap_boundary_violations.append(facts._lap_exceeded)
+                if collect_details:
+                    facts.lap_times_steps.append(duration)
+                    facts.lap_offtrack_sums.append(facts._lap_offtrack_sum)
+                    facts.lap_boundary_violations.append(facts._lap_exceeded)
                 if not facts._lap_exceeded:
-                    facts.valid_lap_times_steps.append(duration)
+                    if collect_details:
+                        facts.valid_lap_times_steps.append(duration)
+                    else:
+                        facts.valid_lap_steps += duration
+                        facts.valid_lap_count += 1
                 facts._lap_offtrack_sum = 0.0
                 facts._lap_exceeded = False
             if info.get("lap_start_step") is not None:
                 facts._lap_started = True
         facts.final_lap_count = int(info.get("lap_count", facts.final_lap_count))
-        penalty = terminal_penalty_event(agent_id, info)
+        penalty = terminal_penalty_event(agent_id, info) if collect_details else None
         if penalty is not None and penalty not in facts.penalty_events:
             facts.penalty_events.append(penalty)
         terminal_reason = info.get("terminal_reason")
@@ -210,11 +221,11 @@ def update_agent_step_facts(
                 # rewards spawn placement; positive-only sums reward oscillation.
                 facts.net_progress += delta
                 facts.progress_delta_samples += 1
-            progress = _float_or_none(centerline.get("progress"))
+            progress = _float_or_none(centerline.get("progress")) if collect_details else None
             if progress is not None:
                 facts.final_progress = float(np.clip(progress, 0.0, 1.0))
         state = agent_states.get(agent_id)
-        if state is not None:
+        if collect_details and state is not None:
             progress = getattr(state, "progress", None)
             if facts.final_progress is None and progress is not None:
                 state_progress = _float_or_none(getattr(progress, "progress", None))
@@ -225,7 +236,64 @@ def update_agent_step_facts(
             speed = (float(np.linalg.norm(np.asarray(velocity, dtype=np.float32))) if velocity is not None
                      else _float_or_none(centerline.get("vs")) if isinstance(centerline, Mapping) else None)
             if speed is not None and np.isfinite(speed):
-                facts.speed_samples.append(abs(speed))
+                speed = abs(speed)
+                facts.speed_sum += speed
+                facts.speed_count += 1
+                facts.peak_speed = max(facts.peak_speed, speed)
+
+
+def training_episode_totals(episode: EvalEpisodeFacts, reward, timestep, limits, groups=()):
+    """Additive race and learner counts for aggregation across unequal batches."""
+    totals = Counter(count=1, reward=reward)
+    for aid in episode.trainable_team:
+        agent = episode.agents[aid]
+        totals["agents"] += 1
+        totals["collisions"] += int(agent.collided)
+        reason = agent.terminal_reason or ("time_limit" if agent.timed_out else "other")
+        totals["terminations/" + reason] += 1
+        if limits.finish_on_laps and aid in limits.finish_agents:
+            totals["eligible"] += 1
+            totals["finished"] += int(agent.completed)
+        if agent.progress_delta_samples and limits.target_laps:
+            totals["progress"] += min(1., max(0., agent.net_progress / limits.target_laps))
+            totals["progress_count"] += 1
+        totals["lap_time"] += (agent.valid_lap_steps + sum(agent.valid_lap_times_steps)) * timestep
+        totals["valid_laps"] += agent.valid_lap_count + len(agent.valid_lap_times_steps)
+        totals["speed"] += agent.speed_sum
+        totals["speed_count"] += agent.speed_count
+        if "agents" in groups:
+            prefix = f"train/agents/{aid}/"
+            totals[prefix + "individual_reward"] += agent.individual_reward_total
+            totals[prefix + "collision_rate"] += int(agent.collided)
+            if limits.finish_on_laps and aid in limits.finish_agents:
+                totals[prefix + "completion_rate"] += int(agent.completed)
+    if "team" in groups and len(episode.trainable_team) > 1:
+        totals["train/team/reward"] += reward
+        totals["train/team/collision_rate"] += int(totals["collisions"] > 0)
+        if totals["eligible"]:
+            totals["train/team/all_finished_rate"] += int(totals["finished"] == totals["eligible"])
+    return totals
+
+
+def training_episode_means(totals, *, aggregate=True):
+    """Use each metric's own denominator. Missing observations stay missing."""
+    metrics = {key: value / totals["count"] for key, value in totals.items() if key.startswith("train/")}
+    if not aggregate:
+        return metrics
+    values = {key: value for key, value in totals.items() if key == "count" or key.startswith("terminations/")}
+    for key, numerator, denominator in (
+        ("reward", "reward", "count"), ("collision_rate", "collisions", "agents"),
+        ("completion_rate", "finished", "eligible"), ("normalized_progress", "progress", "progress_count"),
+        ("successful_lap_time_s", "lap_time", "valid_laps"), ("mean_speed", "speed", "speed_count"),
+    ):
+        if totals[denominator]:
+            values[key] = totals[numerator] / totals[denominator]
+    for key in ("clean_completion_rate", "track_limit_rate", "timeout_rate",
+                "episode_length", "no_progress_termination_rate", "net_progress_laps"):
+        if key in totals:
+            values[key] = totals[key] / (totals["progress_count"] if key == "net_progress_laps" else totals["count"])
+    metrics.update({"train/episodes/" + key: value for key, value in values.items()})
+    return metrics
 
 
 def finalize_episode_facts(episode: EvalEpisodeFacts) -> EvalEpisodeFacts:
@@ -266,9 +334,9 @@ def episode_race_record(episode: EvalEpisodeFacts, *, timestep: float,
             "mean_valid_lap_time_s": float(np.mean(valid)) if valid else None,
             "valid_lap_times_s": valid,
             "fastest_valid_lap_s": min(valid) if valid else None,
-            "mean_speed_m_s": float(np.mean(f.speed_samples)) if f.speed_samples else None,
+            "mean_speed_m_s": f.speed_sum / f.speed_count if f.speed_count else None,
             "zero_progress": abs(f.net_progress) <= 1e-3 if f.progress_delta_samples else None,
-            "stationary": max(f.speed_samples) < 0.1 if f.speed_samples else None,
+            "stationary": f.peak_speed < 0.1 if f.speed_count else None,
         }
         if include_rewards and aid in episode.trainable_team:
             agents[aid].update(reward=f.reward_total, individual_reward=f.individual_reward_total,
@@ -427,12 +495,8 @@ def aggregate_eval_episodes(
     summary["mean_progress"] = _mean(
         _team_mean_progress(ep, trainable_ids) for ep in episodes
     )
-    summary["mean_speed"] = _mean(
-        speed
-        for ep in episodes
-        for aid in trainable_ids
-        for speed in ep.agents.get(aid, AgentEpisodeFacts(aid, "trainable")).speed_samples
-    )
+    samples = sum(f.speed_count for f in progress_facts)
+    summary["mean_speed"] = sum(f.speed_sum for f in progress_facts) / max(samples, 1)
 
     if len(trainable_ids) == 1 and len(opponent_ids) == 1 and focal_agent_id and opponent_agent_id:
         summary.update(
@@ -489,7 +553,7 @@ def aggregate_eval_episodes(
             "collision_rate": _rate(f.collided for f in facts),
             "mean_net_progress": _mean(f.net_progress for f in facts) if all(f.progress_delta_samples for f in facts) else None,
             "zero_progress_episode_count": sum(abs(f.net_progress) <= 1e-3 for f in facts if f.progress_delta_samples),
-            "stationary_episode_count": sum(max(f.speed_samples) < 0.1 for f in facts if f.speed_samples),
+            "stationary_episode_count": sum(f.peak_speed < 0.1 for f in facts if f.speed_count),
         }
     summary["stationary_threshold_m_s"] = 0.1
     summary["zero_progress_threshold_laps"] = 1e-3

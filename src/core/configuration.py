@@ -112,6 +112,10 @@ def validate_configuration(config):
         value = checkpoint.get(key)
         if value is not None and (type(value) is not int or value <= 0):
             raise ScenarioError(f"checkpoint.{key} must be a positive integer or null")
+    milestones = checkpoint.get("milestones", [])
+    if (not isinstance(milestones, list) or any(type(step) is not int or step <= 0 for step in milestones)
+            or len(set(milestones)) != len(milestones)):
+        raise ScenarioError("checkpoint.milestones must be a list of distinct positive integer steps")
     if checkpoint.get("resume") is not None and (not isinstance(checkpoint["resume"], str) or not checkpoint["resume"].strip()):
         raise ScenarioError("checkpoint.resume must be a path or null")
     expected_gae = "gae" if algorithm["name"] == "ppo" else "multi_agent_gae"
