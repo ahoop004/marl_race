@@ -1,0 +1,1465 @@
+{
+  "schema_version": "2.0.0",
+  "algorithm": "driving_demand.v2",
+  "map_id": "narrow_section_01",
+  "closed": true,
+  "length_m": 224.0127580312991,
+  "step_m": 0.09996107007197638,
+  "source_geometry_sha256": "6b1cb5c2eb76e6dd6f2a83139c1b658575561b9b485d30b6fb59e2dcf78000a8",
+  "geometry_algorithm": "directed_turns.v3",
+  "vehicle": {
+    "width_m": 0.27,
+    "wheelbase_m": 0.3302,
+    "steering_limit_rad": 0.523599,
+    "max_speed_mps": 9.28,
+    "lateral_mps2": 8.0,
+    "acceleration_mps2": 4.0,
+    "braking_mps2": 6.0
+  },
+  "weights": {
+    "corner_severity": 0.25,
+    "direction_changes": 0.15,
+    "braking_demand": 0.2,
+    "technical_complexity": 0.15,
+    "recovery_difficulty": 0.1,
+    "width_difficulty": 0.15
+  },
+  "window_m": 19.992214014395277,
+  "difficulty": {
+    "corner_severity": 21.785000407196446,
+    "direction_changes": 0.0,
+    "braking_demand": 32.97115248628137,
+    "technical_complexity": 0.0,
+    "recovery_difficulty": 29.00490852298081,
+    "width_difficulty": 19.70190220192031,
+    "overall": 17.89625678164151,
+    "peak_p95": 45.990815231060104
+  },
+  "annotation_types": [
+    "decreasing_radius",
+    "increasing_radius",
+    "double_apex",
+    "rapid_reversal",
+    "technical_sequence",
+    "recovery_zone",
+    "heavy_braking_zone",
+    "acceleration_zone",
+    "high_speed_section",
+    "high_speed_entry",
+    "low_speed_section",
+    "high_steering_demand",
+    "linked_corners",
+    "compound_turn",
+    "tightening_sequence",
+    "opening_sequence",
+    "fast_to_slow",
+    "slow_to_fast",
+    "combined_braking_cornering",
+    "combined_acceleration_cornering",
+    "steering_reversal",
+    "high_steering_rate",
+    "interrupted_acceleration",
+    "limited_recovery",
+    "sustained_cornering",
+    "rhythm_change",
+    "constant_radius",
+    "early_apex",
+    "late_apex",
+    "triple_apex",
+    "extended_hairpin",
+    "shallow_bend",
+    "high_speed_sweeper",
+    "low_speed_hairpin",
+    "variable_radius",
+    "abrupt_entry",
+    "abrupt_exit",
+    "narrow_section",
+    "wide_section",
+    "constriction",
+    "expansion",
+    "bottleneck",
+    "narrow_entry",
+    "narrow_exit",
+    "mid_corner_constriction",
+    "passing_zone",
+    "limited_passing",
+    "passing_into_braking",
+    "side_by_side_clearance",
+    "straight_to_hairpin",
+    "straight_to_chicane",
+    "sweeper_to_hairpin",
+    "hairpin_to_straight",
+    "hairpin_to_hairpin",
+    "chicane_to_hairpin",
+    "sweeper_to_chicane",
+    "hairpin_to_sweeper",
+    "chicane_to_chicane",
+    "sweeper_to_opposing_sweeper"
+  ],
+  "severity_definition": "Maximum local difficulty in interval divided by 100",
+  "annotations": [
+    {
+      "id": "annotation_0001",
+      "type": "recovery_zone",
+      "start_m": 37.18551806677522,
+      "end_m": 76.87006288534984,
+      "crosses_seam": false,
+      "length_m": 39.68454481857462,
+      "severity": 0.41773932040514156,
+      "entry_speed_mps": 9.28,
+      "exit_speed_mps": 9.28,
+      "related_segments": [
+        "segment_0003"
+      ]
+    },
+    {
+      "id": "annotation_0002",
+      "type": "recovery_zone",
+      "start_m": 93.16371730708198,
+      "end_m": 132.9482231957286,
+      "crosses_seam": false,
+      "length_m": 39.7845058886466,
+      "severity": 0.4185448088556869,
+      "entry_speed_mps": 9.28,
+      "exit_speed_mps": 9.28,
+      "related_segments": [
+        "segment_0005"
+      ]
+    },
+    {
+      "id": "annotation_0003",
+      "type": "recovery_zone",
+      "start_m": 149.14191654738877,
+      "end_m": 188.92642243603535,
+      "crosses_seam": false,
+      "length_m": 39.7845058886466,
+      "severity": 0.41828628876066903,
+      "entry_speed_mps": 9.278193081807025,
+      "exit_speed_mps": 9.28,
+      "related_segments": [
+        "segment_0007"
+      ]
+    },
+    {
+      "id": "annotation_0004",
+      "type": "recovery_zone",
+      "start_m": 205.12011578769554,
+      "end_m": 20.891863645043063,
+      "crosses_seam": true,
+      "length_m": 39.7845058886466,
+      "severity": 0.4180086193905779,
+      "entry_speed_mps": 9.270180701590704,
+      "exit_speed_mps": 9.28,
+      "related_segments": [
+        "segment_0001"
+      ]
+    },
+    {
+      "id": "annotation_0005",
+      "type": "heavy_braking_zone",
+      "start_m": 20.99182471511504,
+      "end_m": 25.490072868353977,
+      "crosses_seam": false,
+      "length_m": 4.498248153238937,
+      "severity": 0.45138321878936233,
+      "entry_speed_mps": 9.246251664832759,
+      "exit_speed_mps": 5.634463382232929,
+      "related_segments": [
+        "segment_0001",
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0006",
+      "type": "heavy_braking_zone",
+      "start_m": 76.97002395542181,
+      "end_m": 81.46827210866076,
+      "crosses_seam": false,
+      "length_m": 4.498248153238937,
+      "severity": 0.4513911395726031,
+      "entry_speed_mps": 9.264070715198688,
+      "exit_speed_mps": 5.6507372701100405,
+      "related_segments": [
+        "segment_0003",
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0007",
+      "type": "heavy_braking_zone",
+      "start_m": 132.9482231957286,
+      "end_m": 137.44647134896752,
+      "crosses_seam": false,
+      "length_m": 4.498248153238937,
+      "severity": 0.4509009714006082,
+      "entry_speed_mps": 9.28,
+      "exit_speed_mps": 5.671211763969803,
+      "related_segments": [
+        "segment_0005",
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0008",
+      "type": "heavy_braking_zone",
+      "start_m": 188.92642243603535,
+      "end_m": 193.4246705892743,
+      "crosses_seam": false,
+      "length_m": 4.498248153238937,
+      "severity": 0.45089169469896073,
+      "entry_speed_mps": 9.28,
+      "exit_speed_mps": 5.694170913919513,
+      "related_segments": [
+        "segment_0007",
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0009",
+      "type": "acceleration_zone",
+      "start_m": 30.288204231808844,
+      "end_m": 37.18551806677522,
+      "crosses_seam": false,
+      "length_m": 6.89731383496637,
+      "severity": 0.46039277497194286,
+      "entry_speed_mps": 5.606749201241949,
+      "exit_speed_mps": 9.28,
+      "related_segments": [
+        "segment_0002",
+        "segment_0003"
+      ]
+    },
+    {
+      "id": "annotation_0010",
+      "type": "acceleration_zone",
+      "start_m": 86.26640347211561,
+      "end_m": 93.16371730708198,
+      "crosses_seam": false,
+      "length_m": 6.89731383496637,
+      "severity": 0.460402593907957,
+      "entry_speed_mps": 5.595883630703471,
+      "exit_speed_mps": 9.28,
+      "related_segments": [
+        "segment_0004",
+        "segment_0005"
+      ]
+    },
+    {
+      "id": "annotation_0011",
+      "type": "acceleration_zone",
+      "start_m": 142.2446027124224,
+      "end_m": 149.14191654738877,
+      "crosses_seam": false,
+      "length_m": 6.89731383496637,
+      "severity": 0.4599149068677967,
+      "entry_speed_mps": 5.586331295450972,
+      "exit_speed_mps": 9.278193081807025,
+      "related_segments": [
+        "segment_0006",
+        "segment_0007"
+      ]
+    },
+    {
+      "id": "annotation_0012",
+      "type": "acceleration_zone",
+      "start_m": 198.22280195272916,
+      "end_m": 205.12011578769554,
+      "crosses_seam": false,
+      "length_m": 6.89731383496637,
+      "severity": 0.45990717452977087,
+      "entry_speed_mps": 5.579562262596497,
+      "exit_speed_mps": 9.270180701590704,
+      "related_segments": [
+        "segment_0008",
+        "segment_0001"
+      ]
+    },
+    {
+      "id": "annotation_0013",
+      "type": "high_speed_section",
+      "start_m": 34.186685964615926,
+      "end_m": 78.96924535686134,
+      "crosses_seam": false,
+      "length_m": 44.78255939224542,
+      "severity": 0.4366109999758821,
+      "entry_speed_mps": 7.906397242735051,
+      "exit_speed_mps": 7.863354843762788,
+      "related_segments": [
+        "segment_0003"
+      ]
+    },
+    {
+      "id": "annotation_0014",
+      "type": "high_speed_section",
+      "start_m": 90.1648852049227,
+      "end_m": 134.94744459716813,
+      "crosses_seam": false,
+      "length_m": 44.78255939224542,
+      "severity": 0.4360692008965678,
+      "entry_speed_mps": 7.892049362062395,
+      "exit_speed_mps": 7.883588262547863,
+      "related_segments": [
+        "segment_0005"
+      ]
+    },
+    {
+      "id": "annotation_0015",
+      "type": "high_speed_section",
+      "start_m": 146.24304551530145,
+      "end_m": 191.02560490754686,
+      "crosses_seam": false,
+      "length_m": 44.78255939224542,
+      "severity": 0.43672105477823264,
+      "entry_speed_mps": 7.93056735716891,
+      "exit_speed_mps": 7.823833496289157,
+      "related_segments": [
+        "segment_0007"
+      ]
+    },
+    {
+      "id": "annotation_0016",
+      "type": "high_speed_section",
+      "start_m": 202.2212447556082,
+      "end_m": 22.991046116554568,
+      "crosses_seam": true,
+      "length_m": 44.78255939224542,
+      "severity": 0.43665502801929434,
+      "entry_speed_mps": 7.921191954715277,
+      "exit_speed_mps": 7.842353794119998,
+      "related_segments": [
+        "segment_0001"
+      ]
+    },
+    {
+      "id": "annotation_0017",
+      "type": "high_speed_entry",
+      "start_m": 24.59042323770619,
+      "end_m": 26.589644639145718,
+      "crosses_seam": false,
+      "length_m": 1.9992214014395278,
+      "severity": 0.4568945216087517,
+      "entry_speed_mps": 6.50461279234428,
+      "exit_speed_mps": 5.547587011952179,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0018",
+      "type": "high_speed_entry",
+      "start_m": 80.56862247801297,
+      "end_m": 82.5678438794525,
+      "crosses_seam": false,
+      "length_m": 1.9992214014395278,
+      "severity": 0.4569040965924214,
+      "entry_speed_mps": 6.529917606303178,
+      "exit_speed_mps": 5.547544465528679,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0019",
+      "type": "high_speed_entry",
+      "start_m": 136.6467827883917,
+      "end_m": 138.64600418983125,
+      "crosses_seam": false,
+      "length_m": 1.9992214014395278,
+      "severity": 0.45691604318591494,
+      "entry_speed_mps": 6.462113090831762,
+      "exit_speed_mps": 5.548779940119483,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0020",
+      "type": "high_speed_entry",
+      "start_m": 192.6249820286985,
+      "end_m": 194.624203430138,
+      "crosses_seam": false,
+      "length_m": 1.9992214014395278,
+      "severity": 0.45690813867161784,
+      "entry_speed_mps": 6.482271602134295,
+      "exit_speed_mps": 5.548630588079983,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0021",
+      "type": "combined_braking_cornering",
+      "start_m": 24.790345377850144,
+      "end_m": 25.590033938425954,
+      "length_m": 0.7996885605758111,
+      "crosses_seam": false,
+      "severity": 0.4518868959452053,
+      "entry_speed_mps": 6.31750915287041,
+      "exit_speed_mps": 5.58814300841966,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0022",
+      "type": "combined_braking_cornering",
+      "start_m": 80.76854461815692,
+      "end_m": 81.56823317873273,
+      "length_m": 0.7996885605758111,
+      "crosses_seam": false,
+      "severity": 0.45189512806579324,
+      "entry_speed_mps": 6.343560377530964,
+      "exit_speed_mps": 5.596990162252312,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0023",
+      "type": "combined_braking_cornering",
+      "start_m": 136.7467438584637,
+      "end_m": 137.5464324190395,
+      "length_m": 0.7996885605758111,
+      "crosses_seam": false,
+      "severity": 0.45140603867399165,
+      "entry_speed_mps": 6.368624086711,
+      "exit_speed_mps": 5.608636922593531,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0024",
+      "type": "combined_braking_cornering",
+      "start_m": 192.72494309877047,
+      "end_m": 193.62459272941825,
+      "length_m": 0.8996496306477875,
+      "crosses_seam": false,
+      "severity": 0.45190166596083775,
+      "entry_speed_mps": 6.389077576847303,
+      "exit_speed_mps": 5.581677172043071,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0025",
+      "type": "combined_acceleration_cornering",
+      "start_m": 30.188243161736867,
+      "end_m": 31.18785386245663,
+      "length_m": 0.9996107007197639,
+      "crosses_seam": false,
+      "severity": 0.46039357309441103,
+      "entry_speed_mps": 5.574803470273259,
+      "exit_speed_mps": 6.206485361511306,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0026",
+      "type": "combined_acceleration_cornering",
+      "start_m": 86.26640347211561,
+      "end_m": 87.1660531027634,
+      "length_m": 0.8996496306477875,
+      "crosses_seam": false,
+      "severity": 0.460402593907957,
+      "entry_speed_mps": 5.595883630703471,
+      "exit_speed_mps": 6.188197339771508,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0027",
+      "type": "combined_acceleration_cornering",
+      "start_m": 142.2446027124224,
+      "end_m": 143.14425234307018,
+      "length_m": 0.8996496306477875,
+      "crosses_seam": false,
+      "severity": 0.4599149068677967,
+      "entry_speed_mps": 5.586331295450972,
+      "exit_speed_mps": 6.17280756453196,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0028",
+      "type": "combined_acceleration_cornering",
+      "start_m": 198.22280195272916,
+      "end_m": 199.22241265344894,
+      "length_m": 0.9996107007197639,
+      "crosses_seam": false,
+      "severity": 0.45990717452977087,
+      "entry_speed_mps": 5.579562262596497,
+      "exit_speed_mps": 6.225321290196334,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0029",
+      "type": "constant_radius",
+      "start_m": 24.59042323770619,
+      "end_m": 31.287814932528608,
+      "length_m": 6.697391694822418,
+      "crosses_seam": false,
+      "severity": 0.4603945376849305,
+      "entry_speed_mps": 6.50461279234428,
+      "exit_speed_mps": 6.270578051761252,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0030",
+      "type": "constant_radius",
+      "start_m": 80.56862247801297,
+      "end_m": 87.36597524290735,
+      "length_m": 6.797352764894394,
+      "crosses_seam": false,
+      "severity": 0.4604041236397336,
+      "entry_speed_mps": 6.529917606303178,
+      "exit_speed_mps": 6.316103501139511,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0031",
+      "type": "constant_radius",
+      "start_m": 136.6467827883917,
+      "end_m": 143.34417448321412,
+      "length_m": 6.697391694822418,
+      "crosses_seam": false,
+      "severity": 0.459916060582199,
+      "entry_speed_mps": 6.462113090831762,
+      "exit_speed_mps": 6.301026134677954,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0032",
+      "type": "constant_radius",
+      "start_m": 192.6249820286985,
+      "end_m": 199.3223737235209,
+      "length_m": 6.697391694822418,
+      "crosses_seam": false,
+      "severity": 0.45990815231060106,
+      "entry_speed_mps": 6.482271602134295,
+      "exit_speed_mps": 6.289222028736747,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0033",
+      "type": "abrupt_entry",
+      "start_m": 24.59042323770619,
+      "end_m": 26.589644639145718,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.4568945216087517,
+      "entry_speed_mps": 6.50461279234428,
+      "exit_speed_mps": 5.547587011952179,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0034",
+      "type": "abrupt_entry",
+      "start_m": 80.56862247801297,
+      "end_m": 82.5678438794525,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.4569040965924214,
+      "entry_speed_mps": 6.529917606303178,
+      "exit_speed_mps": 5.547544465528679,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0035",
+      "type": "abrupt_entry",
+      "start_m": 136.6467827883917,
+      "end_m": 138.64600418983125,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.45691604318591494,
+      "entry_speed_mps": 6.462113090831762,
+      "exit_speed_mps": 5.548779940119483,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0036",
+      "type": "abrupt_entry",
+      "start_m": 192.6249820286985,
+      "end_m": 194.624203430138,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.45690813867161784,
+      "entry_speed_mps": 6.482271602134295,
+      "exit_speed_mps": 5.548630588079983,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0037",
+      "type": "abrupt_exit",
+      "start_m": 29.28859353108908,
+      "end_m": 31.287814932528608,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.4603945361009512,
+      "entry_speed_mps": 5.5489031245713845,
+      "exit_speed_mps": 6.270578051761252,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0038",
+      "type": "abrupt_exit",
+      "start_m": 85.36675384146783,
+      "end_m": 87.36597524290735,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.4604041227224443,
+      "entry_speed_mps": 5.5476735113781865,
+      "exit_speed_mps": 6.316103501139511,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0039",
+      "type": "abrupt_exit",
+      "start_m": 141.3449530817746,
+      "end_m": 143.34417448321412,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.45991605927356843,
+      "entry_speed_mps": 5.547492552410681,
+      "exit_speed_mps": 6.301026134677954,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0040",
+      "type": "abrupt_exit",
+      "start_m": 197.32315232208137,
+      "end_m": 199.3223737235209,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.45990815000089313,
+      "entry_speed_mps": 5.548348302254998,
+      "exit_speed_mps": 6.289222028736747,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0041",
+      "type": "narrow_section",
+      "start_m": 24.690384307778167,
+      "end_m": 31.387776002600585,
+      "length_m": 6.697391694822418,
+      "crosses_seam": false,
+      "severity": 0.4603945376849305,
+      "entry_speed_mps": 6.411743502157984,
+      "exit_speed_mps": 6.334022234236769,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0042",
+      "type": "narrow_section",
+      "start_m": 80.76854461815692,
+      "end_m": 87.36597524290735,
+      "length_m": 6.597430624750441,
+      "crosses_seam": false,
+      "severity": 0.4604041236397336,
+      "entry_speed_mps": 6.343560377530964,
+      "exit_speed_mps": 6.316103501139511,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0043",
+      "type": "narrow_section",
+      "start_m": 136.7467438584637,
+      "end_m": 143.34417448321412,
+      "length_m": 6.597430624750441,
+      "crosses_seam": false,
+      "severity": 0.459916060582199,
+      "entry_speed_mps": 6.368624086711,
+      "exit_speed_mps": 6.301026134677954,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0044",
+      "type": "narrow_section",
+      "start_m": 192.72494309877047,
+      "end_m": 199.3223737235209,
+      "length_m": 6.597430624750441,
+      "crosses_seam": false,
+      "severity": 0.45990815231060106,
+      "entry_speed_mps": 6.389077576847303,
+      "exit_speed_mps": 6.289222028736747,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0045",
+      "type": "wide_section",
+      "start_m": 34.08672489454395,
+      "end_m": 78.06959572621355,
+      "length_m": 43.98287083166961,
+      "crosses_seam": false,
+      "severity": 0.42974353075584054,
+      "entry_speed_mps": 7.855662212656079,
+      "exit_speed_mps": 8.522214792335447,
+      "related_segments": [
+        "segment_0003"
+      ]
+    },
+    {
+      "id": "annotation_0046",
+      "type": "wide_section",
+      "start_m": 90.06492413485073,
+      "end_m": 134.04779496652034,
+      "length_m": 43.98287083166961,
+      "crosses_seam": false,
+      "severity": 0.4291778395383509,
+      "entry_speed_mps": 7.841221497487088,
+      "exit_speed_mps": 8.540887510156999,
+      "related_segments": [
+        "segment_0005"
+      ]
+    },
+    {
+      "id": "annotation_0047",
+      "type": "wide_section",
+      "start_m": 146.0431233751575,
+      "end_m": 190.0259942068271,
+      "length_m": 43.98287083166961,
+      "crosses_seam": false,
+      "severity": 0.42909079622407165,
+      "entry_speed_mps": 7.829081777925267,
+      "exit_speed_mps": 8.556149775821677,
+      "related_segments": [
+        "segment_0007"
+      ]
+    },
+    {
+      "id": "annotation_0048",
+      "type": "wide_section",
+      "start_m": 202.02132261546427,
+      "end_m": 22.09139648590678,
+      "length_m": 44.082831901741585,
+      "crosses_seam": true,
+      "severity": 0.4298113770891628,
+      "entry_speed_mps": 7.819584698837555,
+      "exit_speed_mps": 8.502841207497747,
+      "related_segments": [
+        "segment_0001"
+      ]
+    },
+    {
+      "id": "annotation_0049",
+      "type": "constriction",
+      "start_m": 20.891863645043063,
+      "end_m": 25.490072868353977,
+      "length_m": 4.5982092233109135,
+      "crosses_seam": false,
+      "severity": 0.45138321878936233,
+      "entry_speed_mps": 9.28,
+      "exit_speed_mps": 5.634463382232929,
+      "related_segments": [
+        "segment_0001",
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0050",
+      "type": "constriction",
+      "start_m": 76.87006288534984,
+      "end_m": 81.36831103858877,
+      "length_m": 4.498248153238937,
+      "crosses_seam": false,
+      "severity": 0.4508853741260901,
+      "entry_speed_mps": 9.28,
+      "exit_speed_mps": 5.7483529135047435,
+      "related_segments": [
+        "segment_0003",
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0051",
+      "type": "constriction",
+      "start_m": 132.74830105558465,
+      "end_m": 137.34651027889555,
+      "length_m": 4.5982092233109135,
+      "crosses_seam": false,
+      "severity": 0.45039465760888475,
+      "entry_speed_mps": 9.28,
+      "exit_speed_mps": 5.775999975125797,
+      "related_segments": [
+        "segment_0005",
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0052",
+      "type": "constriction",
+      "start_m": 188.7265002958914,
+      "end_m": 193.52463165934628,
+      "length_m": 4.798131363454866,
+      "crosses_seam": false,
+      "severity": 0.4513975945905435,
+      "entry_speed_mps": 9.28,
+      "exit_speed_mps": 5.620927418745217,
+      "related_segments": [
+        "segment_0007",
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0053",
+      "type": "expansion",
+      "start_m": 30.488126371952795,
+      "end_m": 35.386218805479636,
+      "length_m": 4.898092433526843,
+      "crosses_seam": false,
+      "severity": 0.46039029418417277,
+      "entry_speed_mps": 5.737825425945221,
+      "exit_speed_mps": 8.491606449125996,
+      "related_segments": [
+        "segment_0002",
+        "segment_0003"
+      ]
+    },
+    {
+      "id": "annotation_0054",
+      "type": "expansion",
+      "start_m": 86.7662088224755,
+      "end_m": 91.36441804578641,
+      "length_m": 4.5982092233109135,
+      "crosses_seam": false,
+      "severity": 0.46038903445814205,
+      "entry_speed_mps": 5.9241060147208655,
+      "exit_speed_mps": 8.478248985500441,
+      "related_segments": [
+        "segment_0004",
+        "segment_0005"
+      ]
+    },
+    {
+      "id": "annotation_0055",
+      "type": "expansion",
+      "start_m": 142.74440806278227,
+      "end_m": 147.2426562160212,
+      "length_m": 4.498248153238937,
+      "crosses_seam": false,
+      "severity": 0.4599030765150679,
+      "entry_speed_mps": 5.90802835017231,
+      "exit_speed_mps": 8.41966651431939,
+      "related_segments": [
+        "segment_0006",
+        "segment_0007"
+      ]
+    },
+    {
+      "id": "annotation_0056",
+      "type": "expansion",
+      "start_m": 198.62264623301706,
+      "end_m": 203.220855456328,
+      "length_m": 4.5982092233109135,
+      "crosses_seam": false,
+      "severity": 0.4599005105708755,
+      "entry_speed_mps": 5.827220075020068,
+      "exit_speed_mps": 8.410836319249364,
+      "related_segments": [
+        "segment_0008",
+        "segment_0001"
+      ]
+    },
+    {
+      "id": "annotation_0057",
+      "type": "bottleneck",
+      "start_m": 24.690384307778167,
+      "end_m": 31.387776002600585,
+      "length_m": 6.697391694822418,
+      "crosses_seam": false,
+      "severity": 0.4603945376849305,
+      "entry_speed_mps": 6.411743502157984,
+      "exit_speed_mps": 6.334022234236769,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0058",
+      "type": "bottleneck",
+      "start_m": 80.76854461815692,
+      "end_m": 87.36597524290735,
+      "length_m": 6.597430624750441,
+      "crosses_seam": false,
+      "severity": 0.4604041236397336,
+      "entry_speed_mps": 6.343560377530964,
+      "exit_speed_mps": 6.316103501139511,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0059",
+      "type": "bottleneck",
+      "start_m": 136.7467438584637,
+      "end_m": 143.34417448321412,
+      "length_m": 6.597430624750441,
+      "crosses_seam": false,
+      "severity": 0.459916060582199,
+      "entry_speed_mps": 6.368624086711,
+      "exit_speed_mps": 6.301026134677954,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0060",
+      "type": "bottleneck",
+      "start_m": 192.72494309877047,
+      "end_m": 199.3223737235209,
+      "length_m": 6.597430624750441,
+      "crosses_seam": false,
+      "severity": 0.45990815231060106,
+      "entry_speed_mps": 6.389077576847303,
+      "exit_speed_mps": 6.289222028736747,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0061",
+      "type": "narrow_entry",
+      "start_m": 24.690384307778167,
+      "end_m": 26.589644639145718,
+      "length_m": 1.8992603313675513,
+      "crosses_seam": false,
+      "severity": 0.4568945216087517,
+      "entry_speed_mps": 6.411743502157984,
+      "exit_speed_mps": 5.547587011952179,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0062",
+      "type": "narrow_entry",
+      "start_m": 80.76854461815692,
+      "end_m": 82.5678438794525,
+      "length_m": 1.799299261295575,
+      "crosses_seam": false,
+      "severity": 0.4569040965924214,
+      "entry_speed_mps": 6.343560377530964,
+      "exit_speed_mps": 5.547544465528679,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0063",
+      "type": "narrow_entry",
+      "start_m": 136.7467438584637,
+      "end_m": 138.64600418983125,
+      "length_m": 1.8992603313675513,
+      "crosses_seam": false,
+      "severity": 0.45691604318591494,
+      "entry_speed_mps": 6.368624086711,
+      "exit_speed_mps": 5.548779940119483,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0064",
+      "type": "narrow_entry",
+      "start_m": 192.72494309877047,
+      "end_m": 194.624203430138,
+      "length_m": 1.8992603313675513,
+      "crosses_seam": false,
+      "severity": 0.45690813867161784,
+      "entry_speed_mps": 6.389077576847303,
+      "exit_speed_mps": 5.548630588079983,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0065",
+      "type": "narrow_exit",
+      "start_m": 29.28859353108908,
+      "end_m": 31.287814932528608,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.4603945361009512,
+      "entry_speed_mps": 5.5489031245713845,
+      "exit_speed_mps": 6.270578051761252,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0066",
+      "type": "narrow_exit",
+      "start_m": 85.36675384146783,
+      "end_m": 87.36597524290735,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.4604041227224443,
+      "entry_speed_mps": 5.5476735113781865,
+      "exit_speed_mps": 6.316103501139511,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0067",
+      "type": "narrow_exit",
+      "start_m": 141.3449530817746,
+      "end_m": 143.34417448321412,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.45991605927356843,
+      "entry_speed_mps": 5.547492552410681,
+      "exit_speed_mps": 6.301026134677954,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0068",
+      "type": "narrow_exit",
+      "start_m": 197.32315232208137,
+      "end_m": 199.3223737235209,
+      "length_m": 1.9992214014395278,
+      "crosses_seam": false,
+      "severity": 0.45990815000089313,
+      "entry_speed_mps": 5.548348302254998,
+      "exit_speed_mps": 6.289222028736747,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0069",
+      "type": "passing_zone",
+      "start_m": 33.38699740404011,
+      "end_m": 78.66936214664541,
+      "length_m": 45.2823647426053,
+      "crosses_seam": false,
+      "severity": 0.43441828716999376,
+      "entry_speed_mps": 7.4909017397988835,
+      "exit_speed_mps": 8.088939851520646,
+      "related_segments": [
+        "segment_0003"
+      ]
+    },
+    {
+      "id": "annotation_0070",
+      "type": "passing_zone",
+      "start_m": 89.36519664434688,
+      "end_m": 134.74752245702416,
+      "length_m": 45.38232581267728,
+      "crosses_seam": false,
+      "severity": 0.4346127656293524,
+      "entry_speed_mps": 7.475756459959285,
+      "exit_speed_mps": 8.034303303654266,
+      "related_segments": [
+        "segment_0005"
+      ]
+    },
+    {
+      "id": "annotation_0071",
+      "type": "passing_zone",
+      "start_m": 145.44335695472563,
+      "end_m": 190.72572169733093,
+      "length_m": 45.2823647426053,
+      "crosses_seam": false,
+      "severity": 0.4345444867543746,
+      "entry_speed_mps": 7.516408059837265,
+      "exit_speed_mps": 8.050526013885513,
+      "related_segments": [
+        "segment_0007"
+      ]
+    },
+    {
+      "id": "annotation_0072",
+      "type": "passing_zone",
+      "start_m": 201.42155619503242,
+      "end_m": 22.69116290633864,
+      "length_m": 45.2823647426053,
+      "crosses_seam": true,
+      "severity": 0.43447038977113905,
+      "entry_speed_mps": 7.506515403224026,
+      "exit_speed_mps": 8.068525984015883,
+      "related_segments": [
+        "segment_0001"
+      ]
+    },
+    {
+      "id": "annotation_0073",
+      "type": "limited_passing",
+      "start_m": 24.690384307778167,
+      "end_m": 31.387776002600585,
+      "length_m": 6.697391694822418,
+      "crosses_seam": false,
+      "severity": 0.4603945376849305,
+      "entry_speed_mps": 6.411743502157984,
+      "exit_speed_mps": 6.334022234236769,
+      "related_segments": [
+        "segment_0002"
+      ]
+    },
+    {
+      "id": "annotation_0074",
+      "type": "limited_passing",
+      "start_m": 80.76854461815692,
+      "end_m": 87.36597524290735,
+      "length_m": 6.597430624750441,
+      "crosses_seam": false,
+      "severity": 0.4604041236397336,
+      "entry_speed_mps": 6.343560377530964,
+      "exit_speed_mps": 6.316103501139511,
+      "related_segments": [
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0075",
+      "type": "limited_passing",
+      "start_m": 136.7467438584637,
+      "end_m": 143.34417448321412,
+      "length_m": 6.597430624750441,
+      "crosses_seam": false,
+      "severity": 0.459916060582199,
+      "entry_speed_mps": 6.368624086711,
+      "exit_speed_mps": 6.301026134677954,
+      "related_segments": [
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0076",
+      "type": "limited_passing",
+      "start_m": 192.72494309877047,
+      "end_m": 199.3223737235209,
+      "length_m": 6.597430624750441,
+      "crosses_seam": false,
+      "severity": 0.45990815231060106,
+      "entry_speed_mps": 6.389077576847303,
+      "exit_speed_mps": 6.289222028736747,
+      "related_segments": [
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0077",
+      "type": "passing_into_braking",
+      "start_m": 33.38699740404011,
+      "end_m": 78.66936214664541,
+      "length_m": 45.2823647426053,
+      "crosses_seam": false,
+      "severity": 0.43441828716999376,
+      "entry_speed_mps": 7.4909017397988835,
+      "exit_speed_mps": 8.088939851520646,
+      "related_segments": [
+        "segment_0003"
+      ]
+    },
+    {
+      "id": "annotation_0078",
+      "type": "passing_into_braking",
+      "start_m": 89.36519664434688,
+      "end_m": 134.74752245702416,
+      "length_m": 45.38232581267728,
+      "crosses_seam": false,
+      "severity": 0.4346127656293524,
+      "entry_speed_mps": 7.475756459959285,
+      "exit_speed_mps": 8.034303303654266,
+      "related_segments": [
+        "segment_0005"
+      ]
+    },
+    {
+      "id": "annotation_0079",
+      "type": "passing_into_braking",
+      "start_m": 145.44335695472563,
+      "end_m": 190.72572169733093,
+      "length_m": 45.2823647426053,
+      "crosses_seam": false,
+      "severity": 0.4345444867543746,
+      "entry_speed_mps": 7.516408059837265,
+      "exit_speed_mps": 8.050526013885513,
+      "related_segments": [
+        "segment_0007"
+      ]
+    },
+    {
+      "id": "annotation_0080",
+      "type": "passing_into_braking",
+      "start_m": 201.42155619503242,
+      "end_m": 22.69116290633864,
+      "length_m": 45.2823647426053,
+      "crosses_seam": true,
+      "severity": 0.43447038977113905,
+      "entry_speed_mps": 7.506515403224026,
+      "exit_speed_mps": 8.068525984015883,
+      "related_segments": [
+        "segment_0001"
+      ]
+    },
+    {
+      "id": "annotation_0081",
+      "type": "side_by_side_clearance",
+      "start_m": 30.887970652240703,
+      "end_m": 81.06842782837285,
+      "length_m": 50.180457176132144,
+      "crosses_seam": false,
+      "severity": 0.4603703516604179,
+      "entry_speed_mps": 6.010107724569227,
+      "exit_speed_mps": 6.053276777150507,
+      "related_segments": [
+        "segment_0002",
+        "segment_0003",
+        "segment_0004"
+      ]
+    },
+    {
+      "id": "annotation_0082",
+      "type": "side_by_side_clearance",
+      "start_m": 86.86616989254748,
+      "end_m": 137.0466270686796,
+      "length_m": 50.180457176132144,
+      "crosses_seam": false,
+      "severity": 0.46038272066641844,
+      "entry_speed_mps": 5.991220295918666,
+      "exit_speed_mps": 6.079537337268714,
+      "related_segments": [
+        "segment_0004",
+        "segment_0005",
+        "segment_0006"
+      ]
+    },
+    {
+      "id": "annotation_0083",
+      "type": "side_by_side_clearance",
+      "start_m": 142.94433020292624,
+      "end_m": 193.0248263089864,
+      "length_m": 50.08049610606017,
+      "crosses_seam": false,
+      "severity": 0.4598881222531393,
+      "entry_speed_mps": 6.041868594035405,
+      "exit_speed_mps": 6.100960068741792,
+      "related_segments": [
+        "segment_0006",
+        "segment_0007",
+        "segment_0008"
+      ]
+    },
+    {
+      "id": "annotation_0084",
+      "type": "side_by_side_clearance",
+      "start_m": 198.922529443233,
+      "end_m": 24.990267517994095,
+      "length_m": 50.08049610606017,
+      "crosses_seam": true,
+      "severity": 0.45988182103987285,
+      "entry_speed_mps": 6.029557154919781,
+      "exit_speed_mps": 6.124692336344249,
+      "related_segments": [
+        "segment_0008",
+        "segment_0001",
+        "segment_0002"
+      ]
+    }
+  ],
+  "score_model": "driving_demand.v1",
+  "maneuver_transitions": [
+    {
+      "type": "maneuver_transition",
+      "from": "straight",
+      "to": "hard_left",
+      "from_id": "segment_0001",
+      "to_id": "segment_0002",
+      "direction_change": false,
+      "connector_length_m": 0.0,
+      "entry_speed_mps": 6.352480010777159,
+      "exit_speed_mps": 6.334022234236769,
+      "speed_reduction_pct": 0.2905601671957414,
+      "severity": 0.4603945376849305,
+      "characteristics": [
+        "combined_braking_cornering",
+        "combined_acceleration_cornering"
+      ],
+      "start_m": 199.42233479359288,
+      "end_m": 31.387776002600585,
+      "crosses_seam": true
+    },
+    {
+      "type": "maneuver_transition",
+      "from": "hard_left",
+      "to": "straight",
+      "from_id": "segment_0002",
+      "to_id": "segment_0003",
+      "direction_change": false,
+      "connector_length_m": 0.0,
+      "entry_speed_mps": 6.596174680767071,
+      "exit_speed_mps": 6.621129570244939,
+      "speed_reduction_pct": 0.0,
+      "severity": 0.4603945376849305,
+      "characteristics": [
+        "combined_braking_cornering",
+        "combined_acceleration_cornering"
+      ],
+      "start_m": 24.490462167634213,
+      "end_m": 80.46866140794098,
+      "crosses_seam": false
+    },
+    {
+      "type": "maneuver_transition",
+      "from": "straight",
+      "to": "hard_left",
+      "from_id": "segment_0003",
+      "to_id": "segment_0004",
+      "direction_change": false,
+      "connector_length_m": 0.0,
+      "entry_speed_mps": 6.334022234236769,
+      "exit_speed_mps": 6.379094919946136,
+      "speed_reduction_pct": 0.0,
+      "severity": 0.4604041236397336,
+      "characteristics": [
+        "combined_braking_cornering",
+        "combined_acceleration_cornering"
+      ],
+      "start_m": 31.387776002600585,
+      "end_m": 87.46593631297934,
+      "crosses_seam": false
+    },
+    {
+      "type": "maneuver_transition",
+      "from": "hard_left",
+      "to": "straight",
+      "from_id": "segment_0004",
+      "to_id": "segment_0005",
+      "direction_change": false,
+      "connector_length_m": 0.0,
+      "entry_speed_mps": 6.621129570244939,
+      "exit_speed_mps": 6.554268718900908,
+      "speed_reduction_pct": 1.0098103448163975,
+      "severity": 0.4604041236397336,
+      "characteristics": [
+        "combined_braking_cornering",
+        "combined_acceleration_cornering"
+      ],
+      "start_m": 80.46866140794098,
+      "end_m": 136.54682171831973,
+      "crosses_seam": false
+    },
+    {
+      "type": "maneuver_transition",
+      "from": "straight",
+      "to": "hard_left",
+      "from_id": "segment_0005",
+      "to_id": "segment_0006",
+      "direction_change": false,
+      "connector_length_m": 0.0,
+      "entry_speed_mps": 6.379094919946136,
+      "exit_speed_mps": 6.364166788391895,
+      "speed_reduction_pct": 0.23401645126119863,
+      "severity": 0.459916060582199,
+      "characteristics": [
+        "combined_braking_cornering",
+        "combined_acceleration_cornering"
+      ],
+      "start_m": 87.46593631297934,
+      "end_m": 143.44413555328612,
+      "crosses_seam": false
+    },
+    {
+      "type": "maneuver_transition",
+      "from": "hard_left",
+      "to": "straight",
+      "from_id": "segment_0006",
+      "to_id": "segment_0007",
+      "direction_change": false,
+      "connector_length_m": 0.0,
+      "entry_speed_mps": 6.554268718900908,
+      "exit_speed_mps": 6.574144656508589,
+      "speed_reduction_pct": 0.0,
+      "severity": 0.459916060582199,
+      "characteristics": [
+        "combined_braking_cornering",
+        "combined_acceleration_cornering"
+      ],
+      "start_m": 136.54682171831973,
+      "end_m": 192.5250209586265,
+      "crosses_seam": false
+    },
+    {
+      "type": "maneuver_transition",
+      "from": "straight",
+      "to": "hard_left",
+      "from_id": "segment_0007",
+      "to_id": "segment_0008",
+      "direction_change": false,
+      "connector_length_m": 0.0,
+      "entry_speed_mps": 6.364166788391895,
+      "exit_speed_mps": 6.352480010777159,
+      "speed_reduction_pct": 0.1836340561666705,
+      "severity": 0.45990815231060106,
+      "characteristics": [
+        "combined_braking_cornering",
+        "combined_acceleration_cornering"
+      ],
+      "start_m": 143.44413555328612,
+      "end_m": 199.42233479359288,
+      "crosses_seam": false
+    },
+    {
+      "type": "maneuver_transition",
+      "from": "hard_left",
+      "to": "straight",
+      "from_id": "segment_0008",
+      "to_id": "segment_0001",
+      "direction_change": false,
+      "connector_length_m": 0.0,
+      "entry_speed_mps": 6.574144656508589,
+      "exit_speed_mps": 6.596174680767071,
+      "speed_reduction_pct": 0.0,
+      "severity": 0.45990815231060106,
+      "characteristics": [
+        "combined_braking_cornering",
+        "combined_acceleration_cornering"
+      ],
+      "start_m": 192.5250209586265,
+      "end_m": 24.490462167634213,
+      "crosses_seam": true
+    }
+  ]
+}
