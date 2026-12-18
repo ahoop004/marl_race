@@ -234,9 +234,40 @@ def protocol(smoke=False):
     }
 
 
+# Independent of the runtime's floating point reset values. Includes ordered
+# map IDs, reset options, seeds, thirds, transitions, inventory and G1 settings.
+DESIGN_V1 = "764378e9b56fbcaee00db3a023b15f1e8cc453beb51cadbe76139da537f7c0b0"
+
+
+def design_digest(p):
+    trials = [
+        {key: value for key, value in t.items() if key not in ("initial", "spawn", "id")}
+        for t in p["trials"]
+    ]
+    return json_digest({**p, "trials": trials})
+
+
+def verify_protocol(expected, actual):
+    if design_digest(expected) != design_digest(actual):
+        raise ValueError("Trial design changed: check maps, seeds, options, thirds and settings")
+    for old, new in zip(expected["trials"], actual["trials"], strict=True):
+        if old != new:
+            fields = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+            raise ValueError(
+                f"Reset mismatch on {old['map']} seed={old['seed']} fields={fields} "
+                f"spawn={old.get('spawn')} vs {new.get('spawn')}"
+            )
+    if json_digest(expected) != json_digest(actual):
+        raise ValueError("Exact protocol digest changed")
+
+
 def describe(p):
     return {
         "digest": json_digest(p),
+        "design": design_digest(p),
+        "inventory": p["inventory"],
+        "lap_spawns": json_digest([t["spawn"] for t in p["trials"] if t["suite"] == "C"]),
+        "lap_states": json_digest([t["initial"] for t in p["trials"] if t["suite"] == "C"]),
         "eligible": p["eligible"],
         "g1": json_digest(p["g1"]),
         "counts": dict(Counter(t["label"] for t in p["trials"])),

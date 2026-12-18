@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from application.behavioral_trials import catalog, describe, diagnose, protocol
+from application.behavioral_trials import DESIGN_V1, catalog, describe, diagnose, protocol, verify_protocol
 from core.configuration import PROJECT_ROOT
 from core.provenance import source_revision
 from hierarchical.behavioral import load_bank, prepare
@@ -19,8 +19,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "operation",
-        choices=["freeze", "inspect", "diagnose", "assemble", "validate", "evaluate", "aggregate", "status"],
+        choices=["preview", "verify", "freeze", "inspect", "diagnose", "assemble", "validate", "evaluate", "aggregate", "status"],
     )
+    parser.add_argument("--expected-digest", help="Reviewed exact preview SHA-256 for production freeze")
     parser.add_argument("--base", type=Path, default=PROJECT_ROOT / "outputs/ppo-behavioral-v1")
     parser.add_argument("--seed", type=int, choices=[42, 43, 44], default=42)
     parser.add_argument("--seeds", type=int, choices=[42, 43, 44], nargs="+")
@@ -44,14 +45,23 @@ def main():
     bank = root / "bank/manifest.json"
     if op == "diagnose":
         return diagnose(args.split)
-    if op == "freeze":
-        if path.exists():
+    if args.expected_digest and op != "freeze":
+        parser.error("--expected-digest only applies to freeze")
+    if op in ("preview", "freeze"):
+        if op == "freeze" and path.exists():
             raise FileExistsError(path)
         revision = source_revision(PROJECT_ROOT, require_clean=not args.smoke)
         p = protocol(args.smoke)
+        receipt = describe(p)
+        if not args.smoke and receipt["design"] != DESIGN_V1:
+            raise ValueError(f"Unexpected behavioral trial design: {receipt['design']}")
+        if op == "preview":
+            return receipt
+        if (not args.smoke or args.expected_digest) and receipt["digest"] != args.expected_digest:
+            raise ValueError("Run preview and supply its reviewed --expected-digest. No protocol published.")
         base.mkdir(parents=True, exist_ok=True)
         atomic_json(path, {"commit": revision["commit"], "digest": json_digest(p), "protocol": p}, freeze=True)
-        return describe(p)
+        return receipt
     if op == "inspect":
         return load_bank(bank, args.seed)
     if op == "status":
@@ -74,6 +84,9 @@ def main():
         or catalog().digest != p["inventory"]
     ):
         raise ValueError("Frozen protocol, revision or inventory mismatch")
+    if op == "verify":
+        verify_protocol(p, protocol(args.smoke))
+        return describe(p)
     if op in ("assemble", "validate"):
         return prepare(
             root,

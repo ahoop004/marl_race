@@ -34,7 +34,7 @@ pin="$root/P0.pt"
 rt=(bash scripts/hpc/runtime.sh python)
 stage=(scripts/behavioral.py --base "$base" --seed "$seed")
 site=(--partition=reserved-q1wang --account=q1wang --qos=q1wang --nodes=1 --ntasks=1)
-gpu=("${site[@]}" --cpus-per-task=30 --gpus-per-task=l40s:1 --mem=112G --output="$base/logs/%x-%j.out" --error="$base/logs/%x-%j.err")
+gpu=("${site[@]}" --time="${WALLTIME:-48:00:00}" --cpus-per-task=30 --gpus-per-task=l40s:1 --mem=112G --output="$base/logs/%x-%j.out" --error="$base/logs/%x-%j.err")
 cpu=(srun "${site[@]}" --cpus-per-task=2 --mem=12G --time=02:00:00)
 batch=scripts/hpc/experiment.sbatch
 p0=configs/scenarios/ppo_behavioral_p0.yaml
@@ -51,11 +51,26 @@ for id in P0 P1; do
 done
 ```
 
-Run these two operations once for the whole experiment. Diagnose uses 24 training maps. Optional limited calibration uses `diagnose --split selection`. Freeze performs real rolling resets without running policies. The protocol records trial seeds, assignments, physical state and actuator digests, the inventory hash, G1 settings and the checkout revision. Never replace a frozen file in place.
+Check that the partition and QOS permit the requested walltime. The behavioral GPU jobs default to 48 hours. Set WALLTIME before defining the arrays to override it. Use the same Python environment and compute node type for preview, freeze and evaluation. Complete the multiprocessing smoke test first. It runs in a temporary directory with tracking disabled.
 
 ```bash
+"${cpu[@]}" bash scripts/hpc/runtime.sh bash scripts/smoke_behavioral.sh
 "${cpu[@]}" "${rt[@]}" "${stage[@]}" diagnose > "$base/diagnostic.json"
-"${cpu[@]}" "${rt[@]}" "${stage[@]}" freeze
+"${cpu[@]}" "${rt[@]}" "${stage[@]}" preview | tee "$base/preview.json"
+```
+
+Diagnose uses 24 training maps. Preview runs all resets without publishing a protocol. Review the design and exact hashes below. Stop on unexpected differences and compare the receipts from both runtimes. After review, supply the exact digest from that preview. Freeze regenerates all resets and refuses mismatches before writing. Verify independently regenerates them and reports the first changed reset. Run verify again on a second evaluation node if node types differ. Keep one read-only protocol for all seeds.
+
+```bash
+read -r -p 'Reviewed preview digest (64 hex digits) ' digest
+"${cpu[@]}" "${rt[@]}" "${stage[@]}" freeze --expected-digest "$digest" &&
+  "${cpu[@]}" "${rt[@]}" "${stage[@]}" verify
+```
+
+Only proceed after successful verification. Validate scheduling without submitting a job.
+
+```bash
+SEED="$seed" SCENARIO="$p0" RUN_ROOT="$root/P0" sbatch --test-only "${gpu[@]}" -J "P0-s$seed" "$batch"
 ```
 
 Repeat the setup block with seed 43 or 44 for replications. Reuse the common protocol. Keep each training run independent.
@@ -178,15 +193,22 @@ One training job uses 24 CPU collectors × 8 slots, six reserved CPUs and one L4
 
 ### Freeze receipt
 
-These SHA-256 values identify the locally generated protocol and ordered trial lists. The runtime records the Git revision separately. Compare the freeze output before spending the training budget. Physical reset hashes are exact, so changes in numerical runtime can require investigation.
+The design hash covers the ordered trial definitions, including reset options, seeds, lap thirds, inventory and G1 settings. It excludes measured spawn distances, physical hashes and derived trial IDs. The production preview enforces the design. Exact verification still includes all three fields. The Git revision is checked separately.
+
+The original receipt and an independent CPU reproduction agree on A, B, inventory and G1. The original raw trial list was unavailable for comparison. The two full-lap hashes below remain distinct observations. Never mix protocols between runs. A different trial ID also changes the G0 random stream.
 
 | Object | SHA-256 |
 |---|---|
+| Design, independent CPU reproduction | `764378e9b56fbcaee00db3a023b15f1e8cc453beb51cadbe76139da537f7c0b0` |
 | Inventory | `aee4f8837a0bc7e5aab6799f7d04d16e1b96bb2cb6c6e5d80823efa0c1736987` |
 | G1 | `ba26506a2c5ff790233fb9e28b83297084c67a22d5f2d339c5a065b1394d3a3d` |
 | A, 150 starts and 900 episodes | `fd03bc9a3027e7cb795d3d50819567668d1e07f90f35ba5fc164d91063f73b81` |
 | B, 176 starts and 352 episodes | `f9b04398a14a5a303fb91dcadb01b47c35ea94e01375031b1d984da69b6e0b0a` |
-| C and D, 327 starts and 1,962 episodes | `12b7dd406152ed75d70fa94cf6ffbf7a382edede4d87f4eeb8d3964197ffa92f` |
-| Complete protocol | `3aa8a6e33134b0a5111f27c4184a4c704a130d95d77dece99b35355252fe1455` |
+| Original C and D, 327 starts and 1,962 episodes | `12b7dd406152ed75d70fa94cf6ffbf7a382edede4d87f4eeb8d3964197ffa92f` |
+| Original complete protocol | `3aa8a6e33134b0a5111f27c4184a4c704a130d95d77dece99b35355252fe1455` |
+| Independent CPU C and D | `caf99557f443f2486afcdebaceb182025adf4014699f17b570c1a23799e1665c` |
+| Independent CPU complete protocol | `4f01c6a09e79d9ff22ddb2d4e50c18263a26e7e15ef24289708656539cb0e851` |
+| Independent CPU lap spawns | `42649f4ba64ee9ea9c2f2f40326839cebb536872f3ba8e4b58c4ca6b5d4850f8` |
+| Independent CPU lap states | `aa26c9a121fd37bb26272d8c6a5fafd4e812c42159a8a1cfd8909e0dea41f49f` |
 
 Plan for eight GPU training jobs and four CPU evaluation jobs per seed, plus the short interactive CPU steps above. A first storage allowance of 2 GiB per seed excludes Slurm output, tracking caches and optional extensions. Check with `du -sh "$root"` after the first run. Wahab quotas and runtimes need site verification.
