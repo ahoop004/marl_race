@@ -263,7 +263,7 @@ class TerminalOutcomeComponent(RewardComponent):
         reason = _episode_failure(step_info)
         if reason in ("boundary", "collision"):
             outcome = "failure"
-        elif self.task_timeout and info.get("terminal_reason") == "timeout":
+        elif self.task_timeout and info.get("terminal_reason") in ("timeout", "no_progress"):
             outcome = "timeout"
         elif not self.task_timeout and (step_info.get("truncated") or reason == "time_limit"):
             outcome = "timeout"

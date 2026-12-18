@@ -50,7 +50,9 @@ def test_matched_profiles():
         wheel = env["vehicle_params"]["wheel_actuators"]
         assert wheel["wheel_speed_max"] * wheel["wheel_radius"] == pytest.approx(9.28)
         assert params["learning_rate"] == (0.0003 if i < 2 else 0.0001)
-        assert params["lr_schedule"] == "constant" and params["ent_coef"] == 0
+        assert params["lr_schedule"] == "constant"
+        assert params["ent_coef"] == (0.01 if i < 2 else 0)
+        assert params["gae_lambda"] == (0.98 if i < 2 else 0.95)
         layout = CollectionConfig.resolve(exp)
         assert (
             layout.workers,
@@ -166,7 +168,7 @@ def test_relative_lap_boundaries():
             assert d.info["terminal_reason"] == reason
             assert d.truncated == (terminal == 0) and d.terminated != d.truncated
             assert d.individual_reward == pytest.approx(
-                d.info["centerline"]["progress_delta"] - 0.00025 * 0.05 + terminal
+                0.01 * d.info["centerline"]["progress_delta"] * lap.length - 0.01 * 0.05 + terminal
             )
             assert d.info["lap_time_steps"] == (1 if terminal == 2 else None)
     finally:
@@ -179,7 +181,31 @@ def test_relative_lap_boundaries():
             "lap_crossed": True,
             "centerline": {"progress_delta": -0.01},
         }
-        assert reward.compute({"done": True, "info": info, "timestep": 0.05})[0] == pytest.approx(-2.0100125)
+        context = {"done": True, "info": info, "timestep": 0.05, "track_length": 100.0}
+        assert reward.compute(context)[0] == pytest.approx(-2.0055)
+
+
+@pytest.mark.parametrize("name", ["p0", "p1"])
+def test_stalled_lap_penalty_only_in_training(name):
+    cfg = scenario(name)
+    task = create_race_task(cfg)
+    try:
+        task.reset(seed=42)
+        for _ in range(150):
+            d = task.step({"car_0": np.array([0, -1], np.float32)}).decisions["car_0"]
+            if d.terminated or d.truncated:
+                break
+        assert d.truncated and d.info["terminal_reason"] == "no_progress"
+        assert d.reward_components["terminal/timeout"] == -1.0
+    finally:
+        task.close()
+
+    panel = resolve_evaluation_protocol(cfg, "selection")
+    task = create_race_task(evaluation_scenario(cfg, panel), mode="eval")
+    try:
+        assert task.env.lifecycle._no_progress_timeout == 0
+    finally:
+        task.close()
 
 
 def test_multiple_handoff_failures():
