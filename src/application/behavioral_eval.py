@@ -205,6 +205,11 @@ def endpoints(root, bank, group, smoke):
     files = {"P1-18M": f"step_{midpoint}.pt", "P1-37M": "final.pt"} if group == "C" else {"H1": "final.pt"}
 
     winner = read_checkpoint(run / "best.pt")["metadata"]
+    if not smoke:
+        from hierarchical.behavioral_revision import training_checker
+
+        check_revision = training_checker()
+        check_revision(winner["provenance"], run)
     verify_selected_checkpoint(
         run, {**winner["configuration"], "_launch": {"run_id": winner["provenance"]["run_id"]}}
     )
@@ -217,11 +222,9 @@ def endpoints(root, bank, group, smoke):
         steps = m["progress"]["environment_steps"]
         if prov["run_id"] != winner["provenance"]["run_id"] or m["selection"]:
             raise ValueError(f"Expected a training milestone from the validation run for {key}")
-        if (
-            prov["seed"] != bank["seed"]
-            or prov["git"]["commit"] != bank["commit"]
-            or (not smoke and prov["git"]["dirty"])
-        ):
+        if not smoke:
+            check_revision(prov, run)
+        if prov["seed"] != bank["seed"] or prov["git"]["commit"] != bank["commit"]:
             raise ValueError(f"Incompatible {key} seed or revision")
         identity[key] = {"sha256": cp["_identity"]["sha256"], "steps": steps}
         if not smoke:

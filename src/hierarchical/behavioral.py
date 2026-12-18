@@ -58,6 +58,10 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
     from training.algorithms import resolve_training_params
     from training.selection import verify_selected_checkpoint
 
+    if not smoke:
+        from hierarchical.behavioral_revision import training_checker
+
+        check_revision = training_checker()
     path = root / "bank/manifest.json"
     base = root / "P0.pt"
     cfg = load_and_expand_scenario(
@@ -92,15 +96,11 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
                 raise ValueError(f"{stage} is not a continuation")
             if prov["seed"] != seed or config["experiment"]["seed"] != seed:
                 raise ValueError(f"{name}: incorrect seed")
+            if not smoke:
+                check_revision(prov, run)
             if not i:
-                if not smoke:
-                    from core.configuration import PROJECT_ROOT
-                    from core.provenance import source_revision
-
-                    if prov["git"] != source_revision(PROJECT_ROOT, require_clean=True):
-                        raise ValueError("P0 revision differs from checkout")
                 manifest.update(commit=prov["git"]["commit"], backbone=cp["_identity"]["sha256"])
-            if prov["git"]["commit"] != manifest["commit"] or (not smoke and prov["git"]["dirty"]):
+            if prov["git"]["commit"] != manifest["commit"]:
                 raise ValueError(f"{name}: incompatible source revision")
             verify_selected_checkpoint(run, {**config, "_launch": {"run_id": prov["run_id"]}})
             summary = json.loads((run / "run_summary.json").read_text())

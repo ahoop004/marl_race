@@ -154,7 +154,7 @@ def source_revision(repo_root: Path, *, require_clean=False) -> dict:
         return subprocess.check_output(
             ["git", *args], cwd=repo_root, text=True, stderr=subprocess.PIPE).strip()
 
-    paths = ("--", *EXPERIMENT_SOURCE_PATHS) if require_clean else ()
+    paths = ("--", *EXPERIMENT_SOURCE_PATHS)
     try:
         commit = git("rev-parse", "HEAD")
         dirty = bool(git("status", "--porcelain", "--untracked-files=all", *paths))
@@ -220,6 +220,7 @@ def build_run_provenance(
     environment = scenario.get("environment", {}) or {}
     experiment = scenario.get("experiment", {}) or {}
     from hierarchical import high_level_reward_contract
+    from utils.artifacts import source_hash
 
     high_level_reward = high_level_reward_contract(scenario.get("hierarchical", {}))
     repo_root = Path(__file__).resolve().parents[2]
@@ -283,6 +284,7 @@ def build_run_provenance(
         },
         "map_protocols": collect_map_protocols(environment),
         "git": source_revision(repo_root),
+        "source_code_sha256": source_hash(repo_root),
     }
 
 
