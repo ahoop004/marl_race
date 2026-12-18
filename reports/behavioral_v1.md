@@ -1,6 +1,6 @@
-# Behavioral PPO v1 on Wahab
+# Behavioral PPO on Wahab — v2 runs
 
-Run from the repository root in Bash with the existing Wahab runtime and W&B environment. Use a shared filesystem for the entire experiment. Keep the checkout fixed through recovery. The commands assume the reservation advertises GPU type `l40s` and grants the `q1wang` QOS. Check these site settings first.
+Run from the repository root in Bash with the existing Wahab runtime and W&B environment. Use a shared filesystem for the entire experiment. Keep the checkout fixed through recovery. Training and the optional aggregate upload use project `marl-behavioral-v2` and group `ppo-behavioral-v2`. Use a fresh output directory and freeze the protocol at the training revision.
 
 ## Shared 10 m preview
 
@@ -24,7 +24,7 @@ sacctmgr -n show assoc where user="$USER" format=account,partition,qos
 export MARL_RUNTIME=crun VENV="$HOME/envs/marl-race" WEIGHT_SYNC_TIMEOUT=900
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 unset RESUME SOURCE_CHECKPOINT SEED WORKERS ENVS_PER_WORKER RESERVED_CPUS EVALUATION_WORKERS PREFLIGHT_ONLY
-base="$PWD/outputs/ppo-behavioral-v1"
+base="$PWD/outputs/ppo-behavioral-v2"
 mkdir -p "$base/logs"
 df -h "$base"
 quota -s
@@ -34,7 +34,7 @@ pin="$root/P0.pt"
 rt=(bash scripts/hpc/runtime.sh python)
 stage=(scripts/behavioral.py --base "$base" --seed "$seed")
 site=(--partition=reserved-q1wang --account=q1wang --qos=q1wang --nodes=1 --ntasks=1)
-gpu=("${site[@]}" --time="${WALLTIME:-48:00:00}" --cpus-per-task=30 --gpus-per-task=l40s:1 --mem=112G --output="$base/logs/%x-%j.out" --error="$base/logs/%x-%j.err")
+gpu=("${site[@]}" --time="${WALLTIME:-48:00:00}" --cpus-per-task=30 --gpus-per-task=1 --output="$base/logs/%x-%j.out" --error="$base/logs/%x-%j.err")
 cpu=(srun "${site[@]}" --cpus-per-task=2 --mem=12G --time=02:00:00)
 batch=scripts/hpc/experiment.sbatch
 p0=configs/scenarios/ppo_behavioral_p0.yaml

@@ -6,7 +6,7 @@ defaults:
 - override /execution: single_node_gpu
 - _self_
 paths:
-  pretrained_checkpoint: ${paths.output_root}/ppo-behavioral-v1/P0.pt
+  pretrained_checkpoint: ${paths.output_root}/ppo-behavioral-v2/seed-${experiment.seed}/P0.pt
 experiment:
   name: section-${environment.section.skill}-s${experiment.seed}
   extend_from: null

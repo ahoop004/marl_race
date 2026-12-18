@@ -22,7 +22,7 @@ def main():
         choices=["preview", "verify", "freeze", "inspect", "diagnose", "assemble", "validate", "evaluate", "aggregate", "status"],
     )
     parser.add_argument("--expected-digest", help="Reviewed exact preview SHA-256 for production freeze")
-    parser.add_argument("--base", type=Path, default=PROJECT_ROOT / "outputs/ppo-behavioral-v1")
+    parser.add_argument("--base", type=Path, default=PROJECT_ROOT / "outputs/ppo-behavioral-v2")
     parser.add_argument("--seed", type=int, choices=[42, 43, 44], default=42)
     parser.add_argument("--seeds", type=int, choices=[42, 43, 44], nargs="+")
     parser.add_argument("--group", choices=list("ABCD"))

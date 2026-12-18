@@ -281,11 +281,15 @@ def aggregate(base, seeds, protocol, *, wandb=False):
         },
     )
     if wandb:
+        import yaml
+        from core.configuration import PROJECT_ROOT
         from loggers.wandb_logger import WandbLogger
 
+        tracking = yaml.safe_load((PROJECT_ROOT / "configs/training/behavioral.yaml").read_text())["wandb"]
+
         logger = WandbLogger(
-            project="marl-f110-complete",
-            group="ppo-behavioral-v1",
+            project=tracking["project"],
+            group=tracking["group"],
             job_type="final",
             config={"seeds": seeds, "protocol": json_digest(protocol)},
             logging_config={"metrics": ["eval/*"]},

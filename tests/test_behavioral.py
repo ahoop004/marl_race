@@ -26,6 +26,19 @@ def scenario(name, *overrides):
     )
 
 
+def test_behavioral_run_defaults(monkeypatch):
+    monkeypatch.setattr("hierarchical.behavioral.load_bank", lambda path, seed: {"skills": []})
+    for name in ("p0", "p1", "section", "h1"):
+        cfg = scenario(name, "experiment.seed=43")
+        assert cfg["wandb"]["project"] == "marl-behavioral-v2"
+        assert cfg["wandb"]["group"] == cfg["launch"]["wandb_group"] == "ppo-behavioral-v2"
+        root = f"{cfg['paths']['output_root']}/ppo-behavioral-v2/seed-43"
+        if name == "section":
+            assert cfg["paths"]["pretrained_checkpoint"] == f"{root}/P0.pt"
+        if name == "h1":
+            assert cfg["hierarchical"]["behavioral_manifest"] == f"{root}/bank/manifest.json"
+
+
 def test_matched_profiles():
     configs = [
         scenario("p0"),
