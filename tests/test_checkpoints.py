@@ -45,16 +45,20 @@ def test_async_selection_preserves_training_budget(tmp_path, monkeypatch, total_
             run_training(scenario, args, ConsoleLogger(False), source.parent, resolve_agent_roles(scenario["agents"]))
         return read_checkpoint(tmp_path / "latest.pt")["training"]
 
+    prior = 0.
     if total_steps:
         experiment["stop_after_steps"] = 4
         state = run()
         assert state["progress"]["environment_steps"] == 4
+        assert state["elapsed_seconds"] > 0
+        prior = state["elapsed_seconds"]
         assert state["budget"] == {"total_steps": 8, "n_episodes": 0}
         del experiment["stop_after_steps"]
         scenario["checkpoint"]["resume"] = str(tmp_path)
     state = run()
     assert state["budget"] == {"total_steps": total_steps, "n_episodes": 0 if total_steps else 3}
     summary = json.loads((tmp_path / "run_summary.json").read_text())
+    assert summary["training_elapsed_seconds"] == pytest.approx(summary["perf/elapsed_seconds"] + prior)
     assert summary["completed_episodes"] == (4 if total_steps else 3)
     assert summary["environment_steps"] == (total_steps or 6)
     assert read_checkpoint(tmp_path / "best.pt")["metadata"]["selection"]["episodes"] == 2

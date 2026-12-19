@@ -206,6 +206,13 @@ class OnPolicyTrainer(TrainingProfile):
             })
         return metrics
 
+    def training_elapsed_seconds(self):
+        """Include completed work before recovery, excluding downtime between jobs."""
+        prior = (self._resume_state or {}).get("elapsed_seconds", 0.)
+        if self._run_started is None:
+            return prior
+        return prior + ((self._run_finished or time.perf_counter()) - self._run_started)
+
     def checkpoint_state(self):
         """Recovery at a completed update. Recoverable workers reconstruct partial races.
 
@@ -220,6 +227,7 @@ class OnPolicyTrainer(TrainingProfile):
         completed, total = ((progress["environment_steps"], self.total_steps) if self.total_steps is not None
                             else (progress["completed_episodes"], self.n_episodes))
         return {"boundary": RESUME_BOUNDARY, "optimizer": self.agent.optimizer.state_dict(),
+                "elapsed_seconds": self.training_elapsed_seconds(),
                 "scheduler": self.agent.scheduler.state_dict() if self.agent.scheduler is not None else None,
                 "optimization_contract": optimization_contract(self.agent),
                 "schedule_progress": completed / max(total, 1), "progress": self.checkpoint_progress(),

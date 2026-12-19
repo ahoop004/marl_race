@@ -117,7 +117,8 @@ class Profile:
             and np.all(rows[:, 2:] > 0)
         ):
             raise ValueError("Invalid difficulty profile")
-        self.s, self.curvature, self.width, self.speed = np.vstack((rows, [lap, *rows[0, 1:]])).T
+        self.s, self.curvature, self.width, self.speed = np.vstack((rows, [lap, *rows[0, 1:]])).T.copy()
+        self._braking = {}
 
     def at(self, s, values):
         return np.interp(s % self.lap, self.s, values)
@@ -134,6 +135,22 @@ class Profile:
         x, speeds = self.interval(start, distance)
         inv = 1 / np.maximum(speeds, 1e-3)
         return float(np.diff(x) @ ((inv[1:] + inv[:-1]) / 2))
+
+    def braking_envelope(self, decel):
+        """Suffix minima of v_j² + 2 a s_j, including restrictions across the seam."""
+        if decel not in self._braking:
+            costs = self.speed**2 + 2 * decel * self.s
+            suffix = np.minimum.accumulate(costs[::-1])[::-1]
+            self._braking[decel] = np.minimum(suffix, suffix[0] + 2 * decel * self.lap)
+        return self._braking[decel]
+
+
+def attainment(value, target):
+    return min(1.0, max(0.0, value / max(target, 1e-6)))
+
+
+def tracking(error, scale):
+    return 1 - min(1.0, abs(error) / scale) ** 2
 
 
 def extension(m, target, requested):
@@ -224,6 +241,7 @@ class SectionEpisode:
         m, target = self.inventory.sample(env.rng, self.split, self.skill, fixed)
         self.target = target
         data, self.profile = self.inventory.assets(m["map_path"])
+        self.prepare_quality()
         if env._map_data is not data:
             env._apply_map_data(data, m["map_path"])
         geometry = env._centerline_progress_tracker.prepare_geometry(env.centerline_points)
@@ -238,6 +256,11 @@ class SectionEpisode:
             else:
                 return result
         raise RuntimeError(f"Exhausted rolling starts for {target['section_id']}: {dict(self.rejected)}")
+
+    def prepare_quality(self):
+        if self.skill in ("B", "T") and self.cfg["reward"].get("quality_weight"):
+            self.decel = self.cfg["rolling"]["deceleration_mps2"]
+            self.envelope = self.profile.braking_envelope(self.decel)
 
     def _start(self, env, geometry, cfg):
         rng, params = env.rng, env.params
@@ -301,9 +324,46 @@ class SectionEpisode:
         timeout = self.cfg["timeout"]
         self.timeout = max(timeout["minimum_s"], timeout["multiplier"] * self.reference)
         self.elapsed = self.progress = 0.0
+        self.steer = car.physics_state[6]
         self.previous = (*car.physics_state[:2], *car.body_velocity, facts["heading_error"])
         self.entry = self.exit = self.arrival = self.criteria = self.reason = None
         return obs, infos
+
+    def quality(self, facts, car, normalized_rate):
+        weights = self.cfg["reward"]["weights"]
+        p, skill = self.profile, self.skill
+        forward = facts["vs"]
+        if skill == "A":
+            a, b = weights[skill]
+            target = min(self.limit, p.at(self.s, p.speed))
+            return a * attainment(forward, target) + b * tracking(facts["heading_error"], math.radians(25))
+
+        vx, vy = car.body_velocity
+        slip = tracking(math.atan2(vy, vx), math.radians(15))
+        if skill in ("B", "T"):
+            s = self.s % p.lap
+            j = p.s.searchsorted(s)
+            target = min(self.limit, math.sqrt(self.envelope[j] - 2 * self.decel * s))
+            error = (math.hypot(vx, vy) - target) / max(target, 1e-6)
+            brake = tracking(error, 0.20 if error > 0 else 0.40)
+            if skill == "B":
+                a, b = weights[skill]
+                return a * brake + b * slip
+            a, b = weights["T_entry"]
+            entry = a * brake + b * slip
+            blend = min(1.0, max(0.0, 2 * self.x / self.end - 1))
+            a, b = weights["T_exit"]
+            exit_quality = a * attainment(forward, p.at(self.s, p.speed)) + b * tracking(
+                facts["heading_error"], math.radians(25)
+            )
+            return (1 - blend) * entry + blend * exit_quality
+
+        a, b, c = weights[skill]
+        speed = attainment(forward, p.at(self.s, p.speed))
+        if skill == "S":
+            return a * speed + b * slip + c * tracking(normalized_rate, 1.0)
+        yaw_error = car.physics_state[5] - forward * p.at(self.s, p.curvature)
+        return a * speed + b * tracking(yaw_error, 2.0) + c * slip
 
     def advance(self, env, info, collision):
         facts = info["centerline"]
@@ -321,6 +381,7 @@ class SectionEpisode:
             ds = 0.0
             self.reason = "reverse"
         old = self.x
+        previous_peak = self.peak
         self.x += ds
         self.peak = max(self.peak, self.x)
         if self.x < self.peak - 0.01:
@@ -357,7 +418,21 @@ class SectionEpisode:
         self.progress = min(1.0, max(0.0, (self.x - self.initial) / self.distance))
         weights = self.cfg["reward"]
         terminal = weights[self.reason] if self.reason else 0.0
-        return self.progress - previous - weights["time_weight"] * dt / self.reference + terminal
+        reward = terminal - weights["time_weight"] * dt / self.reference
+        if not weights.get("quality_weight"):
+            return reward + self.progress - previous
+
+        # Keep the signed setback even when it falls behind the rolling start.
+        reward += (min(self.goal, self.x) - old) / self.distance
+        rate = 0.0
+        if self.skill == "S":
+            steer = car.physics_state[6]
+            rate = (steer - self.steer) / (dt * env.params["wheel_actuators"]["steering_rate_max"])
+            self.steer = steer
+        new_progress = (min(self.goal, self.peak) - previous_peak) / self.distance
+        if new_progress > 0:
+            reward += weights["quality_weight"] * new_progress * self.quality(facts, car, rate)
+        return reward
 
     def result(self):
         return {

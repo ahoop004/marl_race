@@ -258,9 +258,10 @@ class EvaluationCheckpointHook(_CheckpointWriter):
         if strategy not in EVALUATION_STRATEGIES:
             raise ValueError(f"Unknown checkpoint selection strategy: {strategy!r}")
         if strategy == "handoff":
-            duration = summary["successful_traversal_time_s"]
-            return (summary["handoff_success_rate"], summary["normalized_progress"],
-                    -duration if duration is not None else -float("inf"))
+            duration = summary.get("successful_traversal_time_s")
+            valid = duration is not None and np.isfinite(duration) and duration > 0
+            return (summary["handoff_success_rate"], -duration if valid else -float("inf"),
+                    summary["normalized_progress"])
         if strategy == "clean_progress_time":
             values = (summary["clean_completion_rate"], summary["earned_normalized_progress"])
             if (any(v is None or not np.isfinite(v) or v > 1 for v in values)

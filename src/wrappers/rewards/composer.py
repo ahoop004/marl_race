@@ -12,6 +12,7 @@ from wrappers.rewards.completion import (
     LapCompletionComponent,
     TerminalOutcomeComponent,
     ProgressDeltaBonusComponent,
+    ReferenceTimeComponent,
     StepTimePenaltyComponent,
     TeamRaceResultComponent,
 )
@@ -20,6 +21,7 @@ from wrappers.rewards.completion import (
 COMPONENT_REGISTRY: Dict[str, Type[RewardComponent]] = {
     "team_race_result": TeamRaceResultComponent,
     "progress_delta_bonus": ProgressDeltaBonusComponent,
+    "reference_time": ReferenceTimeComponent,
     "step_time_penalty": StepTimePenaltyComponent,
     "lap_completion": LapCompletionComponent,
     "terminal_outcome": TerminalOutcomeComponent,

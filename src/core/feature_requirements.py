@@ -14,6 +14,7 @@ _CENTERLINE_OBSERVATIONS = {
 }
 _CENTERLINE_REWARDS = {
     "progress_delta_bonus",
+    "reference_time",
 }
 
 

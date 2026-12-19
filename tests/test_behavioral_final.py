@@ -64,11 +64,11 @@ def test_panels():
 
 def test_matched_inference():
     rows = []
-    for policy in ["H1", "G0", "G1", "P0", "P1-18M", "P1-37M"]:
+    for policy in ["H1-P0", "P2"]:
         for seed in (42, 43):
             for m in (0, 1):
                 for start in range(3):
-                    success = policy == "H1" or m == 0
+                    success = policy == "H1-P0" or m == 0
                     rows.append(
                         {
                             "policy": policy,
@@ -77,7 +77,7 @@ def test_matched_inference():
                             "trial": start,
                             "label": "balanced",
                             "success": success,
-                            "time": (9 if policy == "H1" else 10) if success else None,
+                            "time": (9 if policy == "H1-P0" else 10) if success else None,
                         }
                     )
     result = next(comparisons(pd.DataFrame(rows)))

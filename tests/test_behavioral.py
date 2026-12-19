@@ -1,4 +1,4 @@
-"""Behavioral v1 controls, spawn-relative laps and matched selection panels."""
+"""Behavioral v3 controls, spawn-relative laps and matched selection panels."""
 
 from collections import Counter
 from types import SimpleNamespace
@@ -10,33 +10,47 @@ from application.configuration import validate_experiment_scenario
 from core.scenario import load_and_expand_scenario
 from core.task_builder import create_race_task
 from env.map_schedule import MapScheduler
-from env.rolling import RelativeLap, rolling_pose
+from env.rolling import RelativeLap, reference_times, rolling_pose
 from marl_race.execution.resources import training_cpus
 from metrics.racing_eval import section_means, section_totals
 from training.configuration import CollectionConfig
 from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol
-from training.hooks import CheckpointHook
 from utils.centerline import prepare_centerline_geometry, project_to_centerline
 from wrappers.rewards.composer import RewardComposer
 
 
 def scenario(name, *overrides):
-    return load_and_expand_scenario(
-        f"configs/scenarios/ppo_behavioral_{name}.yaml", overrides=list(overrides)
-    )
+    return load_and_expand_scenario(f"configs/scenarios/ppo_behavioral_{name}.yaml", overrides=list(overrides))
 
 
 def test_behavioral_run_defaults(monkeypatch):
     monkeypatch.setattr("hierarchical.behavioral.load_bank", lambda path, seed: {"skills": []})
-    for name in ("p0", "p1", "section", "h1"):
+    for name in ("p0", "p1", "p2", "p3", "section", "h1"):
         cfg = scenario(name, "experiment.seed=43")
-        assert cfg["wandb"]["project"] == "marl-behavioral-v2"
-        assert cfg["wandb"]["group"] == cfg["launch"]["wandb_group"] == "ppo-behavioral-v2"
-        root = f"{cfg['paths']['output_root']}/ppo-behavioral-v2/seed-43"
+        assert cfg["wandb"]["project"] == "marl-behavioral-v3"
+        assert cfg["wandb"]["group"] == cfg["launch"]["wandb_group"] == "ppo-behavioral-v3"
+        assert cfg["paths"]["output_root"].endswith("/outputs/ppo-behavioral-v3")
+        root = f"{cfg['paths']['output_root']}/seed-43"
+        assert not cfg["checkpoint"]["milestones"]
+        if name in ("p2", "p3", "h1"):
+            assert cfg["experiment"]["total_steps"] == 12288000
+            assert [len(cfg["maps"][k]) for k in ("train", "selection", "final_test")] == [32, 12, 12]
+            assert resolve_evaluation_protocol(cfg, "selection")["map_bundles"] == cfg["maps"]["selection"]
+            assert resolve_evaluation_protocol(cfg, "final")["episodes"] == 36
+        if name == "p3":
+            assert cfg["adaptation"]["mode"] == "full_finetune"
+            assert cfg["experiment"]["checkpoint"] == f"{root}/P1/train/best.pt"
         if name == "section":
             assert cfg["paths"]["pretrained_checkpoint"] == f"{root}/P0/train/best.pt"
         if name == "h1":
-            assert cfg["hierarchical"]["behavioral_manifest"] == f"{root}/bank/manifest.json"
+            h = cfg["hierarchical"]
+            assert h["behavioral_manifest"] == f"{root}/bank-P0/manifest.json"
+            assert (h["gamma"], h["interval"], h["rollout_ll_steps"]) == (0.9995, 5, 61440)
+            assert cfg["training_defaults"]["minibatches"] == 12
+    cfg = scenario("section", "experiment.seed=44", "experiment.backbone=P1")
+    assert cfg["experiment"]["checkpoint"].endswith("/seed-44/P1/train/best.pt")
+    cfg = scenario("h1", "experiment.seed=44", "experiment.backbone=P1")
+    assert cfg["hierarchical"]["behavioral_manifest"].endswith("/seed-44/bank-P1/manifest.json")
 
 
 def test_matched_profiles():
@@ -65,7 +79,8 @@ def test_matched_profiles():
         assert params["learning_rate"] == (0.0003 if i < 2 else 0.0001)
         assert params["lr_schedule"] == "constant"
         assert params["ent_coef"] == (0.01 if i < 2 else 0)
-        assert params["gae_lambda"] == (0.98 if i < 2 else 0.95)
+        assert params["gamma"] == (0.9995 if i < 2 else 0.999)
+        assert params["gae_lambda"] == (0.99 if i < 2 else 0.95)
         layout = CollectionConfig.resolve(exp)
         assert (
             layout.workers,
@@ -74,11 +89,11 @@ def test_matched_profiles():
         ) == (24, 192, 30)
         assert layout.effective_frames(params["frames_per_batch"]) == 6144
         assert params["n_steps"] == 61440 == 60 * params["batch_size"]
-        assert exp["total_steps"] == (300 if i == 0 else 600 if i == 1 else 20) * 61440
+        assert exp["total_steps"] == (100 if i == 1 else 50) * 61440
         assert cfg["evaluation"]["every_steps"] % 61440 == 0
 
 
-def test_local_epochs_subset_and_midpoint(tmp_path, monkeypatch):
+def test_local_epochs_and_selection_subset():
     cfg = scenario("p1")
     maps = cfg["maps"]
     assert [len(maps[k]) for k in ("train", "selection", "final_test")] == [364, 92, 89]
@@ -121,17 +136,22 @@ def test_local_epochs_subset_and_midpoint(tmp_path, monkeypatch):
     restored = stream(42, scheduler.training_state())
     rest = draw(scheduler, 341)
     assert rest == draw(restored, 341) and set(prefix + rest) == set(first)
-    hook = CheckpointHook(None, tmp_path, configuration=cfg)
-    saved = []
-    monkeypatch.setattr(
-        hook,
-        "_save",
-        lambda path, resumable: saved.append((path.name, hook._environment_steps)),
+
+
+def test_periodic_reference(tmp_path):
+    bundle = tmp_path / "track.yaml"
+    (tmp_path / "track_difficulty.csv").write_text(
+        "s_m,x,y,k,w,feasible_speed_mps\n0,0,0,0,1,2\n2,0,0,0,1,4\n6,0,0,0,1,4\n"
     )
-    for i in range(1, 601):
-        hook.on_update({"train/environment_steps": i * 61440, "train/updates": i})
-        hook.on_checkpoint_boundary()
-    assert saved == [("latest.pt", 18432000), ("step_18432000.pt", 18432000)]
+    lap = RelativeLap(scenario("p0")["environment"]["lap_counting"]["relative"])
+    lap.length = 8.0
+    lap.profile = reference_times(bundle, lap.length)
+    assert lap.profile is reference_times(bundle, lap.length)
+    lap.reference = lap.profile[1][-1]
+    assert lap.reference == 2.5
+    assert lap.time_at(4.0) == 1.25
+    assert lap.time_at(9.0) - lap.time_at(7.0) == 0.75
+    assert lap.time_at(-1.0) - lap.time_at(1.0) == -0.75
 
 
 @pytest.mark.parametrize("direction", [-1, 1])
@@ -142,6 +162,9 @@ def test_signed_circuit_and_jump_rejection(direction):
     lap.length = geometry.total_length
     tick = lap.length / 40
     lap.distance, lap.s, lap.speed = 0.0, lap.length - tick / 2, tick / 0.05
+    lap.profile = (np.array([0, lap.length]), np.array([0, 2.0]))
+    lap.reference, lap.spawn_s = 2.0, lap.s
+    lap.tau = initial = lap.time_at(lap.spawn_s)
     lap.xy = rolling_pose(geometry, lap.s, 0, 0)[:2]
     car = SimpleNamespace(body_velocity=(lap.speed, 0.0))
 
@@ -152,10 +175,13 @@ def test_signed_circuit_and_jump_rejection(direction):
         return lap.advance({"s": projection.arc_length}, car, 0.05)
 
     assert not move(tick) and lap.s < tick
+    assert lap.tau - initial == pytest.approx(0.05)
     assert not move(-tick) and lap.distance == pytest.approx(0)
     assert not move(3.0) and not move(3.0, teleport=True) and lap.distance == pytest.approx(0)
+    assert lap.tau == pytest.approx(initial)
     assert not any(move(tick) for _ in range(39))
     assert move(tick * 1.1) and lap.distance == lap.length
+    assert lap.tau - initial == pytest.approx(lap.reference)
 
 
 def test_relative_lap_boundaries():
@@ -171,8 +197,10 @@ def test_relative_lap_boundaries():
             task.reset(seed=seed)
             lap = env.relative_lap
             assert lap.spawn_s == env._last_centerline_facts["car_0"]["s"]
+            assert lap.timeout == max(15.0, 5 * lap.reference)
             if terminal == 2:
                 lap.distance = lap.length - 0.001
+                lap.tau = lap.time_at(lap.spawn_s + lap.distance)
             elif terminal == -1:
                 lap.timeout = env.timestep
             else:
@@ -180,9 +208,10 @@ def test_relative_lap_boundaries():
             d = task.step({"car_0": np.zeros(2, np.float32)}).decisions["car_0"]
             assert d.info["terminal_reason"] == reason
             assert d.truncated == (terminal == 0) and d.terminated != d.truncated
-            assert d.individual_reward == pytest.approx(
-                0.01 * d.info["centerline"]["progress_delta"] * lap.length - 0.01 * 0.05 + terminal
-            )
+            delta = d.info["centerline"]["reference_delta_s"]
+            assert delta > 0
+            shaping = (2 * delta - 0.75 * 0.05) / np.sqrt(40 * lap.reference)
+            assert d.individual_reward == pytest.approx(shaping + terminal + (0.75 if terminal == 2 else 0))
             assert d.info["lap_time_steps"] == (1 if terminal == 2 else None)
     finally:
         task.close()
@@ -192,10 +221,12 @@ def test_relative_lap_boundaries():
             failure: True,
             "race_completed": True,
             "lap_crossed": True,
-            "centerline": {"progress_delta": -0.01},
+            "centerline": {"reference_delta_s": -0.01, "reference_lap_s": 10.0},
         }
         context = {"done": True, "info": info, "timestep": 0.05, "track_length": 100.0}
-        assert reward.compute(context)[0] == pytest.approx(-2.0055)
+        shaping = (-0.02 - 0.75 * 0.05) / 20
+        assert reward.compute(context)[0] == pytest.approx(-2 + shaping)
+        assert reward.compute(context)[0] == pytest.approx(shaping)
 
 
 @pytest.mark.parametrize("name", ["p0", "p1"])

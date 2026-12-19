@@ -1,16 +1,14 @@
 """Local matched summaries. Resample whole maps with all seeds and starts retained."""
 
 import json
-from pathlib import Path
+from itertools import combinations
 
 import numpy as np
 import pandas as pd
 
 from application.behavioral_eval import POLICIES, expected, read_rows
-from hierarchical.behavioral import NAMES, SKILLS, load_bank
-from utils.artifacts import atomic_json, json_digest
-
-PAIRS = [("H1", "P1-37M"), ("H1", "G1"), ("H1", "G0"), ("G1", "G0"), ("G1", "P0"), ("H1", "P1-18M")]
+from hierarchical.behavioral import BACKBONES, NAMES
+from utils.artifacts import json_digest
 
 
 def comparisons(laps):
@@ -20,7 +18,7 @@ def comparisons(laps):
         times = rows.pivot(index=keys, columns="policy", values="time").astype(float)
         if success.isna().any().any():
             raise ValueError("Unpaired outcomes")
-        for a, b in PAIRS:
+        for a, b in combinations(success.columns, 2):
             paired = 100 * (success[a] - success[b])
             maps = paired.groupby(level=[0, 1]).mean()
             seeds = maps.groupby(level=0).mean()
@@ -32,7 +30,6 @@ def comparisons(laps):
                 "dataset": dataset,
                 "a": a,
                 "b": b,
-                "primary": dataset == "balanced" and (a, b) in PAIRS[:2],
                 "difference_pp": seeds.mean(),
                 "seed_sd_pp": seeds.std(),
                 "maps": len(sample),
@@ -86,201 +83,109 @@ def routing(laps):
             )
 
 
-def save_figure(fig, frame, path):
-    if frame["smoke"].any():
-        fig.suptitle("CPU smoke test · reduced budgets · integration checks only")
-    fig.savefig(path)
-
-
 def report(frame, out):
-    import matplotlib.pyplot as plt
-
     out.mkdir(parents=True, exist_ok=True)
     sections = frame[frame.suite == "A"]
-    matrix = sections.groupby(["policy", "label"])[["success", "completed", "progress"]].mean()
-    matrix.to_csv(out / "sections.csv")
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
-    for ax, key, title in zip(axes, ["success", "completed"], ["Valid handoff", "Core completion"]):
-        grid = matrix[key].astype(float).unstack().loc[POLICIES["A"], list(SKILLS)]
-        grid.to_csv(out / f"{key}.csv")
-        delta = (grid.iloc[1:] - grid.iloc[0]) * 100
-        delta.to_csv(out / f"{key}_pp.csv")
-        bound = max(1, abs(delta.values).max())
-        image = ax.imshow(delta, cmap="RdBu", vmin=-bound, vmax=bound)
-        for (i, j), v in np.ndenumerate(delta.values):
-            ax.text(
-                j, i, f"{v:+.1f}", ha="center", va="center", color="white" if abs(v) > 0.6 * bound else "black"
-            )
-        ax.set(xticks=range(5), xticklabels=list(SKILLS), yticks=range(5), yticklabels=delta.index, title=title)
-        fig.colorbar(image, ax=ax, label="Change from P0 (pp)")
-    save_figure(fig, frame, out / "specialists.pdf")
-    cont = pd.DataFrame(continuation(frame[frame.suite == "B"]))
-    cont.to_csv(out / "continuation.csv", index=False)
-    joint = cont.pivot(index="pair", columns="policy", values="joint")
-    joint["improvement_pp"] = 100 * (joint["pair"] - joint["P0"])
-    joint.to_csv(out / "joint.csv")
-    fig, axes = plt.subplots(2, 1, figsize=(8, 5), layout="constrained")
-    for key, ax in zip(["joint", "conditional"], axes):
-        cont.pivot(index="pair", columns="policy", values=key).plot.bar(
-            ax=ax, rot=0, ylim=(0, 1), ylabel=key.capitalize()
-        )
-    save_figure(fig, frame, out / "continuation.pdf")
+    sections.groupby(["policy", "label"]).agg(
+        handoff_success_rate=("success", "mean"),
+        section_completion_rate=("completed", "mean"),
+        successful_traversal_time_s=("traversal_s", "mean"),
+        normalized_progress=("progress", "mean"),
+    ).to_csv(out / "sections.csv")
+    pairs = frame[frame.suite == "B"]
+    if not pairs.empty:
+        pd.DataFrame(continuation(pairs)).to_csv(out / "continuation.csv", index=False)
+
     laps = frame[frame.suite == "C"].copy()
-    laps["time"] = laps["time"].astype(float)
+    laps[["time", "pace"]] = laps[["time", "pace"]].astype(float)
     pd.DataFrame(comparisons(laps)).to_csv(out / "comparisons.csv", index=False)
-    summary = laps.groupby(["label", "policy", "training_seed", "map"]).agg(
-        completion=("success", "mean"),
-        progress=("progress", "mean"),
-        successful=("time", "count"),
-        time_s=("time", "mean"),
-    )
-    summary.to_csv(out / "maps.csv")
-    per_seed = summary.groupby(level=[0, 1, 2])[["completion", "progress"]].mean()
-    per_seed.to_csv(out / "seeds.csv")
-    totals = per_seed.groupby(level=[0, 1]).agg(["mean", "std"])
-    totals.columns = ["_".join(c) for c in totals.columns]
-    totals = totals.join(
-        laps.groupby(["label", "policy"]).time.agg(successes="count", successful_seconds="mean")
-    )
-    for label in laps.label.unique():
-        totals.loc[label].to_csv(out / f"{label}.csv")
-    rates = pd.DataFrame(routing(laps))
-    rates.to_csv(out / "routing.csv", index=False)
-    fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
-    rates[rates.dataset == "balanced"].set_index(["family", "policy"]).sort_index()[list(NAMES)].plot.bar(
-        stacked=True, ax=ax, ylim=(0, 1), ylabel="Fraction of executed controls"
-    )
-    ax.legend(loc="center left", bbox_to_anchor=(1, 0.5))
-    save_figure(fig, frame, out / "routing.pdf")
-    plt.close("all")
+    laps.groupby(["label", "policy"]).agg(
+        clean_completion_rate=("success", "mean"),
+        earned_normalized_progress=("progress", "mean"),
+        successes=("time", "count"),
+        successful_lap_time_s=("time", "mean"),
+        reference_relative_pace=("pace", "mean"),
+        collision_rate=("collision", "mean"),
+    ).to_csv(out / "laps.csv")
+    pd.DataFrame(routing(laps)).to_csv(out / "routing.csv", index=False)
 
 
-def costs(root, seed, out, frame, bank):
-    import matplotlib.pyplot as plt
+def costs(root, out):
+    """Charge each dependency once, using actual decisions through the end of training."""
+    rows = {}
 
-    costs = []
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
-    for name in ["P0", "P1", "L1", "L2", "L3", "L4", "L5", "H1"]:
+    def add(name, dependencies=(), target=False):
         run = root / name / "train"
-        previous = []
-        seconds = 0
-        if name.startswith("L"):
-            entry = bank["skills"][int(name[1])]
-            selected = Path(entry["checkpoint"]).parent
-            if selected != run.resolve():
-                previous = [
-                    json.loads(line) for line in (run / "evaluation_history.jsonl").read_text().splitlines()
-                ]
-                seconds = json.loads((run / "run_summary.json").read_text())["perf/elapsed_seconds"]
-                run = selected
-        p = json.loads((run / "config_snapshot.json").read_text())["provenance"]
-        if p["seed"] != seed:
-            raise ValueError(f"{name} costs from different seed")
         summary = json.loads((run / "run_summary.json").read_text())
-        costs.append(
-            dict(
-                policy=name,
-                steps=summary["environment_steps"],
-                seconds=seconds + summary["perf/elapsed_seconds"],
-                samples=summary["agent_steps"],
-                optimizer_steps=summary["optimizer_steps"],
-                **p["parameter_counts"],
-            )
-        )
-        history = previous + [
-            json.loads(line) for line in (run / "evaluation_history.jsonl").read_text().splitlines()
-        ]
-        key = "handoff_success_rate" if name.startswith("L") else "earned_normalized_progress"
-        ax = axes[int(name.startswith("L"))]
-        ax.plot([r["environment_steps"] for r in history], [r[key] for r in history], ".-", label=name)
-        ax.set(xlabel="Low-level decisions", ylabel=key.replace("_", " "))
-        ax.legend()
-    save_figure(fig, frame, out / "validation.pdf")
-    table = pd.DataFrame(costs).set_index("policy")
-    table.to_csv(out / "cost.csv")
-    total = int(table.steps.sum() - table.steps["P1"])
-    atomic_json(
-        out / "experience.json",
-        {
-            "seed": seed,
-            "hierarchy": total,
-            "p1": int(table.steps["P1"]),
-            "difference": total - int(table.steps["P1"]),
-        },
-    )
-    plt.close(fig)
-    if "trace" not in frame:
-        return
-    for trial, rows in frame.dropna(subset=["trace"]).groupby("trial"):
-        fig, axes = plt.subplots(1, len(rows), figsize=(4 * len(rows), 4), squeeze=False, layout="constrained")
-        for ax, r in zip(axes[0], rows.itertuples()):
-            _n, x, y, _v, skill = np.load(root / "evaluation" / r.trace)["trajectory"].T
-            if r.policy == "P1-37M":
-                ax.plot(x, y)
-            else:
-                for i, name in enumerate(NAMES):
-                    ax.scatter(x[skill == i], y[skill == i], s=5, label=name)
-                ax.legend(fontsize=7)
-            ax.set(aspect="equal", title=r.policy, xlabel="x (m)", ylabel="y (m)")
-        save_figure(fig, frame, out / f"{trial}.pdf")
-    plt.close("all")
+        p = json.loads((run / "config_snapshot.json").read_text())["provenance"]["parameter_counts"]
+        steps = summary["environment_steps"]
+        seconds = summary.get("training_elapsed_seconds", summary["perf/elapsed_seconds"])
+        rows[name] = {
+            "steps": steps,
+            "target_domain_steps": steps if target else 0,
+            "cumulative_steps": steps + sum(rows[d]["steps"] for d in dependencies),
+            "seconds": seconds,
+            "cumulative_seconds": seconds + sum(rows[d]["seconds"] for d in dependencies),
+            "trainable": p["learner_trainable"],
+            "frozen": p["learner_frozen"] + p.get("frozen_skill_bank_total", 0),
+        }
+
+    for base in BACKBONES:
+        add(base)
+        specialists = [f"L{i}-{base}" for i in range(1, 6)]
+        for name in specialists:
+            add(name, [base])
+        hierarchy = f"H1-{base}"
+        add(hierarchy, [base, *specialists], target=True)
+        for router in ("G0", "G1"):
+            row = rows[hierarchy]
+            rows[f"{router}-{base}"] = {
+                "steps": 0,
+                "target_domain_steps": 0,
+                "cumulative_steps": row["cumulative_steps"] - row["steps"],
+                "seconds": 0,
+                "cumulative_seconds": row["cumulative_seconds"] - row["seconds"],
+                "trainable": 0,
+                "frozen": row["frozen"],
+            }
+    add("P2", target=True)
+    add("P3", ["P1"], target=True)
+    pd.DataFrame.from_dict(rows, orient="index").to_csv(out / "cost.csv", index_label="policy")
 
 
 def aggregate(base, seeds, protocol, *, wandb=False):
     frames = []
-    revisions = {}
-    banks = {}
     for seed in seeds:
         root = base / f"seed-{seed}"
         folder = root / "evaluation"
-        bank = load_bank(root / "bank/manifest.json", seed)
-        if bank["inventory"] != protocol["inventory"] or bank["smoke"] != protocol["smoke"]:
-            raise ValueError("Protocol incompatible with bank")
-        revisions[seed] = bank.get("commit")
-        banks[seed] = bank["digest"]
         records = []
         for group in POLICIES:
-            info = json.loads((folder / f"{group}.json").read_text())
-            if (
-                info["protocol"] != json_digest(protocol)
-                or info["bank"] != bank["digest"]
-                or info["group"] != group
-                or info["seed"] != seed
-            ):
-                raise ValueError(f"Incompatible group {group}")
-            records.extend(read_rows(folder / f"{group}.jsonl", expected(protocol, group), info).values())
+            banks = [None] if group == "C" else BACKBONES
+            for backbone in banks:
+                name = f"{group}-{backbone}" if backbone else group
+                meta = folder / f"{name}.json"
+                if group == "B" and not meta.exists():
+                    continue
+                info = json.loads(meta.read_text())
+                if info["protocol"] != json_digest(protocol) or info["group"] != name or info["seed"] != seed:
+                    raise ValueError(f"Incompatible group {name}")
+                rows = read_rows(meta.with_suffix(".jsonl"), expected(protocol, group), info)
+                for row in rows.values():
+                    if backbone:
+                        policy = row["policy"]
+                        row["policy"] = backbone if policy == "base" else f"{policy}-{backbone}"
+                    records.append(row)
         data = pd.DataFrame(records)
-        data["smoke"] = protocol["smoke"]
-        # Avoid rounding 64-bit integer seeds in nullable tabular columns.
-        data["routing_seed"] = pd.array([r.get("routing_seed") for r in records], dtype="UInt64")
         out = root / "analysis"
         report(data, out)
-        costs(root, seed, out, data, bank)
-        atomic_json(
-            out / "identity.json",
-            {"bank": bank["digest"], "revision": bank.get("commit"), "protocol": json_digest(protocol)},
-        )
-        try:
-            data.to_parquet(out / "episodes.parquet", index=False, compression="zstd")
-        except ImportError:
-            pass  # The four compact journals remain the authoritative rows.
+        costs(root, out)
         frames.append(data)
-    if len(set(banks.values())) != len(seeds):
-        raise ValueError("Duplicate replication")
     if len(frames) > 1:
         out = base / ("analysis-" + "-".join(map(str, seeds)))
         report(pd.concat(frames, ignore_index=True), out)
-    atomic_json(
-        out / "identity.json",
-        {
-            "banks": banks,
-            "revisions": revisions,
-            "protocol": json_digest(protocol),
-            "smoke": protocol["smoke"],
-        },
-    )
     if wandb:
         import yaml
+
         from core.configuration import PROJECT_ROOT
         from loggers.wandb_logger import WandbLogger
 

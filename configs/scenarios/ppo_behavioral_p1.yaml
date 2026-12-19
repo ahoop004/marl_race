@@ -8,11 +8,8 @@ experiment:
   name: P1-s${experiment.seed}
   group_map_metrics: true
   extend_from: null
-  total_steps: 36864000
+  total_steps: 6144000
 environment:
   epoch_shuffle: true
-checkpoint:
-  milestones: [18432000]
 evaluation:
-  every_steps: 1228800
   final_test: {per_map: true, episodes: 3, seed: 20042}

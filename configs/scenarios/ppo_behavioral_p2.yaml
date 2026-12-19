@@ -1,0 +1,14 @@
+# @package _global_
+defaults:
+- ppo_behavioral_p0
+- override /maps: skill_f110_single
+- _self_
+experiment:
+  name: P2-s${experiment.seed}
+  group_map_metrics: true
+  total_steps: 12288000
+environment:
+  epoch_shuffle: true
+evaluation:
+  episodes: 12
+  final_test: {per_map: true, episodes: 3, seed: 20042}

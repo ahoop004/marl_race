@@ -1,6 +1,7 @@
 """Shared closed-track rolling spawn and projection helpers."""
 
 import math
+from functools import cache
 
 import numpy as np
 
@@ -37,16 +38,34 @@ def signed_delta(current, previous, length):
     return (current - previous + length / 2) % length - length / 2
 
 
+@cache
+def reference_times(bundle, length):
+    """Periodic trapezoidal integral of reciprocal speed, shared across environments."""
+    path = bundle.with_name(bundle.stem + "_difficulty.csv")
+    s, speed = np.loadtxt(path, delimiter=",", skiprows=1, usecols=(0, 5), unpack=True)
+    if not (
+        s[0] == 0 and np.all(np.diff(s) > 0) and s[-1] <= length and np.isfinite(speed).all() and np.all(speed > 0)
+    ):
+        raise ValueError(f"Invalid reference profile: {path}")
+    if s[-1] < length:
+        s, speed = np.r_[s, length], np.r_[speed, speed[0]]
+    inverse = 1 / speed
+    tau = np.r_[0.0, np.cumsum(np.diff(s) * (inverse[:-1] + inverse[1:]) / 2)]
+    return s, tau
+
+
 class RelativeLap:
     """One signed circuit from the measured reset projection, independent of timing gates."""
 
     def __init__(self, cfg):
         self.cfg = cfg
+        self.profile = None
+        timeout_scale = cfg.get("reference_multiplier", cfg.get("timeout_speed", 0))
         if not (
             0 <= cfg["lateral_fraction"] <= 1
             and 0 <= cfg["heading_deg"] < 90
             and cfg["attempts"] > 0
-            and min(cfg["speed"], cfg["minimum_s"], cfg["timeout_speed"]) > 0
+            and min(cfg["speed"], cfg["minimum_s"], timeout_scale) > 0
         ):
             raise ValueError("Invalid rolling lap settings")
 
@@ -59,7 +78,12 @@ class RelativeLap:
         if not geometry.closed or not preview.closed or not self.length > 0:
             raise ValueError("Relative lap requires a closed centerline")
         speed = cfg["speed"]
-        self.timeout = max(cfg["minimum_s"], self.length / cfg["timeout_speed"])
+        if "reference_multiplier" in cfg:
+            self.profile = reference_times(env.yaml_path, self.length)
+            self.reference = float(self.profile[1][-1])
+            self.timeout = max(cfg["minimum_s"], cfg["reference_multiplier"] * self.reference)
+        else:
+            self.timeout = max(cfg["minimum_s"], self.length / cfg["timeout_speed"])
         for _ in range(cfg["attempts"]):
             s = rng.uniform(0, self.length)
             center = rolling_pose(geometry, s, 0, 0)
@@ -98,10 +122,16 @@ class RelativeLap:
             self.xy = tuple(car.physics_state[:2])
             self.speed = speed
             self.distance = 0.0
+            if self.profile:
+                self.tau = self.time_at(self.spawn_s)
             # The first completed tick has lifecycle index zero.
             env.lifecycle.records[aid].lap_start_step = -1
             return obs, infos
         raise RuntimeError(f"Exhausted relative lap starts on {env.yaml_path}")
+
+    def time_at(self, position):
+        laps, s = divmod(position, self.length)
+        return laps * self.reference + float(np.interp(s, *self.profile))
 
     def advance(self, facts, car, dt):
         xy = tuple(car.physics_state[:2])
@@ -110,11 +140,7 @@ class RelativeLap:
         ds = signed_delta(facts["s"], self.s, self.length)
         # Keep the last trusted anchor on a jump. Rebasing at the new pose
         # would let a backward teleport earn the same road a second time.
-        if (
-            math.isfinite(speed)
-            and motion <= max(speed, self.speed) * dt + 0.1
-            and abs(ds) <= 2 * motion + 0.03
-        ):
+        if math.isfinite(speed) and motion <= max(speed, self.speed) * dt + 0.1 and abs(ds) <= 2 * motion + 0.03:
             self.xy, self.speed, self.s = xy, speed, facts["s"]
         else:
             ds = 0.0
@@ -122,6 +148,12 @@ class RelativeLap:
         # keeps higher crossing speed from winning progress ties.
         ds = min(ds, self.length - self.distance)
         self.distance += ds
+        if self.profile:
+            # Only integrate the accepted, finish-clipped displacement.
+            tau = self.time_at(self.spawn_s + self.distance)
+            facts["reference_delta_s"] = tau - self.tau
+            facts["reference_lap_s"] = self.reference
+            self.tau = tau
         facts["progress_delta"] = ds / self.length
         facts["normalized_progress"] = self.distance / self.length
         return self.distance >= self.length

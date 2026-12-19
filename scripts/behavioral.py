@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from application.behavioral_trials import catalog, describe, diagnose, protocol
 from core.configuration import PROJECT_ROOT
-from hierarchical.behavioral import load_bank, prepare
+from hierarchical.behavioral import BACKBONES, load_bank, prepare
 
 
 def main():
@@ -17,11 +17,11 @@ def main():
         "operation",
         choices=["preview", "inspect", "diagnose", "assemble", "validate", "evaluate", "aggregate", "status"],
     )
-    parser.add_argument("--base", type=Path, default=PROJECT_ROOT / "outputs/ppo-behavioral-v2")
+    parser.add_argument("--base", type=Path, default=PROJECT_ROOT / "outputs/ppo-behavioral-v3")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument("--group", nargs="+", choices=list("ABCD"))
-    parser.add_argument("--extended", nargs="+", choices=["L1", "L2", "L3", "L4", "L5"])
+    parser.add_argument("--backbone", choices=BACKBONES)
     parser.add_argument("--traces", action="store_true")
     parser.add_argument("--routing-rep", type=int, default=0)
     parser.add_argument("--wandb", action="store_true", help="Log one aggregate summary")
@@ -37,22 +37,22 @@ def main():
     op = args.operation
     root = base / f"seed-{args.seed}"
     path = base / "protocol.json"
-    bank = root / "bank/manifest.json"
+    backbone = args.backbone or "P0"
+    banks = [args.backbone] if args.backbone else BACKBONES
     if op == "diagnose":
         return diagnose(args.split)
     if op == "preview":
         return describe(protocol(args.smoke))
     if op == "inspect":
-        return load_bank(bank, args.seed)
+        return load_bank(root / f"bank-{backbone}/manifest.json", args.seed)
     if op == "status":
         status = {}
-        for name in ["P0", "P1", "L1", "L2", "L3", "L4", "L5", "H1"]:
+        stages = [f"{s}-{b}" for b in banks for s in ("L1", "L2", "L3", "L4", "L5", "H1")]
+        for name in ["P0", "P1", "P2", "P3", *stages]:
             summary = root / name / "train/run_summary.json"
             status[name] = json.loads(summary.read_text())["environment_steps"] if summary.exists() else None
-        status["bank"] = bank.exists()
-        status["episodes"] = {
-            f.stem: len(f.read_text().splitlines()) for f in (root / "evaluation").glob("*.jsonl")
-        }
+        status["banks"] = {b: (root / f"bank-{b}/manifest.json").exists() for b in banks}
+        status["episodes"] = {f.stem: len(f.read_text().splitlines()) for f in (root / "evaluation").glob("*.jsonl")}
         return status
     if op in ("assemble", "validate"):
         return prepare(
@@ -61,7 +61,7 @@ def main():
             catalog(),
             validate=op == "validate",
             smoke=args.smoke,
-            extended=args.extended or (),
+            backbone=backbone,
         )
     if op == "evaluate" and not args.group:
         parser.error("Choose at least one evaluation group")
@@ -74,8 +74,11 @@ def main():
     if op == "evaluate":
         from application.behavioral_eval import evaluate
 
-        results = [evaluate(root, p, group, args.seed, traces=args.traces, routing_rep=args.routing_rep)
-                   for group in args.group]
+        results = [
+            evaluate(root, p, group, args.seed, backbone=b, traces=args.traces, routing_rep=args.routing_rep)
+            for group in args.group
+            for b in ([None] if group == "C" else banks)
+        ]
         return results[0] if len(results) == 1 else results
     from marl_race.analysis.behavioral import aggregate
 

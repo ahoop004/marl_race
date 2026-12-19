@@ -166,6 +166,13 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
     section = snapshot.infos.get(task.possible_agents[0], {}).get("section")
     if section:
         record["section"] = section
+    centerline = snapshot.infos.get(task.possible_agents[0], {}).get("centerline") or {}
+    if "reference_lap_s" in centerline:
+        record["reference_lap_s"] = centerline["reference_lap_s"]
+        record["reference_relative_pace"] = (
+            centerline["reference_lap_s"] / (snapshot.physics_steps * task.timestep)
+            if record["strict_clean_finish"] else None
+        )
     for aid, pose in starts.items():
         car = record["agents"][aid]
         progress = car["net_progress_laps"]
@@ -278,6 +285,9 @@ def evaluation_summaries(episodes, *, selection=False, clean_laps=None, **option
             if relative:
                 earned = row["mean_net_progress"]
                 row.update(relative_lap=True, normalized_progress=earned)
+                if "reference_relative_pace" in records[0]:
+                    pace = [r["reference_relative_pace"] for r in successes]
+                    row["reference_relative_pace"] = sum(pace) / len(pace) if pace else None
             else:
                 earned = (sum(min(1., max(0., x / clean_laps)) for x in progress) / len(rows)
                           if None not in progress else None)

@@ -6,12 +6,12 @@ defaults:
 - override /execution: single_node_gpu
 - _self_
 paths:
-  pretrained_checkpoint: ${paths.output_root}/ppo-behavioral-v2/seed-${experiment.seed}/P0/train/best.pt
+  pretrained_checkpoint: ${paths.seed_root}/${experiment.backbone}/train/best.pt
 experiment:
-  name: section-${environment.section.skill}-s${experiment.seed}
+  backbone: P0
+  name: section-${environment.section.skill}-${experiment.backbone}-s${experiment.seed}
   extend_from: null
   section_calibration: true
-  total_steps: 1228800
 algorithm:
   params:
     learning_rate: 0.0001
@@ -24,3 +24,13 @@ checkpoint:
 environment:
   section:
     selection_seed: 10042
+    reward:
+      time_weight: 0.5
+      quality_weight: 0.5
+      weights:
+        A: [0.80, 0.20]
+        B: [0.85, 0.15]
+        S: [0.75, 0.15, 0.10]
+        T_entry: [0.70, 0.30]
+        T_exit: [0.75, 0.25]
+        R: [0.60, 0.25, 0.15]

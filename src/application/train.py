@@ -61,6 +61,7 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         csv_logger.flush()
         csv_logger.save_summary({**trainer.checkpoint_progress(), **trainer.service_metrics(),
                                  **trainer.performance_metrics(),
+                                 "training_elapsed_seconds": trainer.training_elapsed_seconds(),
                                  **({"mpc_profile": trainer.mpc_summary()} if trainer.measure_mpc else {}),
                                  **({"hybrid_profile": trainer.hybrid_summary()} if trainer.measure_hybrid else {})})
     if distributed:

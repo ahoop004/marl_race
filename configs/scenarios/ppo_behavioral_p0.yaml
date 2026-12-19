@@ -5,14 +5,14 @@ defaults:
 - /training: behavioral
 - /preview: behavioral
 - override /execution: single_node_gpu
-- override /reward: clean_progress
+- override /reward: reference_lap
 - _self_
 experiment:
   name: P0-s${experiment.seed}
-# Full-lap settings from the R3-LR3-GL98-B1024-S0 sweep winner.
 algorithm:
   params:
-    gae_lambda: 0.98
+    gamma: 0.9995
+    gae_lambda: 0.99
     ent_coef: 0.01
 evaluation:
   no_progress: {timeout_s: 0.0}
@@ -25,10 +25,5 @@ environment:
       lateral_fraction: 0.2
       heading_deg: 5.0
       speed: 2.0
-      minimum_s: 30
-      timeout_speed: 1.75
-reward:
-  reward:
-    progress_delta_bonus: {units: metres, weight: 0.01, max_delta: 0.5}
-    step_time_penalty: {per_second: -0.01}
-    terminal_outcome: {task_timeout: true}
+      minimum_s: 15
+      reference_multiplier: 5.0

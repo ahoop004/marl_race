@@ -15,7 +15,12 @@ from marl_race.analysis.statistics import F110_MAPS
 from utils.artifacts import json_digest
 
 PAIRS = ["AB", "BS", "BT", "BR", "SA", "SB", "TA", "RA", "RB"]
-DATASETS = {"balanced": "skill_balanced", "single": "skill_f110_single", "original": "solo_transfer"}
+DATASETS = {
+    "balanced": "skill_balanced",
+    "single": "skill_f110_single",
+    "original": "solo_transfer",
+    "blend": "skill_f110_blend",
+}
 
 
 def scenario(name, *settings):
@@ -126,11 +131,10 @@ def panels(inv, smoke):
 
 def task_for(panel):
     if panel in DATASETS:
-        cfg = scenario("p1", "maps=" + DATASETS[panel])
+        cfg = scenario("p0", "maps=" + DATASETS[panel])
         maps = sorted(F110_MAPS) if panel == "original" else cfg["maps"]["final_test"]
-        if len(set(maps)) != {"balanced": 89, "single": 12, "original": 8}[panel] or not set(maps) <= set(
-            cfg["maps"]["final_test"]
-        ):
+        expected = {"balanced": 89, "single": 12, "original": 8, "blend": 57}[panel]
+        if len(set(maps)) != expected or not set(maps) <= set(cfg["maps"]["final_test"]):
             raise ValueError(f"Unexpected {panel} membership")
     else:
         cfg = scenario("section", "environment.section.skill=" + panel)

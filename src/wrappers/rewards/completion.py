@@ -128,6 +128,20 @@ class ProgressDeltaBonusComponent(RewardComponent):
         return {"progress_delta/bonus": self.weight * progress_delta}
 
 
+class ReferenceTimeComponent(RewardComponent):
+    """Signed reference time earned minus the cost of elapsed simulation time."""
+
+    def __init__(self, config):
+        self.progress = config["progress_weight"]
+        self.time = config["time_weight"]
+        self.scale = config["scale_s"]
+
+    def compute(self, step_info):
+        facts = step_info["info"]["centerline"]
+        earned = self.progress * facts["reference_delta_s"] - self.time * step_info["timestep"]
+        return {"reference_time/reward": earned / math.sqrt(self.scale * facts["reference_lap_s"])}
+
+
 class StepTimePenaltyComponent(RewardComponent):
     """Time cost per physics step, optionally specified per simulated second."""
 
@@ -250,6 +264,8 @@ class TerminalOutcomeComponent(RewardComponent):
 
     def __init__(self, config):
         self.task_timeout = config.get("task_timeout", False)
+        self.performance = config.get("performance_weight", 0.)
+        self.max_ratio = config.get("max_ratio")
         self.costs = {k: float(config[k]) for k in ("completion", "failure", "timeout")}
         self.reset()
 
@@ -272,4 +288,9 @@ class TerminalOutcomeComponent(RewardComponent):
         else:
             return {}
         self.paid = True
-        return {"terminal/" + outcome: self.costs[outcome]}
+        result = {"terminal/" + outcome: self.costs[outcome]}
+        if outcome == "completion" and self.performance:
+            elapsed = info["lap_time_steps"] * step_info["timestep"]
+            ratio = info["centerline"]["reference_lap_s"] / elapsed
+            result["terminal/performance"] = self.performance * min(self.max_ratio, max(0., ratio))
+        return result

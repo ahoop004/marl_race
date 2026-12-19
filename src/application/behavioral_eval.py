@@ -15,9 +15,9 @@ from training.evaluation import run_evaluation_episode
 from utils.artifacts import file_sha256, json_digest
 
 POLICIES = {
-    "A": ["P0", "L1", "L2", "L3", "L4", "L5"],
-    "B": ["P0", "pair"],
-    "C": ["P0", "P1-18M", "P1-37M"],
+    "A": ["base", "L1", "L2", "L3", "L4", "L5"],
+    "B": ["base", "pair"],
+    "C": ["P0", "P1", "P2", "P3"],
     "D": ["G0", "G1", "H1"],
 }
 AID = "car_0"
@@ -81,7 +81,7 @@ def episode(task, t, policy, bank, actors, inv, seed, g1, trace=None, routing_re
         task = HierarchicalTask(
             task,
             bank,
-            {"interval": 5, "gamma": 0.999, "selector": {"type": kind, "thresholds": g1}},
+            {"interval": 5, "gamma": 0.9995, "selector": {"type": kind, "thresholds": g1}},
             evaluation=True,
         )
     usage = Counter()
@@ -135,6 +135,7 @@ def episode(task, t, policy, bank, actors, inv, seed, g1, trace=None, routing_re
                 handoff_state = np.r_[car.physics_state, car.control_reference]
                 row.update(reached=True, valid=switch(sec), actual=sec.x, switch_step=n)
                 sec.skill = t["label"][1]
+                sec.prepare_quality()
         return False
 
     try:
@@ -158,6 +159,7 @@ def episode(task, t, policy, bank, actors, inv, seed, g1, trace=None, routing_re
             success=sec.reason == "success",
             completed=sec.exit is not None,
             progress=sec.progress,
+            traversal_s=sec.arrival if sec.reason == "success" else None,
         )
         if pair:
             row["success"] &= row["reached"]
@@ -175,6 +177,8 @@ def episode(task, t, policy, bank, actors, inv, seed, g1, trace=None, routing_re
             success=clean,
             progress=lap.distance / lap.length,
             time=task.env.current_time if clean else None,
+            pace=record["reference_relative_pace"],
+            collision=record["collision_observed"],
         )
         if routed:
             row.update(
@@ -189,77 +193,29 @@ def episode(task, t, policy, bank, actors, inv, seed, g1, trace=None, routing_re
     return row
 
 
-def endpoints(root, bank, group, smoke):
+def endpoints(root, group, backbone):
+    """Load validation winners. The four flat policies are shared across both banks."""
     from contextlib import closing
 
     from agents.common.checkpoints import read_checkpoint, solo_evaluation_actor
     from core.task_builder import create_race_task
     from training.algorithms import resolve_training_params
-    from training.selection import verify_selected_checkpoint
 
-    actors, identity = {}, {}
-    if group in ("A", "B"):
-        return actors, identity
-    run = root / ("P1" if group == "C" else "H1") / "train"
-    midpoint = 16 if smoke else 18432000
-    files = {"P1-18M": f"step_{midpoint}.pt", "P1-37M": "final.pt"} if group == "C" else {"H1": "final.pt"}
-
-    winner = read_checkpoint(run / "best.pt")["metadata"]
-    verify_selected_checkpoint(
-        run, {**winner["configuration"], "_launch": {"run_id": winner["provenance"]["run_id"]}}
-    )
-    identity["validation_best"] = file_sha256(run / "best.pt")
-    for key, file in files.items():
-        cp = read_checkpoint(run / file, with_digest=True)
-        m = cp["metadata"]
-        cfg = m["configuration"]
-        prov = m["provenance"]
-        steps = m["progress"]["environment_steps"]
-        if prov["run_id"] != winner["provenance"]["run_id"] or m["selection"]:
-            raise ValueError(f"Expected a training milestone from the validation run for {key}")
-        if prov["seed"] != bank["seed"]:
-            raise ValueError(f"Incompatible {key} seed")
-        identity[key] = {"sha256": cp["_identity"]["sha256"], "steps": steps}
-        if not smoke:
-            reference = scenario("p1")
-            if (
-                cfg["maps"]["train"] != reference["maps"]["train"]
-                or not cfg["environment"]["epoch_shuffle"]
-                or cfg["evaluation"]["map_bundles"] != reference["evaluation"]["map_bundles"]
-                or cfg["evaluation"]["selection_strategy"] != "clean_progress_time"
-                or cfg["evaluation"]["episodes"] != 24
-                or cfg["reward"] != reference["reward"]
-            ):
-                raise ValueError(f"{key}: mismatched training distribution, reward or selection panel")
-        if key == "H1":
-            budget = 80 if smoke else 12288000
-            h = cfg["hierarchical"]
-            if (
-                h["bank"] != bank
-                or h["interval"] != 5
-                or h["gamma"] != 0.999
-                or h["preview"]["enabled"]
-                or not budget <= steps < budget + 5 * prov["collector"]["effective_frames_per_batch"]
-                or cfg["experiment"]["total_steps"] != budget
-            ):
-                raise ValueError(
-                    "H1 requires the first completed collection boundary at budget and the original bank"
-                )
-            actor = CategoricalActor(167, 6, m["network"])
-            actor.load_state_dict(cp["models"]["actor"])
-            actors[key] = actor.eval()
-        else:
-            if (
-                steps != midpoint * (1 if key == "P1-18M" else 2)
-                or cfg["experiment"]["total_steps"] != 2 * midpoint
-            ):
-                raise ValueError(f"Not exact P1 milestone {key}")
-            base = scenario("p1")
-            params = resolve_training_params(base["agents"][AID], base)
-            params["device"] = "cpu"
-            with closing(create_race_task(base)) as task:
+    actors = {}
+    if group == "C":
+        cfg = scenario("p0")
+        params = resolve_training_params(cfg["agents"][AID], cfg)
+        params["device"] = "cpu"
+        with closing(create_race_task(cfg)) as task:
+            for key in POLICIES[group]:
+                cp = read_checkpoint(root / key / "train/best.pt")
                 actors[key] = solo_evaluation_actor(cp, task.spec, params, AID).actor
-    return actors, identity
+    elif group == "D":
+        cp = read_checkpoint(root / f"H1-{backbone}/train/best.pt")
+        actor = CategoricalActor(167, 6, cp["metadata"]["network"])
+        actor.load_state_dict(cp["models"]["actor"])
+        actors["H1"] = actor.eval()
+    return actors
 
 
 def expected(protocol, group):
@@ -296,7 +252,7 @@ def read_rows(path, jobs, identity, *, partial=False):
     return rows
 
 
-def evaluate(root, protocol, group, seed, *, traces=False, routing_rep=0):
+def evaluate(root, protocol, group, seed, *, backbone="P0", traces=False, routing_rep=0):
     import fcntl
     from contextlib import closing
     from itertools import groupby
@@ -308,17 +264,11 @@ def evaluate(root, protocol, group, seed, *, traces=False, routing_rep=0):
     from utils.artifacts import atomic_json
 
     inv = catalog()
-    manifest = load_bank(root / "bank/manifest.json", seed)
-    smoke = protocol["smoke"]
-    if (
-        manifest["smoke"] != smoke
-        or inv.digest != protocol["inventory"]
-        or manifest["inventory"] != inv.digest
-    ):
-        raise ValueError("Inventory or smoke namespace changed")
-    bank = AdapterBank(manifest)
-    before = {k: v.clone() for k, v in bank.state_dict().items()}
-    actors, files = endpoints(root, manifest, group, smoke)
+    bank = None
+    if group != "C":
+        manifest = load_bank(root / f"bank-{backbone}/manifest.json", seed)
+        bank = AdapterBank(manifest)
+    actors = endpoints(root, group, backbone)
     folder = root / "evaluation"
     folder.mkdir(parents=True, exist_ok=True)
     jobs = expected(protocol, group)
@@ -327,12 +277,11 @@ def evaluate(root, protocol, group, seed, *, traces=False, routing_rep=0):
             raise ValueError("Routing repeats require D")
         jobs = {k: v for k, v in jobs.items() if k[1] == "G0"}
         group = f"G0-{routing_rep}"
+    if bank is not None:
+        group = f"{group}-{backbone}"
     info = {
         "protocol": json_digest(protocol),
-        "bank": manifest["digest"],
-        "revision": manifest.get("commit"),
         "seed": seed,
-        "files": files,
         "group": group,
         "traces": traces,
     }
@@ -353,20 +302,18 @@ def evaluate(root, protocol, group, seed, *, traces=False, routing_rep=0):
                         t, policy = jobs[key], key[1]
                         trace = (
                             []
-                            if traces and t.get("representative") and policy in ("P1-37M", "G1", "H1")
+                            if traces and t.get("representative") and policy in ("P3", "G1", "H1")
                             else None
                         )
                         row = episode(
                             task, t, policy, bank, actors, inv, seed, protocol["g1"], trace, routing_rep
                         )
                         if trace is not None:
-                            row["trace"] = f"{t['id']}-{policy}.npz"
+                            row["trace"] = f"{t['id']}-{group}-{policy}.npz"
                             np.savez_compressed(folder / row["trace"], trajectory=np.array(trace))
                             row["trace_sha256"] = file_sha256(folder / row["trace"])
                         row = json.loads(json.dumps(row, default=_default, allow_nan=False))
                         row["checksum"] = json_digest([info, row])
                         print(json.dumps(row), file=out, flush=True)
         read_rows(path, jobs, info)
-    if any(not torch.equal(before[k], v) for k, v in bank.state_dict().items()):
-        raise RuntimeError("Evaluation mutated the bank")
     return {"group": group, "completed": len(pending), "skipped": len(prior)}

@@ -1,11 +1,11 @@
 # @package _global_
 defaults:
 - /hierarchical: default
-- ppo_behavioral_p1
+- ppo_behavioral_p2
 - _self_
 experiment:
-  name: H1-s${experiment.seed}
-  total_steps: 12288000
+  backbone: P0
+  name: H1-${experiment.backbone}-s${experiment.seed}
 network:
   actor: {distribution: categorical}
   actor_hidden_dims: [128, 128]
@@ -15,12 +15,7 @@ algorithm:
     n_steps: 12288
     frames_per_batch: 384
     minibatches: 12
-    ent_coef: 0.01
-evaluation:
-  every_steps: 614400
-checkpoint:
-  milestones: []
 hierarchical:
   rollout_ll_steps: 61440
-  behavioral_manifest: ${paths.output_root}/ppo-behavioral-v2/seed-${experiment.seed}/bank/manifest.json
+  behavioral_manifest: ${paths.seed_root}/bank-${experiment.backbone}/manifest.json
   bank: {skills: []}

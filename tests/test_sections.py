@@ -136,7 +136,7 @@ def test_crossings_reward_safety_and_handoff():
         return e.advance(
             env,
             {
-                "centerline": {"s": (9.7 + distance) % 10, "heading_error": 0.0},
+                "centerline": {"s": (9.7 + distance) % 10, "heading_error": 0.0, "vs": car.body_velocity[0]},
                 "track_limits": {"exceeded": boundary},
             },
             collision,
@@ -167,7 +167,46 @@ def test_crossings_reward_safety_and_handoff():
         assert not all(handoff(cfg["handoff"], "A", heading, vx, vy, 4.0, 8.0)["checks"].values())
     score = EvaluationCheckpointHook.selection_score
     summary = {"handoff_success_rate": 0.5, "normalized_progress": 0.8, "successful_traversal_time_s": 2.0}
-    assert score(summary, "handoff") == (0.5, 0.8, -2.0)
+    assert score(summary, "handoff") == (0.5, -2.0, 0.8)
+    assert score(dict(summary, successful_traversal_time_s=None), "handoff") == (0.5, -np.inf, 0.8)
+
+    e = episode()
+    e.cfg = load_and_expand_scenario("configs/scenarios/ppo_behavioral_section.yaml")["environment"]["section"]
+    car.body_velocity = (4.0, 0.0)
+    # Revisit 5 mm without triggering the 1 cm reverse termination.
+    total = sum(move(e, d) for d in (0.4, 0.395, 0.4, 0.81))
+    assert total == pytest.approx(1 - 0.5 * e.elapsed / e.reference + 0.5 + 2)
+
+
+def test_specialist_objectives_and_periodic_braking():
+    from types import SimpleNamespace
+
+    from env.sections import SectionEpisode
+
+    cfg = load_and_expand_scenario("configs/scenarios/ppo_behavioral_section.yaml")
+    sec = SectionEpisode(dict(cfg["environment"], n_agents=1))
+    # A 2 m/s restriction one metre after the seam limits the speed at s=9.
+    sec.profile = Profile(10.0, np.array([[0, -0.5, 2, 8], [1, -0.5, 2, 2], [9, -0.5, 2, 8]]))
+    sec.s, sec.limit, sec.x, sec.end = 9.0, 9.28, 0.0, 2.0
+    car = SimpleNamespace(body_velocity=(4.0, 0.0), physics_state=[0, 0, 0, 4, 0, -2])
+    facts = {"vs": 4.0, "heading_error": 0.0}
+
+    def quality(skill):
+        sec.skill = skill
+        sec.prepare_quality()
+        return sec.quality(facts, car, 1.0)
+
+    assert quality("A") == pytest.approx(0.6)
+    brake = 1 - ((4 / np.sqrt(24) - 1) / 0.4) ** 2
+    assert quality("B") == pytest.approx(0.85 * brake + 0.15)
+    assert quality("S") == pytest.approx(0.75 * 0.5 + 0.15)
+    entry = quality("T")
+    assert entry == pytest.approx(0.70 * brake + 0.30)
+    sec.x = 1.5
+    assert quality("T") == pytest.approx((entry + 0.75 * 0.5 + 0.25) / 2)
+    assert quality("R") == pytest.approx(0.70)
+    car.physics_state[5] = 2
+    assert quality("R") == pytest.approx(0.45)
 
 
 def test_approach_crosses_actual_finish_gate():

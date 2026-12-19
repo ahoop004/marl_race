@@ -7,6 +7,7 @@ from utils.artifacts import atomic_json, json_digest
 
 NAMES = ("base", "acceleration", "braking", "sustained", "tight", "reversal")
 SKILLS = "ABSTR"
+BACKBONES = ("P0", "P1")
 
 
 def load_bank(path, seed):
@@ -47,7 +48,7 @@ def check_specialist(manifest, entry, checkpoint, base):
         raise ValueError(f"{skill}: changed frozen log_std")
 
 
-def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
+def prepare(root, seed, inventory, *, backbone="P0", validate=False, smoke=False):
     import torch
 
     from agents.common.checkpoints import read_checkpoint, solo_evaluation_actor
@@ -57,10 +58,9 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
     from training.algorithms import resolve_training_params
     from training.selection import verify_selected_checkpoint
 
-    path = root / "bank/manifest.json"
-    base = root / "P0/train/best.pt"
+    path = root / f"bank-{backbone}/manifest.json"
     cfg = load_and_expand_scenario(
-        "configs/scenarios/ppo_behavioral_p0.yaml", overrides=[f"experiment.seed={seed}"]
+        f"configs/scenarios/ppo_behavioral_{backbone.lower()}.yaml", overrides=[f"experiment.seed={seed}"]
     )
     manifest = {
         "schema": "behavioral-bank.v1",
@@ -76,15 +76,13 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
         params["device"] = "cpu"
         expected = []
         for i, name in enumerate(NAMES):
-            stage = f"L{i}" if i else "P0"
-            run = root / (stage + "-extended" if stage in extended else stage) / "train"
-            file = run / "best.pt" if i else base
+            stage = f"L{i}-{backbone}" if i else backbone
+            run = root / stage / "train"
+            file = run / "best.pt"
             cp = read_checkpoint(file, with_digest=True)
             m = cp["metadata"]
             prov = m["provenance"]
             config = m["configuration"]
-            if stage in extended and not config["experiment"].get("extend_from"):
-                raise ValueError(f"{stage} is not a continuation")
             if prov["seed"] != seed or config["experiment"]["seed"] != seed:
                 raise ValueError(f"{name}: incorrect seed")
             if not i:
@@ -92,9 +90,7 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
             verify_selected_checkpoint(run, {**config, "_launch": {"run_id": prov["run_id"]}})
             summary = json.loads((run / "run_summary.json").read_text())
             steps = summary["environment_steps"]
-            if steps != config["experiment"]["total_steps"] or (
-                not smoke and steps < (1228800 if i else 18432000)
-            ):
+            if steps != config["experiment"]["total_steps"]:
                 raise ValueError(f"{name}: incomplete training budget")
             manifest["skills"].append(
                 {
