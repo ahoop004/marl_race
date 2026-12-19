@@ -198,7 +198,8 @@ def test_final_units_use_trial_keys_and_checkpoint_routing(tmp_path, monkeypatch
     monkeypatch.setattr(pipeline, "completion_sources", lambda *_: [source])
     monkeypatch.setattr(pipeline, "verify_complete", lambda *_: {"ranked_trials": rows})
 
-    def read(path):
+    def read(path, *, with_digest):
+        assert with_digest
         actors = ["leader"] if path == "base.pt" else ["leader", "wing"]
         return {"_identity": {"sha256": path}, "metadata": {
             "configuration": {"evaluation": {}, "maps": {"final_test": ["one", "two"]}},

@@ -69,7 +69,7 @@ def export_inference(source, output, *, kind="actor", backbone=None):
     """Create a new evaluation artifact without changing the training checkpoint."""
     if kind not in {"reference", "actor", "adapter"} or backbone is not None and kind != "adapter":
         raise ValueError("Choose reference, actor or adapter. Only adapter accepts a backbone")
-    checkpoint = read_checkpoint(source)
+    checkpoint = read_checkpoint(source, with_digest=True)
     output = Path(output).absolute()
     directory = output.parent.resolve()
     payload = dict(format=INFERENCE_FORMAT, schema_version=SCHEMA_VERSION, kind=kind,
@@ -83,8 +83,8 @@ def export_inference(source, output, *, kind="actor", backbone=None):
         if kind == "adapter":
             adaptation = metadata["adaptation"]
             lora, origin = adaptation["lora"], adaptation["source_checkpoint"]
-            if not lora or not origin:
-                raise ValueError("Adapter export requires a trained LoRA policy")
+            if not lora or not origin or not origin.get("sha256") or not (backbone or origin.get("path")):
+                raise ValueError("Adapter export requires a trained LoRA policy with a known backbone")
             payload["backbone"] = _reference(backbone or origin["path"], origin["sha256"], directory)
             delta = {k: v for k, v in actor.items() if _adapter_key(k, lora)}
             restored = _restore_adapter(metadata, delta, _dependency(directory, payload["backbone"]))
@@ -94,9 +94,9 @@ def export_inference(source, output, *, kind="actor", backbone=None):
     atomic_save(payload, output, exclusive=True)
 
 
-def read_inference(path, *, expected_sha256=None, dependencies=None):
+def read_inference(path, *, expected_sha256=None, dependencies=None, with_digest=False):
     """Verify dependencies and reconstruct the actor before validating against the task."""
-    checkpoint = _read_snapshot(path, expected_sha256)
+    checkpoint = _read_snapshot(path, expected_sha256, with_digest=with_digest)
     if checkpoint.get("format") != INFERENCE_FORMAT:
         _validate_schema(checkpoint)
         return checkpoint

@@ -194,14 +194,6 @@ def validate_training_scenario(scenario):
                     or environment["map_bundles_train"] != train
                     or not set(selection["map_bundles"]) <= set(validation)):
                 raise ScenarioError("Overlapping or inconsistent randomized training and evaluation splits")
-        if experiment.get("require_p0_pin") and (
-                scenario["adaptation"]["mode"] != "lora" or selection["episodes"] > 100):
-            raise ScenarioError("Behavioral specialists require LoRA and at most 100 selection cases")
-        if relative or experiment.get("require_p0_pin"):
-            rollout = scenario["training_defaults"]["n_steps"]
-            if not total_steps or total_steps % rollout or scenario["evaluation"]["every_steps"] % rollout or any(
-                    step % rollout for step in scenario["checkpoint"]["milestones"]):
-                raise ScenarioError("Behavioral budgets, evaluations and milestones must align with PPO updates")
 
     for agent_id, agent_cfg in agents.items():
         algo = str(agent_cfg["algorithm"]).strip().lower()

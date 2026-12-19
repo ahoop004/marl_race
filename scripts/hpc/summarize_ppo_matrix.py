@@ -352,7 +352,7 @@ def figures(out, stats_rows, trials, transfers):
         ("gpu_utilization", "Allocated GPU utilization", "Percent", "gpu_util_percent", None, None),
         ("cpu_utilization", "CPU utilization within Slurm affinity", "Percent", "affinity_cpu_percent", None, None),
         ("container_overhead", "Container ensemble execution overhead", "Percent vs native", "container_overhead_percent", "container", None),
-        ("container_startup", "Runtime entry and provenance check", "Seconds", "runtime_entry_seconds", "container", None),
+        ("container_startup", "Runtime entry", "Seconds", "runtime_entry_seconds", "container", None),
         ("cpu_efficiency", "CPU allocation efficiency", "Decisions/CPU-hour", "decisions_per_allocated_cpu_hour", None, None),
         ("gpu_efficiency", "GPU allocation efficiency", "Decisions/GPU-hour", "decisions_per_allocated_gpu_hour", None, None),
     ):

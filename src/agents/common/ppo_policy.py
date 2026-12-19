@@ -1,7 +1,7 @@
 """PPO model construction and inference, independent of checkpoint serialization."""
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
+from typing import Dict, Tuple
 
 import numpy as np
 import torch
@@ -104,21 +104,12 @@ class PPOPolicy(OnPolicyOptimizationSettings):
                                            spec=distribution if distribution.durations else None)
                           if distribution.categorical else CompositionActor(
                               obs_dim, n_skills, self.network_config, composition, spec=distribution)).to(self.device)
-            # References and hashes only: the task owns the frozen actors.
-            from hierarchical.bank import PROJECT_ROOT
-            from agents.common.checkpoints import checkpoint_sha256
-            from pathlib import Path
+            # The task owns the driving models and verifies any explicit file references.
             duration = ({"duration": distribution.duration_layout} if distribution.durations
                         else {"interval": self.hierarchical["interval"]})
             self.hierarchy_contract = {**duration, "gamma_ll": self.gamma, "lambda_ll": self.gae_lambda,
                 "discount_convention": "gamma_ll**k; trace=(gamma_ll*lambda_ll)**k",
-                "skills": [{**entry, "sha256": checkpoint_sha256(
-                    Path(entry["checkpoint"]) if Path(entry["checkpoint"]).is_absolute()
-                    else PROJECT_ROOT / entry["checkpoint"])} for entry in self.hierarchical["bank"]["skills"]]}
-            for entry in self.hierarchy_contract["skills"]:
-                expected = self.hierarchical["bank"]["skills"][entry["id"]].get("sha256")
-                if expected and expected != entry["sha256"]:
-                    raise ValueError(f"Skill {entry['name']}: checkpoint content hash changed")
+                "skills": [{"id": s["id"], "name": s["name"]} for s in self.hierarchical["bank"]["skills"]]}
             if not distribution.categorical or distribution.durations:
                 self.composition_inference = inference_settings(composition)
                 self._inference_rng = None

@@ -32,12 +32,12 @@ def test_real_bank_parity_and_routing(bank, monkeypatch):
 def test_changed_base_rejected(bank, monkeypatch):
     original = read_checkpoint
     def changed(path, **kwargs):
-        c = original(path)
+        c = original(path, with_digest=True)
         if c['metadata']['adaptation']['lora']:
-            c['metadata']['adaptation']['source_checkpoint']['sha256'] = '0' * 64
+            next(v for k, v in c['models']['actor'].items() if k != 'log_std').add_(1)
         return c
     monkeypatch.setattr('hierarchical.bank.read_inference', changed)
-    with pytest.raises(ValueError, match='source hash'):
+    with pytest.raises(ValueError, match='frozen base tensor'):
         AdapterBank({'skills': [{k: v for k, v in e.items() if k != 'sha256'} for e in bank.manifest]})
 
 
@@ -710,7 +710,6 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
     from adapters.native_torchrl import NativeRaceTorchRLEnv
     from agents.common.checkpoints import capture_rng, optimization_contract, RESUME_BOUNDARY
     from application.checkpoints import validate_resume_experiment
-    from core.provenance import behavior_contracts, collect_map_protocols
     from core.scenario import load_and_expand_scenario
     from core.task_builder import create_race_task
     from hierarchical.composition import CompositionExecution
@@ -821,8 +820,7 @@ def test_adaptive_duration_macro_collector_update_and_checkpoint(tmp_path, monke
                  'optimization_contract': optimization_contract(agent), 'scheduler': None,
                  'schedule_progress': 0., 'progress': {}, 'budget': {}, 'rng': capture_rng(),
                  'hooks': {}, 'recovery_seed': 42}
-        agent.save_checkpoint(path, training_state=state, configuration=scenario,
-                              provenance={'behavior_contracts': behavior_contracts(scenario), 'map_protocols': collect_map_protocols(scenario['environment'])})
+        agent.save_checkpoint(path, training_state=state, configuration=scenario)
         checkpoint = read_checkpoint(path)
         contract = checkpoint['metadata']['structure']['hierarchy']
         assert contract['duration'] == task.duration_layout and 'interval' not in contract
@@ -1387,7 +1385,8 @@ def test_multi_seed_reports_exclude_unsuccessful_trials(tmp_path):
         folder.mkdir(parents=True)
         config = {'experiment': {'seed': seed, 'name': 'H2', 'total_steps': 20},
                   'hierarchical': {'enabled': True, 'interval': 5, 'composition': {'distribution': 'dirichlet'}}}
-        (folder / 'config_snapshot.json').write_text(json.dumps({'config': config}))
+        snapshot = {'config': config, 'provenance': {'git': {'commit': f'revision-{seed}'}}}
+        (folder / 'config_snapshot.json').write_text(json.dumps(snapshot))
         report = dict(complete=complete, families=['a', 'b'], completed_stages=[{}, {'global_steps': 20}],
                       matrices={'clean_completion_rate': [[0., 0.], [.1, .1], [final, final]]},
                       metrics={'clean_completion_rate': {'fwt': .2, 'bwt': .1, 'forgetting_mean': -.1,

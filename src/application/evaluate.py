@@ -15,10 +15,11 @@ from core.agent_roles import resolve_agent_roles
 from training.evaluation_config import evaluation_scenario, resolve_evaluation_protocol
 from core.task_builder import create_race_task
 from core.run_id import resolve_run_id
-from core.provenance import build_run_provenance, provenance_mismatches
+from core.provenance import build_run_provenance
 from hierarchical.selectors import COMPOSITION_BASELINES
 from hierarchical import REGULARIZATION_COSTS
 from loggers.console import ConsoleLogger
+from loggers.csv_logger import save_detailed_config
 from loggers.metric_policy import MetricPolicy
 from loggers.lap_completion import episode_lap_summary
 from metrics.racing_eval import aggregate_eval_episodes, episode_race_record, team_finish_result
@@ -106,7 +107,7 @@ def _run_evaluation(
     checkpoint_hash = checkpoint_steps = stored_provenance = training_seed = export = None
     trained_reward = None
     if checkpoint_path is not None:
-        checkpoint_payload = read_inference(checkpoint_path)
+        checkpoint_payload = read_inference(checkpoint_path, with_digest=True)
         if "kind" in checkpoint_payload:
             export = {k: checkpoint_payload[k] for k in ("kind", "source", "backbone") if k in checkpoint_payload}
         checkpoint_hash = checkpoint_payload["_identity"]["sha256"]
@@ -125,7 +126,6 @@ def _run_evaluation(
                 scenario = {**scenario, "hierarchical": {**hierarchy, "regularization": {
                     **regularization, **inherited}}}
 
-    provenance_scenario = scenario
     protocol = resolve_evaluation_protocol(scenario, protocol_name) if protocol_name else {}
     if protocol:
         scenario = evaluation_scenario(scenario, protocol)
@@ -157,18 +157,8 @@ def _run_evaluation(
         critic_mode=params.get("critic_mode", "agent_conditioned"),
         team_return_mode=params.get("team_return_mode", "per_agent"), action_repeat=action_repeat,
     )
-    calibration = exp_cfg.get("require_p0_pin") and protocol_name == "selection"
+    calibration = exp_cfg.get("section_calibration", False) and protocol_name == "selection"
     if calibration:
-        from application.behavioral import verify_p0
-
-        source = verify_p0(scenario["adaptation"]["checkpoint"], scenario, training=False)
-        if checkpoint_hash != source:
-            adaptation = metadata["adaptation"]
-            section = metadata["provenance"]["behavior_contracts"].get("section", {})
-            if (adaptation["method"] != "lora" or adaptation["source_checkpoint"]["sha256"] != source
-                    or section.get("skill") != env.section.skill
-                    or section.get("manifest_sha256") != env.section.inventory.digest):
-                raise ValueError("Expected pinned P0 or its matching behavioral specialist")
         if eval_episodes > len(env.section.fixed):
             raise ValueError("Selection exceeds the fixed section panel")
         solo_actor = focal_agent_id
@@ -217,23 +207,6 @@ def _run_evaluation(
         actor_identity["backend"] = task.backend
         if task.composition_layout:
             actor_identity["composition_layout"] = task.composition_layout
-    mismatches = []
-    if isinstance(stored_provenance, dict):
-        current_provenance = build_run_provenance(
-            provenance_scenario,
-            scenario_path=args.scenario,
-            run_id="evaluation",
-            algorithm=algorithm,
-            trainable_agents=trainable_ids,
-            observation_contracts=spec.observation_contracts,
-        )
-        mismatches = provenance_mismatches(stored_provenance, current_provenance)
-        if mismatches:
-            console.print_info("Evaluation experiment provenance differs; model and physics contracts validated: "
-                               + "; ".join(mismatches))
-        else:
-            console.print_info("Checkpoint experiment provenance matches.")
-
     other_agents = task.fixed_controllers
 
     device_str = "cpu" if baseline else str(agent.device)
@@ -266,8 +239,7 @@ def _run_evaluation(
         except FileExistsError:
             output_dir = output_dir / ("evaluation_" + uuid4().hex)
     output_dir.mkdir(parents=True, exist_ok=True)
-    from omegaconf import OmegaConf
-    OmegaConf.save(OmegaConf.create(scenario), output_dir / "resolved_config.yaml")
+    save_detailed_config(scenario, output_dir)
     evaluation_provenance = build_run_provenance(scenario, scenario_path=args.scenario,
         run_id=run_id, algorithm=algorithm, trainable_agents=trainable_ids,
         observation_contracts=spec.observation_contracts)
@@ -418,7 +390,6 @@ def _run_evaluation(
         **({"inference_export": export} if export else {}),
         "checkpoint_provenance": stored_provenance,
         "actor_identity": actor_identity,
-        "provenance_mismatches": mismatches,
         "evaluation_provenance": evaluation_provenance,
         "protocol": protocol_name or "custom",
         **({"episodes_per_map": protocol["episodes_per_map"]} if "episodes_per_map" in protocol else {}),
@@ -444,7 +415,7 @@ def _run_evaluation(
                      max_steps=env.max_steps, timestep=env.timestep, friction=env_cfg["friction"]["eval"])
         panel["section"] = {k: v for k, v in panel["section"].items() if k != "manifest"}
         report = dict(checkpoint=str(checkpoint_path), checkpoint_sha256=checkpoint_hash,
-                      p0_sha256=source, manifest_sha256=env.section.inventory.digest,
+                      manifest_sha256=env.section.inventory.digest,
                       protocol_sha256=json_digest(panel), protocol=protocol_name, skill=env.section.skill,
                       seed=base_seed, episodes=eval_episodes, summary=summary)
     report_path = output_dir / "evaluation_report.json"

@@ -1,7 +1,6 @@
 """Recovery and selection hooks, with the original hook imports kept public."""
 from __future__ import annotations
 
-import csv
 import json
 import os
 import time
@@ -92,9 +91,18 @@ class CheckpointHook(_CheckpointWriter):
     def save_recovery(self):
         """Commit current hook state, including changes within the same update."""
         self._latest_update = self._policy_version
-        self._save(self._dir / "latest.pt", resumable=True)
+        latest = self._dir / "latest.pt"
+        self._save(latest, resumable=True)
         for milestone in self._crossed:
-            self._save(self._dir / f"step_{milestone}.pt", resumable=True)
+            # Atomic replacement of latest.pt leaves prior generations intact.
+            target = self._dir / f"step_{milestone}.pt"
+            try:
+                target.hardlink_to(latest)
+            except FileExistsError:
+                # Recovery can revisit an already published boundary.
+                continue
+            except OSError:
+                self._save(target, resumable=True)
         self._crossed.clear()
         self._due = False
 
@@ -147,7 +155,6 @@ class EvaluationCheckpointHook(_CheckpointWriter):
         self._wandb = wandb_logger
         self._best_score: Optional[tuple[float, ...]] = None
         self._history_path = self._dir / "evaluation_history.jsonl"
-        self._evaluation_csv = self._dir / "evaluation_metrics.csv"
         self._evaluation_count = 0
         self._blocked = 0.0
         self.evaluation_seconds = 0.0
@@ -240,8 +247,6 @@ class EvaluationCheckpointHook(_CheckpointWriter):
                 raise ValueError(f"Missing recovery snapshot for PPO update {version}")
         self._pending = deque(job for job in self._pending if job["policy_version"] not in finished)
         self._background.prune(job["policy_version"] for job in self._pending)
-        if records:
-            self._write_evaluation_csv(records, rebuild=True)
 
     @staticmethod
     def selection_priority(strategy):
@@ -386,7 +391,7 @@ class EvaluationCheckpointHook(_CheckpointWriter):
         from agents.common.checkpoints import read_checkpoint
         from utils.torch_io import atomic_save
 
-        checkpoint = read_checkpoint(self._background.snapshot(record["policy_version"]))
+        checkpoint = read_checkpoint(self._background.snapshot(record["policy_version"]), with_digest=True)
         if (checkpoint.pop("_identity")["sha256"] != record["snapshot_sha256"]
                 or checkpoint["metadata"]["progress"]["environment_steps"] != record["environment_steps"]
                 or checkpoint["metadata"]["progress"]["updates"] != record["policy_version"]):
@@ -396,31 +401,6 @@ class EvaluationCheckpointHook(_CheckpointWriter):
             self._trainer.measure_service("checkpoint", atomic_save, checkpoint, self._dir / "best.pt")
         else:
             atomic_save(checkpoint, self._dir / "best.pt")
-
-    def _write_evaluation_csv(self, records, *, rebuild=False):
-        fields = ("run_id", "environment_steps", "policy_version", "snapshot_sha256", "evaluation_index", "is_best",
-                  "completion_rate", "timeout_rate", "valid_laps", "fastest_valid_lap_s", "evaluation_seconds",
-                  "evaluation_queue_depth", "evaluation_queue_wait_seconds", "evaluation_lag_steps",
-                  "evaluation_workers", "evaluation_startup_seconds", "evaluation_load_seconds",
-                  "evaluation_wall_seconds", "evaluation_steps", "evaluation_steps_per_second",
-                  "evaluation_episodes_per_second", "evaluation_imbalance", "evaluation_cpu_seconds",
-                  "evaluation_peak_rss_kib", "evaluation_blocked_seconds", "evaluation_blocked_total",
-                  "evaluation_blocked_fraction")
-        if self._selection_strategy in ("clean_progress", "clean_progress_time"):
-            fields += ("clean_completion_rate", "earned_normalized_progress", "successful_lap_time_s")
-        if self._selection_strategy == "handoff":
-            fields += ("section_completion_rate", "handoff_success_rate", "normalized_progress",
-                       "successful_traversal_time_s", "terminal_reason_counts", "invalid_spawn_count",
-                       "handoff_evaluated", "handoff_failure_counts")
-        path = self._evaluation_csv.with_suffix(".tmp") if rebuild else self._evaluation_csv
-        header = rebuild or not path.exists()
-        with path.open("w" if rebuild else "a", encoding="utf-8", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
-            if header:
-                writer.writeheader()
-            writer.writerows(records)
-        if rebuild:
-            path.replace(self._evaluation_csv)
 
     def _evaluate_checkpoint(self, completed_episodes: Optional[int]) -> None:
         started = time.perf_counter()
@@ -492,15 +472,12 @@ class EvaluationCheckpointHook(_CheckpointWriter):
             if self._background is not None:
                 stream.flush()
                 os.fsync(stream.fileno())
-        if self._background is not None:
-            if is_best:
-                self._publish_best(record)
-            self._write_evaluation_csv([record])
-
         if is_best:
             self._best_score = score
             if self._background is None:
                 self._save(self._dir / "best.pt", selection=record)
+            else:
+                self._publish_best(record)
 
         if self._console is not None or self._wandb is not None:
             policy = getattr(getattr(self._trainer, "reports", None), "logging", None)

@@ -72,8 +72,7 @@ def test_checkpoint_directories_select_files_by_operation(tmp_path, monkeypatch)
     assert resolve_checkpoint_path(str(source / "final.pt"), operation="transfer") == source / "final.pt"
     (source / "best.pt").unlink()
     assert resolve_checkpoint_path(str(source)) == source / "final.pt"
-    with pytest.raises(FileNotFoundError, match="best.pt"):
-        resolve_checkpoint_path(str(source), operation="transfer")
+    assert resolve_checkpoint_path(str(source), operation="transfer") == source / "final.pt"
     (source / "final.pt").unlink()
     with pytest.raises(FileNotFoundError, match="best.pt"):
         resolve_checkpoint_path(str(source))
@@ -140,15 +139,12 @@ def test_checkpoint_cadence_and_retained_milestones_share_update_boundaries(tmp_
     monkeypatch.setattr(training.agent, "save_checkpoint", record)
     recovery.request_recovery_checkpoint()
     training.train(total_steps=21)
-    assert written == [
-        ("latest.pt", 4), ("latest.pt", 8), ("step_5.pt", 8), ("step_6.pt", 8),
-        ("latest.pt", 12), ("step_11.pt", 12), ("latest.pt", 20), ("step_18.pt", 20),
-        ("latest.pt", 21), ("final.pt", 21)]
-    for name, step in written:
-        if name.startswith("step_"):
-            state = read_checkpoint(tmp_path / name)["training"]
-            assert state["progress"]["environment_steps"] == step
-            assert state["hooks"]["CheckpointHook"]["latest_update"] == state["progress"]["updates"]
+    assert written == [("latest.pt", n) for n in (4, 8, 12, 20, 21)] + [("final.pt", 21)]
+    assert (tmp_path / "step_5.pt").samefile(tmp_path / "step_6.pt")
+    for milestone, step in [(5, 8), (6, 8), (11, 12), (18, 20)]:
+        state = read_checkpoint(tmp_path / f"step_{milestone}.pt")["training"]
+        assert state["progress"]["environment_steps"] == step
+        assert state["hooks"]["CheckpointHook"]["latest_update"] == state["progress"]["updates"]
 
 
 @pytest.mark.slow
@@ -267,36 +263,16 @@ def test_historical_and_arbitrary_object_checkpoints_have_no_loading_fallback(tm
         safe_load(path)
 
 
-@pytest.mark.parametrize("asset", ["yaml", "image", "centerline", "walls"])
-def test_application_recovery_rejects_changed_map_yaml_hashes(asset):
-    from core.provenance import behavior_contracts, collect_map_protocols
-    from core.scenario import load_and_expand_scenario
-
-    scenario = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_pretrain.yaml")
-    metadata = {"configuration": scenario, "provenance": {
-        "behavior_contracts": behavior_contracts(scenario), "map_protocols": collect_map_protocols(scenario["environment"])}}
+def test_resume_ignores_optional_metadata_but_checks_worker_layout():
+    scenario = {"experiment": {"restore_workers": True, "seed": 42, "parallel_envs": 2,
+                               "envs_per_worker": 2, "collection_backend": "process"},
+                "environment": {"timestep": .01}}
+    metadata = {"configuration": deepcopy(scenario), "provenance": {"map_protocols": {"old": {}}}}
+    scenario["evaluation"] = {"final_test": {"episodes": 20}}
     validate_resume_experiment(metadata, scenario)
-    first = next(iter(metadata["provenance"]["map_protocols"].values()))
-    if asset == "yaml":
-        first["yaml_sha256"] = "changed_map_contents"
-    else:
-        first["assets"][asset]["sha256"] = "changed_map_contents"
-    with pytest.raises(ValueError, match="map_protocols"):
+    scenario["experiment"]["parallel_envs"] = 4
+    with pytest.raises(ValueError, match="parallel_envs"):
         validate_resume_experiment(metadata, scenario)
-
-
-def test_application_recovery_requires_matching_final_protocol():
-    from core.provenance import behavior_contracts, collect_map_protocols
-    from core.scenario import load_and_expand_scenario
-
-    scenario = load_and_expand_scenario("configs/scenarios/ppo_hierarchical_composition.yaml")
-    metadata = {"configuration": scenario, "provenance": {
-        "behavior_contracts": behavior_contracts(scenario),
-        "map_protocols": collect_map_protocols(scenario["environment"])}}
-    changed = deepcopy(scenario)
-    changed["evaluation"]["final_test"]["per_map"] = False
-    with pytest.raises(ValueError, match=r"evaluation\.final_test"):
-        validate_resume_experiment(metadata, changed)
 
 
 def test_explicit_ppo_transfer_restores_models_with_fresh_optimizer_and_schedule(tmp_path):
@@ -343,7 +319,14 @@ def test_latest_restores_optimizer_progress_rng_and_recovers_a_fresh_episode(tmp
     assert resolve_checkpoint_path(str(tmp_path), operation="resume").name == "latest.pt"
 
     recoveries = []
-    for _ in range(2):
+    for attempt in range(2):
+        if attempt:
+            # The same recovery state must work outside the original checkout.
+            saved["metadata"]["versions"] = {"torch": "other-build"}
+            saved["metadata"].pop("configuration")
+            saved["metadata"].pop("provenance")
+            saved.pop("_identity")
+            atomic_save(saved, tmp_path / "latest.pt")
         capture = Capture(True)
         recovered, fixed = trainer(capture, lr_schedule="linear", learning_rate_end=1e-4)
         latest = CheckpointHook(recovered.agent, str(tmp_path / "recovered"), save_every_steps=4)
@@ -593,7 +576,7 @@ def test_modular_transfer_preserves_distribution_weights_and_fresh_critic(preset
     assert payload["metadata"]["structure"]["actor_mode"] == actor_mode
     assert payload["metadata"]["adaptation"]["source_checkpoint"]["provenance"]["run_id"] == "source-ppo"
     target.load_for_evaluation(saved)
-    assert target.source_checkpoint["sha256"] == read_checkpoint(path)["_identity"]["sha256"]
+    assert target.source_checkpoint["sha256"] == read_checkpoint(path, with_digest=True)["_identity"]["sha256"]
     assert path.read_bytes() == source_bytes
 
 
@@ -888,7 +871,7 @@ def test_modular_lora_checkpoint_routing_pickle_and_historical_layout(preset, he
     assert loaded.source_checkpoint["sha256"] == target.source_checkpoint["sha256"]
 
 
-@pytest.mark.parametrize("field", ["rank", "target", "freeze", "layout", "source", "tensor", "targets"])
+@pytest.mark.parametrize("field", ["rank", "target", "freeze", "layout", "tensor", "targets"])
 def test_modular_lora_checkpoint_rejection_is_atomic(field, tmp_path):
     source, target, _ = modular_lora_pair("rescnn1d_base", "resmlp")
     source.save_checkpoint(tmp_path / "source.pt")
@@ -904,8 +887,6 @@ def test_modular_lora_checkpoint_rejection_is_atomic(field, tmp_path):
         contract["freezing"]["base_head"] = False
     elif field == "layout":
         payload["metadata"]["structure"]["observation_segments"]["actor"]["car_0"]["lidar"][1] += 1
-    elif field == "source":
-        payload["metadata"]["adaptation"]["source_checkpoint"]["sha256"] = "0" * 64
     elif field == "tensor":
         name = next(key for key in payload["models"]["actor"] if key.startswith("adapters."))
         payload["models"]["actor"][name] = torch.zeros(1)
@@ -957,25 +938,25 @@ def test_modular_lora_initialization_is_deterministic_across_trials(tmp_path):
         torch.testing.assert_close(value, states[1][key], rtol=0, atol=0)
 
 
-def test_resume_rejects_changed_lidar_behavior():
-    from core.provenance import behavior_contracts, collect_map_protocols
-    from core.scenario import load_and_expand_scenario
-
-    scenario = load_and_expand_scenario("configs/scenarios/ppo_lap_completion_pretrain.yaml")
-    contracts = behavior_contracts(scenario)
-    metadata = {"configuration": scenario, "provenance": {
-        "behavior_contracts": contracts, "map_protocols": collect_map_protocols(scenario["environment"])}}
-    validate_resume_experiment(metadata, scenario)
-    contracts["map_lidar"] -= 1
-    contracts.pop("hybrid_traffic_braking")  # v3 predates the low-speed fix.
-    with pytest.raises(ValueError, match="map_lidar"):
-        validate_resume_experiment(metadata, scenario)
+def test_model_reuse_without_experiment_metadata(tmp_path, monkeypatch):
+    path = tmp_path / "model.pt"
+    source = agent()
+    source.save_checkpoint(path)
+    payload = safe_load(path)
+    for field in ("versions", "configuration", "provenance", "selection", "progress"):
+        del payload["metadata"][field]
+    atomic_save(payload, path)
+    monkeypatch.setattr("hashlib.file_digest", lambda *a: pytest.fail("unexpected checkpoint hashing"))
+    target = agent()
+    target.load_for_evaluation(path)
+    for name, value in source.actor.state_dict().items():
+        torch.testing.assert_close(value, target.actor.state_dict()[name])
 
 
 def test_recovery_preserves_launch_snapshots(tmp_path):
     from loggers.csv_logger import CSVLogger
 
-    CSVLogger(tmp_path, {"experiment": {"total_steps": 16}}).close()
+    CSVLogger(tmp_path, {"experiment": {"total_steps": 16}, "logging": {"profile": "detailed"}}).close()
     files = [tmp_path / name for name in ("config_snapshot.json", "resolved_config.yaml")]
     original = [path.read_bytes() for path in files]
     CSVLogger(tmp_path, {"experiment": {"total_steps": 32}}, append=True).close()

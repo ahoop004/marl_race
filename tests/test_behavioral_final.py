@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from application.behavioral_eval import read_rows
-from application.behavioral_trials import catalog, design_digest, panels, verify_protocol
+from application.behavioral_trials import catalog, panels
 from hierarchical.behavioral_selector import BehavioralSelector
 from hierarchical.selectors import RandomSelector
 from marl_race.analysis.behavioral import comparisons, continuation
@@ -119,17 +119,3 @@ def test_journal(tmp_path):
     path.write_text("")
     with pytest.raises(ValueError):
         read_rows(path, jobs, {})
-
-
-def test_trial_design_and_exact_reset_are_independent():
-    row = dict(map="track", seed=9, third=0, initial="abc", spawn=0.25, id="one")
-    original = {"trials": [row]}
-    verify_protocol(original, original)
-    for field, value in (("spawn", 0.25000000000000006), ("initial", "def"), ("id", "two")):
-        changed = {"trials": [{**row, field: value}]}
-        assert design_digest(original) == design_digest(changed)
-        with pytest.raises(ValueError, match="Reset mismatch on track seed=9"):
-            verify_protocol(original, changed)
-    for field, value in (("seed", 10), ("third", 1), ("map", "other")):
-        with pytest.raises(ValueError, match="Trial design changed"):
-            verify_protocol(original, {"trials": [{**row, field: value}]})

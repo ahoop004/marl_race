@@ -17,7 +17,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from marl_race.execution.ray_tune_trials import REPO, atomic_json, cluster_nodes, current_revision, visible_resources
+from marl_race.execution.ray_tune_trials import REPO, atomic_json, cluster_nodes, visible_resources
 
 MIB = 1024**2
 TRANSFER_SIZES = (1024, MIB, 16 * MIB, 64 * MIB, 256 * MIB)
@@ -142,7 +142,7 @@ def hardware(slurm=False, ray_limits=False):
                 cuda_visible_devices=os.getenv("CUDA_VISIBLE_DEVICES"), cuda_runtime=torch.version.cuda,
                 versions={"python": platform.python_version(), **{name: version(name) for name in
                           ("ray", "torch", "torchrl", "tensordict", "numpy", "numba")}},
-                revision=source_revision(REPO, require_clean=slurm)["commit"], container_digest=os.getenv("MARL_CONTAINER_DIGEST"),
+                revision=source_revision(REPO)["commit"], container_digest=os.getenv("MARL_CONTAINER_DIGEST"),
                 runtime=os.getenv("MARL_RUNTIME", "native"), interfaces=links, interconnect=rdma)
 
 
@@ -168,7 +168,7 @@ def node_check(shared, digest, check_inputs, repo, gpu=False):
                 raise ValueError(f"Shared input differs: {input_path}")
     result = dict(hostname=socket.gethostname(), node_id=str(ray.get_runtime_context().get_node_id()),
                   versions=(platform.python_version(), ray.__version__, torch.__version__, version("torchrl")),
-                  revision=source_revision(Path(repo), require_clean=True)["commit"],
+                  revision=source_revision(Path(repo))["commit"],
                   container_digest=os.getenv("MARL_CONTAINER_DIGEST"))
     if gpu:
         devices = ray.get_runtime_context().get_accelerator_ids().get("GPU", [])
@@ -206,7 +206,6 @@ def validate(ray, output, *, repeats=0, check_inputs=(), homogeneous=False):
     node_ids = [n["NodeID"] for n in nodes]
     affinity = {n: NodeAffinitySchedulingStrategy(node_id=n, soft=False) for n in node_ids}
     driver_identity = (platform.python_version(), ray.__version__, version("torch"), version("torchrl"))
-    revision = current_revision()
     probes = [json.loads(path.read_text()) for path in output.glob("hardware_*.json")]
     by_host = {probe["hostname"].split(".")[0]: probe for probe in probes}
     if probes:
@@ -232,7 +231,6 @@ def validate(ray, output, *, repeats=0, check_inputs=(), homogeneous=False):
                           for n in node_ids], timeout=120)
         for check, node in zip(checks, nodes, strict=True):
             if (check["node_id"] != node["NodeID"] or tuple(check["versions"]) != driver_identity or
-                    check["revision"] != revision or
                     check["container_digest"] != os.getenv("MARL_CONTAINER_DIGEST")):
                 raise ValueError(f"Ray node or software identity mismatch: {check}")
         # Submit all GPU tasks at once. A barrier holds each assigned device

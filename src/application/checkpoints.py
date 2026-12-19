@@ -1,4 +1,4 @@
-"""Checkpoint path resolution at the application boundary."""
+"""Resolve checkpoint paths and validate stateful recovery settings."""
 from pathlib import Path
 
 
@@ -9,11 +9,7 @@ def resolve_scenario_relative_path(value: str, scenario_dir: Path) -> Path:
 
 
 def resolve_checkpoint_path(value: str, *, operation="evaluation", base_dir=None) -> Path:
-    """Evaluation prefers best.pt and falls back to final.pt.
-
-    Directory-based transfer requires best.pt. Recovery selects latest.pt.
-    Relative paths use base_dir when supplied and the current directory otherwise.
-    """
+    """Use latest.pt for recovery and prefer best.pt over final.pt for model reuse."""
     if operation not in {"evaluation", "transfer", "resume"}:
         raise ValueError(f"Unsupported checkpoint operation: {operation!r}")
     path = Path(value).expanduser()
@@ -21,55 +17,71 @@ def resolve_checkpoint_path(value: str, *, operation="evaluation", base_dir=None
         path = Path(base_dir) / path
     path = path.resolve()
     if path.is_dir():
-        directory = path
-        path = directory / ("latest.pt" if operation == "resume" else "best.pt")
-        if operation == "evaluation" and not path.is_file():
-            final = directory / "final.pt"
-            if final.is_file():
-                path = final
+        choices = ("latest.pt",) if operation == "resume" else ("best.pt", "final.pt")
+        path = next((path / name for name in choices if (path / name).is_file()), path / choices[0])
     if not path.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {path}")
     return path
 
 
 def validate_resume_experiment(metadata, scenario):
-    """Recovery must retain task, reward, opponent and evaluation protocols."""
-    from core.provenance import behavior_contracts, collect_map_protocols
+    """Check stateful recovery settings. Model and optimizer checks live with the learner."""
     from hierarchical import high_level_reward_contract
     from utils.torch_io import validate_checkpoint_compatibility
-    from copy import deepcopy
-    stored = deepcopy(metadata["configuration"])
-    if not stored:
-        raise ValueError("Application resume requires a fully resolved experiment configuration")
-    restore_workers = scenario.get("experiment", {}).get("restore_workers", False)
-    if stored.get("experiment", {}).get("restore_workers", False) != restore_workers:
-        raise ValueError("Recovery requires the same worker restoration setting")
-    recorded = metadata["provenance"].get("behavior_contracts")
-    if not isinstance(recorded, dict):
-        raise ValueError("Recovery requires checkpoint behavior_contracts. Use transfer for older weights.")
-    validate_checkpoint_compatibility(recorded, behavior_contracts(scenario))
-    saved_reward = metadata["provenance"].get("high_level_reward")
+
+    stored = metadata.get("configuration") or {}
+    saved_reward = (metadata.get("provenance") or {}).get("high_level_reward")
     if saved_reward != high_level_reward_contract(scenario.get("hierarchical", {})):
         raise ValueError("Recovery requires the same high_level_reward regularization costs and convention")
-    if bool(stored.get("continual")) != bool(scenario.get("continual")):
-        raise ValueError("Recovery must retain continual-learning mode; use transfer for a new experiment")
-    fields = ("algorithm", "network", "environment", "agents", "controllers", "maps", "evaluation", "mappo", "continual")
-    expected = {key: deepcopy(scenario[key]) for key in fields if key in scenario}
-    if scenario.get("continual"):
-        # This execution limit may change after a task-boundary pilot; the
-        # ordered task protocol and every learning parameter remain immutable.
-        stored["continual"].pop("stop_after_task", None)
-        expected["continual"].pop("stop_after_task", None)
-    validate_checkpoint_compatibility(stored, expected)
-    validate_checkpoint_compatibility(stored["experiment"], {"seed": scenario["experiment"].get("seed")})
-    if restore_workers or scenario.get("continual"):
-        fields = ["parallel_envs", "envs_per_worker", "collection_backend"]
-        if scenario.get("continual"):
-            fields.append("total_steps")
-        validate_checkpoint_compatibility(stored["experiment"], {
-            key: scenario["experiment"].get(key) for key in fields})
-    current_maps = collect_map_protocols(scenario["environment"])
-    validate_checkpoint_compatibility(metadata["provenance"], {"map_protocols": current_maps})
+    if not stored:
+        return
+    previous, current = stored.get("experiment", {}), scenario["experiment"]
+    workers = current.get("restore_workers", False)
+    if previous.get("restore_workers", False) != workers:
+        raise ValueError("Recovery requires the same worker restoration setting")
+    if workers or scenario.get("continual"):
+        validate_checkpoint_compatibility(previous, {
+            key: current.get(key) for key in ("seed", "parallel_envs", "envs_per_worker", "collection_backend")})
+    if workers:
+        # Serialized vehicle and episode state must refer to the same environment.
+        validate_checkpoint_compatibility(stored, {"environment": scenario["environment"]})
+    if stored.get("continual") or scenario.get("continual"):
+        def curriculum(config):
+            return {k: v for k, v in (config.get("continual") or {}).items()
+                    if k not in ("stop_after_task", "fingerprint")}
+        validate_checkpoint_compatibility({"continual": curriculum(stored)}, {"continual": curriculum(scenario)})
+
+
+def extend_training(scenario, output_dir):
+    """Fork a completed constant-rate baseline into a new, longer experiment."""
+    from agents.common.checkpoints import WORKER_RESUME_BOUNDARY, read_checkpoint
+
+    exp = scenario["experiment"]
+    path = resolve_checkpoint_path(exp["extend_from"], operation="resume")
+    if path.parent == Path(output_dir).resolve():
+        raise ValueError("Experiment extension requires a separate output directory")
+    payload = read_checkpoint(path)
+    validate_resume_experiment(payload["metadata"], scenario)
+    state = payload["training"]
+    if (
+        not state
+        or state.get("boundary") != WORKER_RESUME_BOUNDARY
+        or not exp.get("restore_workers")
+        or scenario["training_defaults"]["lr_schedule"] != "constant"
+        or state["progress"]["environment_steps"] != state["budget"]["total_steps"]
+        or exp["total_steps"] <= state["budget"]["total_steps"]
+    ):
+        raise ValueError("Extension requires a completed constant-rate run, saved worker streams and a larger budget")
+    # Keep the original selection history intact. The new run selects among
+    # additional updates and owns its own dashboard, best model and journal.
+    selection = state["hooks"].get("EvaluationCheckpointHook")
+    if selection:
+        if selection.get("pending_evaluations"):
+            raise ValueError("Wait for evaluation to drain before extending")
+        selection.update(best_score=None, evaluation_count=0, evaluation_seconds=0.0)
+    state["budget"]["total_steps"] = exp["total_steps"]
+    state["schedule_progress"] = state["progress"]["environment_steps"] / exp["total_steps"]
+    return payload
 
 
 if __name__ == "__main__":

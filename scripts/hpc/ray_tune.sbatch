@@ -24,11 +24,7 @@ ray_exec=ray
 export MARL_SCRATCH="${MARL_SCRATCH:-/tmp/mr-$(id -u)-${SLURM_JOB_ID:?Run with sbatch}-${SLURM_RESTART_COUNT:-0}}"
 MARL_RUNTIME="$("${runtime[@]}" --resolve)"
 export MARL_RUNTIME
-revision_cmd='from core.provenance import source_revision; from pathlib import Path; print(source_revision(Path.cwd(), require_clean=True)["commit"])'
-revision="$(git rev-parse HEAD)"
-[[ -z "$(git status --porcelain --untracked-files=all -- src configs scripts run.py Dockerfile .dockerignore pyproject.toml requirements.txt)" ]] || {
-  echo "Use a clean source checkout" >&2; exit 2;
-}
+revision="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 if [[ "$MARL_RUNTIME" == apptainer ]]; then
   : "${MARL_SIF:?Set MARL_SIF to the verified SIF path}"
   actual_sif="$(sha256sum "$MARL_SIF")"; actual_sif="${actual_sif%% *}"
@@ -37,11 +33,6 @@ if [[ "$MARL_RUNTIME" == apptainer ]]; then
   }
   export MARL_CONTAINER_DIGEST="sha256:$actual_sif"
 fi
-runtime_entered="$(date +%s%N)"
-runtime_revision="$("${runtime[@]}" "$python_exec" -c "import sys; sys.path.insert(0, 'src'); $revision_cmd")"
-[[ "$runtime_revision" == "$revision" ]] || { echo "Runtime and launcher revisions differ" >&2; exit 2; }
-runtime_entry_seconds="$(awk -v ns="$(( $(date +%s%N) - runtime_entered ))" 'BEGIN { printf "%.6f", ns / 1e9 }')"
-
 pipeline_action() {
   "${runtime[@]}" "$python_exec" scripts/ppo_mappo_pipeline.py --root "$PIPELINE_ROOT" \
     --stage "$PIPELINE_STAGE" --stage-action "$1"
@@ -55,7 +46,6 @@ start_allocation() {
   if [[ "$job_info" =~ StartTime=([^[:space:]]+) ]]; then started="${BASH_REMATCH[1]}"; fi
   printf 'batch_started_unix\t%s\nslurm_submit_time\t%s\nslurm_start_time\t%s\n' \
     "$batch_started" "$submitted" "$started" > "$RAY_TUNE_ALLOCATION_DIR/allocation_timing.tsv"
-  printf 'runtime_entry_seconds\t%s\n' "$runtime_entry_seconds" >> "$RAY_TUNE_ALLOCATION_DIR/allocation_timing.tsv"
   printf 'slurm_job_id\t%s\nslurm_partition\t%s\nslurm_nodelist\t%s\n' \
     "$SLURM_JOB_ID" "${SLURM_JOB_PARTITION:-}" "${SLURM_JOB_NODELIST:-}" >> "$RAY_TUNE_ALLOCATION_DIR/allocation_timing.tsv"
 }

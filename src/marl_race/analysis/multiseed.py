@@ -98,13 +98,12 @@ def multi_seed_reports(paths):
             data = json.loads(snapshot.read_text())
             config = data['config']
             provenance = data.get('provenance') or {}
-            revision = (provenance.get('git') or {}).get('commit')
+            run['revision'] = (provenance.get('git') or {}).get('commit')
         else:
             resolved = path.with_name('resolved_config.yaml')
             if not resolved.is_file():
                 raise ValueError(f'{path}: a completed run requires config_snapshot.json or resolved_config.yaml')
             config = yaml.safe_load(resolved.read_text())
-            revision = None
         experiment = config['experiment']
         training_seed = experiment.pop('seed', None)
         if type(training_seed) is not int or (seed is not None and seed != training_seed):
@@ -132,7 +131,7 @@ def multi_seed_reports(paths):
             backend = composition_spec(hierarchy.get('composition', {})).backend
         layout = report.get('composition_layout')
         duration = report.get('duration')
-        identity = (config, revision, backend, layout) if layout else (config, revision, backend)
+        identity = (config, backend, layout) if layout else (config, backend)
         if duration:
             identity += (duration,)
         if reward:
@@ -166,17 +165,13 @@ def multi_seed_reports(paths):
                 observed_seeds=len(samples), mean=statistics.fmean(samples) if samples else None,
                 sample_std=statistics.stdev(samples) if len(samples) > 1 else None))
     return dict(multi_seed_runs=runs, multi_seed_values=values, multi_seed_summary=totals)
-    grouping = ('group', 'backend', 'distribution', 'granularity', 'duration_mode', 'collection_interval',
-                'duration_choices', *REGULARIZATION_COSTS, 'reward_convention', *_ENTROPY_FIELDS,
-                'entropy_objective_convention')
-    run_fields = ('path', 'training_seed', *grouping, 'status')
 
 
 def columns():
     grouping = ('group', 'backend', 'distribution', 'granularity', 'duration_mode', 'collection_interval',
                 'duration_choices', *REGULARIZATION_COSTS, 'reward_convention', *_ENTROPY_FIELDS,
                 'entropy_objective_convention')
-    run_fields = ('path', 'training_seed', *grouping, 'status')
+    run_fields = ('path', 'training_seed', 'revision', *grouping, 'status')
     return dict(multi_seed_runs=run_fields,
         multi_seed_values=(*run_fields, 'metric', 'value'),
         multi_seed_summary=(*grouping, 'metric',

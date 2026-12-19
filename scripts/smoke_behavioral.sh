@@ -17,14 +17,12 @@ train() {
         --set algorithm.params.n_epochs=1 --set evaluation.every_steps=16 --set evaluation.episodes=1 \
         --set environment.max_steps=7 --set checkpoint.every_updates=1 "$@"
 }
-stage freeze
 train P0 p0 16
-python3 -m application.behavioral "$root/P0/train" "$root/P0.pt"
 panel='evaluation.map_bundles=[speed/practice_speed_01/practice_speed_01.yaml]'
 train P1 p1 32 --set 'checkpoint.milestones=[16]' --set "$panel"
-pin="paths.pretrained_checkpoint=$root/P0.pt"
+pin="paths.pretrained_checkpoint=$root/P0/train/best.pt"
 python3 run.py --scenario configs/scenarios/ppo_behavioral_section.yaml --eval --eval-protocol selection \
-    --checkpoint "$root/P0.pt" --set "$pin" --set evaluation.episodes=1 --set execution.params.device=cpu \
+    --checkpoint "$root/P0/train/best.pt" --set "$pin" --set evaluation.episodes=1 --set execution.params.device=cpu \
     --output-dir "$root/calibration/A"
 skills=(A B S T R)
 for i in "${!skills[@]}"; do
@@ -37,7 +35,7 @@ h1=(--set hierarchical.behavioral_manifest="$root/bank/manifest.json" --set hier
 train H1 h1 80 "${h1[@]}" --set ++experiment.stop_after_steps=32
 train H1 h1 80 "${h1[@]}" --resume "$root/H1/train/latest.pt"
 stage validate
-for group in A B C D; do stage evaluate --group "$group" --traces; done
+stage evaluate --group A B C D --traces
 stage evaluate --group D --traces
 stage aggregate
 stage status

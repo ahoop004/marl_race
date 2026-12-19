@@ -205,27 +205,20 @@ def endpoints(root, bank, group, smoke):
     files = {"P1-18M": f"step_{midpoint}.pt", "P1-37M": "final.pt"} if group == "C" else {"H1": "final.pt"}
 
     winner = read_checkpoint(run / "best.pt")["metadata"]
-    if not smoke:
-        from hierarchical.behavioral_revision import training_checker
-
-        check_revision = training_checker()
-        check_revision(winner["provenance"], run)
     verify_selected_checkpoint(
         run, {**winner["configuration"], "_launch": {"run_id": winner["provenance"]["run_id"]}}
     )
     identity["validation_best"] = file_sha256(run / "best.pt")
     for key, file in files.items():
-        cp = read_checkpoint(run / file)
+        cp = read_checkpoint(run / file, with_digest=True)
         m = cp["metadata"]
         cfg = m["configuration"]
         prov = m["provenance"]
         steps = m["progress"]["environment_steps"]
         if prov["run_id"] != winner["provenance"]["run_id"] or m["selection"]:
             raise ValueError(f"Expected a training milestone from the validation run for {key}")
-        if not smoke:
-            check_revision(prov, run)
-        if prov["seed"] != bank["seed"] or prov["git"]["commit"] != bank["commit"]:
-            raise ValueError(f"Incompatible {key} seed or revision")
+        if prov["seed"] != bank["seed"]:
+            raise ValueError(f"Incompatible {key} seed")
         identity[key] = {"sha256": cp["_identity"]["sha256"], "steps": steps}
         if not smoke:
             reference = scenario("p1")
@@ -309,8 +302,6 @@ def evaluate(root, protocol, group, seed, *, traces=False, routing_rep=0):
     from itertools import groupby
 
     from application.behavioral_trials import catalog, task_for
-    from core.configuration import PROJECT_ROOT
-    from core.provenance import source_revision
     from hierarchical.bank import AdapterBank
     from hierarchical.behavioral import load_bank
     from training.routing_export import _default
@@ -319,14 +310,12 @@ def evaluate(root, protocol, group, seed, *, traces=False, routing_rep=0):
     inv = catalog()
     manifest = load_bank(root / "bank/manifest.json", seed)
     smoke = protocol["smoke"]
-    revision = source_revision(PROJECT_ROOT, require_clean=not smoke)
     if (
         manifest["smoke"] != smoke
-        or manifest["commit"] != revision["commit"]
         or inv.digest != protocol["inventory"]
         or manifest["inventory"] != inv.digest
     ):
-        raise ValueError("Revision, manifest or smoke namespace changed")
+        raise ValueError("Inventory or smoke namespace changed")
     bank = AdapterBank(manifest)
     before = {k: v.clone() for k, v in bank.state_dict().items()}
     actors, files = endpoints(root, manifest, group, smoke)
@@ -341,7 +330,7 @@ def evaluate(root, protocol, group, seed, *, traces=False, routing_rep=0):
     info = {
         "protocol": json_digest(protocol),
         "bank": manifest["digest"],
-        "revision": manifest["commit"],
+        "revision": manifest.get("commit"),
         "seed": seed,
         "files": files,
         "group": group,

@@ -34,7 +34,7 @@ def test_behavioral_run_defaults(monkeypatch):
         assert cfg["wandb"]["group"] == cfg["launch"]["wandb_group"] == "ppo-behavioral-v2"
         root = f"{cfg['paths']['output_root']}/ppo-behavioral-v2/seed-43"
         if name == "section":
-            assert cfg["paths"]["pretrained_checkpoint"] == f"{root}/P0.pt"
+            assert cfg["paths"]["pretrained_checkpoint"] == f"{root}/P0/train/best.pt"
         if name == "h1":
             assert cfg["hierarchical"]["behavioral_manifest"] == f"{root}/bank/manifest.json"
 

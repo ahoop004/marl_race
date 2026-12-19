@@ -11,7 +11,7 @@ import yaml
 
 from marl_race.execution.resources import deployment_profile, placement_limit, required_cpus
 from marl_race.execution.jobs import configuration_digest, trial_key
-from marl_race.execution.ray_tune_sources import (NETWORKS, ADAPTATIONS, read_sources, verify_source, inspect_model)
+from marl_race.execution.ray_tune_sources import (NETWORKS, ADAPTATIONS, read_sources, inspect_model)
 from utils.artifacts import file_sha256, json_digest as digest
 
 ABLATION_GROUPS = {"observation", "action", "state", "chassis"}
@@ -393,7 +393,6 @@ def validate_search_effect(config, parameters):
 
 def benchmark_contract(config, entry, *, adaptation_pair=False):
     """Hash workload semantics, excluding trial seed and permitted placement changes."""
-    from core.provenance import collect_map_protocols
 
     payload = deepcopy(config)
     for field in ("_configuration", "paths", "wandb"):
@@ -412,10 +411,6 @@ def benchmark_contract(config, entry, *, adaptation_pair=False):
         for key in ("mode", "lora"):
             payload["adaptation"].pop(key, None)
         payload["training_defaults"].pop("lora", None)
-    protocols = collect_map_protocols(config["environment"])
-    payload["map_protocols"] = {name: {"yaml_sha256": protocol["yaml_sha256"],
-        "assets": {asset: data["sha256"] for asset, data in protocol["assets"].items()}}
-        for name, protocol in protocols.items()}
     payload["checkpoint_sha256"] = entry.get("benchmark_source", {}).get("sha256")
     payload["wandb_mode"] = config["wandb"].get("mode")
     return digest(payload)
@@ -526,8 +521,6 @@ def preflight(settings, command_builder, repo):
         source_path = Path(benchmark["source_checkpoint"])
         benchmark_source = {"checkpoint": str(source_path), "sha256": file_sha256(source_path)}
     sources = read_sources(spec["source_manifest"]) if "source_manifest" in spec else {}
-    if "source_manifest" in spec:
-        settings["source_manifest_sha256"] = file_sha256(spec["source_manifest"])
     # Validate the Cartesian product of ALL categorical options and range ends,
     # including interactions missed by random sampling. Separate specs keep
     # architecture-specific spaces small and explicit.
@@ -572,8 +565,6 @@ def preflight(settings, command_builder, repo):
     if missing:
         raise ValueError("Missing verified PPO sources for network/pretraining_seed: " + ", ".join(sorted(missing))
                          + ". Populate source_manifest using scripts/ray_tune_sources.py and real native PPO best.pt files.")
-    for source in {digest(e["source"]): e["source"] for e in probes if e.get("source")}.values():
-        verify_source(source)
 
     protocol, comparison, seen, model_cache = None, None, set(), {}
 

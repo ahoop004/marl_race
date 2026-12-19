@@ -29,8 +29,6 @@ def create_race_task(scenario, *, scenario_dir=None, mode="train", render_mode=N
         if hierarchy.get("selector", {}).get("type") in COMPOSITION_BASELINES:
             if not evaluation:
                 raise ValueError("Composition baselines are evaluation-only")
-            if any(not entry.get("sha256") for entry in hierarchy["bank"]["skills"]):
-                raise ValueError("Composition baselines require a pinned hash for every skill checkpoint")
     if scenario_dir is None:
         source = scenario.get("_configuration", {}).get("source")
         scenario_dir = Path(source).parent if source else Path.cwd()

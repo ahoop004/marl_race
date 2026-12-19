@@ -1,0 +1,19 @@
+# @package _global_
+defaults:
+- /config
+- override /execution: local
+- _self_
+experiment:
+  name: ppo
+algorithm:
+  params:
+    frames_per_batch: 256
+evaluation:
+  enabled: false
+  every_steps: 4096
+  episodes: 4
+logging:
+  profile: minimal
+wandb:
+  enabled: false
+  mode: online

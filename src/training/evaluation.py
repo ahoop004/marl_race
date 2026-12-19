@@ -134,17 +134,18 @@ def run_evaluation_episode(task, actions_fn, *, episode, seed,
                     steps.append(dict(agent_id=aid, action=decision.action_normalized.tolist(),
                         decision_dt=step.elapsed_seconds,
                         **routing.execution(pre[aid], step, aid, len(steps), distance, collision)))
-        rewards = reward_mapping.from_step(step, task.possible_agents)
-        if reward_mapping.mode == "team_shared" and rewards:
-            team_return += next(iter(rewards.values()))
-        for aid, decision in step.decisions.items():
-            agent = facts.agents[aid]
-            agent.individual_reward_total += decision.individual_reward
-            agent.reward_total += rewards[aid]
-            for name, value in decision.reward_components.items():
-                agent.reward_components[name] = agent.reward_components.get(name, 0.0) + value
-        for name, value in step.team_reward_components.items():
-            team_components[name] = team_components.get(name, 0.0) + value
+        if include_rewards:
+            rewards = reward_mapping.from_step(step, task.possible_agents)
+            if reward_mapping.mode == "team_shared" and rewards:
+                team_return += next(iter(rewards.values()))
+            for aid, decision in step.decisions.items():
+                agent = facts.agents[aid]
+                agent.individual_reward_total += decision.individual_reward
+                agent.reward_total += rewards[aid]
+                for name, value in decision.reward_components.items():
+                    agent.reward_components[name] = agent.reward_components.get(name, 0.0) + value
+            for name, value in step.team_reward_components.items():
+                team_components[name] = team_components.get(name, 0.0) + value
         snapshot = step.after
         if reached or (stop_after_step and stop_after_step(step)):
             break
@@ -265,14 +266,10 @@ def evaluation_summaries(episodes, *, selection=False, clean_laps=None, **option
             for record in records:
                 totals.update(section_totals(record["section"]))
             return {"episodes": len(records), **section_means(totals)}
-        row = aggregate_eval_episodes(facts, **options)
+        row = aggregate_eval_episodes(facts, include_rewards=not selection, **options)
         row.update(hierarchical_return_means(records))
-        if selection:
-            for key in ("mean_episode_reward", "per_agent_rewards_mean",
-                        "per_agent_individual_rewards_mean", "per_agent_reward_components_mean"):
-                row.pop(key, None)
-            if options.get("focal_agent_id") is not None:
-                row["strict_clean_finish_count"] = sum(r["strict_clean_finish"] for r in records)
+        if selection and options.get("focal_agent_id") is not None:
+            row["strict_clean_finish_count"] = sum(r["strict_clean_finish"] for r in records)
         relative = any(a.relative_lap for a in facts[0].agents.values())
         if clean_laps or relative:
             successes = [r for r in records if r["strict_clean_finish"]]

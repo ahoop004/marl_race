@@ -22,7 +22,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[3]
 
 from marl_race.execution.jobs import dependency_order, report, run_ready, scenario_keys, work_graph
-from utils.artifacts import atomic_json, file_sha256 as sha256, source_hash, verify_artifacts
+from utils.artifacts import atomic_json, file_sha256 as sha256, verify_artifacts
 from training.configuration import CollectionConfig
 from training.evaluation_config import evaluation_workers
 from marl_race.execution.resources import deployment_limits, training_cpus
@@ -122,26 +122,6 @@ def resolve_collectors(config, cpu_count, *, frozen=False):
     return config
 
 
-def source_code_sha256():
-    return source_hash(REPO)
-
-
-def validate_revision(data, *, allow_code_change=False):
-    """Require a frozen source hash before considering a code-change override."""
-    expected = data.get("source_code_sha256")
-    if not expected:
-        raise ValueError("Recovery requires a launch manifest with source_code_sha256. Use the original checkout.")
-    if expected == source_code_sha256():
-        return
-    message = ("Training source changed or revision compatibility cannot be proven "
-               f"(original commit={data.get('git_commit')}, dirty={data.get('git_dirty')}). "
-               "Restore the original training code, or audit compatibility and explicitly use --allow-code-change. "
-               "Frozen configurations and W&B identities will be retained.")
-    if not allow_code_change:
-        raise ValueError(message)
-    print("WARNING: " + message + " Proceeding with explicit code-change override.", file=sys.stderr, flush=True)
-
-
 def atomic_yaml(path, value):
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(yaml.safe_dump(value, sort_keys=False))
@@ -151,9 +131,9 @@ def atomic_yaml(path, value):
 def cli_overrides(args):
     overrides = list(args.overrides)
     for value, key in ((args.seed, "experiment.seed"),
-                       (args.workers, "execution.collector.workers"),
-                       (args.envs_per_worker, "execution.collector.envs_per_worker"),
-                       (args.reserved_cpus, "execution.collector.reserved_cpus")):
+                       (args.workers, "++execution.collector.workers"),
+                       (args.envs_per_worker, "++execution.collector.envs_per_worker"),
+                       (args.reserved_cpus, "++execution.collector.reserved_cpus")):
         if value is not None:
             overrides.append(f"{key}={value}")
     return overrides
@@ -170,18 +150,17 @@ def prepare_configs(args, cpu_count):
         source = args.source or config["adaptation"].get("checkpoint")
         if source:
             source = Path(source).expanduser().resolve()
+            if source.is_dir():
+                from application.checkpoints import resolve_checkpoint_path
+                source = resolve_checkpoint_path(source, operation="transfer")
             sources.add(str(source))
-            if config["experiment"].get("require_p0_pin"):
-                from application.behavioral import verify_p0
-                verify_p0(source, config)
-                snapshot = str(source)
-            else:
-                snapshot = str(args.root / "source.pt")
-            # Compose again to propagate the snapshot through all interpolations.
-            config = load_and_expand_scenario(args.scenario, overrides=[*overrides, *item_overrides,
-                f"adaptation.checkpoint={json.dumps(snapshot)}",
-                f"paths.pretrained_checkpoint={json.dumps(snapshot)}"])
-            config["experiment"]["checkpoint"] = snapshot
+            if args.source or str(source) != config["adaptation"].get("checkpoint"):
+                mode = config["adaptation"]["mode"]
+                if mode == "scratch":
+                    mode = "full_finetune"
+                config = load_and_expand_scenario(args.scenario, overrides=[*overrides, *item_overrides,
+                    f"adaptation.mode={mode}", f"adaptation.checkpoint={json.dumps(str(source))}",
+                    f"paths.pretrained_checkpoint={json.dumps(str(source))}"])
         config["environment"]["render"] = False
         config["checkpoint"]["resume"] = None
         config = resolve_collectors(config, cpu_count)
@@ -194,8 +173,7 @@ def prepare_configs(args, cpu_count):
     if len(sources) > 1:
         raise ValueError("Work items must share a source checkpoint; use separate roots for different sources")
     source = next(iter(sources), None)
-    source_sha = sha256(source) if source and Path(source).is_file() else None
-    for name, key in scenario_keys(configs, source_sha).items():
+    for name, key in scenario_keys(configs, None).items():
         configs[name]["_launch"]["trial_key"] = key
     return configs, source
 
@@ -203,7 +181,7 @@ def prepare_configs(args, cpu_count):
 def check_trial_keys(configs, source):
     if any("trial_key" not in c["_launch"] for c in configs.values()):
         raise ValueError("Launch manifest predates trial keys. Resume with the original checkout.")
-    for name, key in scenario_keys(configs, source["sha256"] if source else None).items():
+    for name, key in scenario_keys(configs, source.get("sha256") if source else None).items():
         if configs[name]["_launch"].get("trial_key") != key:
             raise ValueError(f"{name}: frozen trial settings or dependencies changed")
 
@@ -243,40 +221,23 @@ def prepare_manifest(args, cpu_count):
                 raise ValueError(f"{root}: existing experiment data without a manifest; use a new root")
             configs, source = prepare_configs(args, cpu_count)
             check_local_devices(args, configs)
-            source_record = None
-            if source:
-                original = Path(source)
-                pinned = all(c["experiment"].get("require_p0_pin") for c in configs.values())
-                snapshot = original if pinned else root / "source.pt"
-                if snapshot.exists() and snapshot.resolve() != original.resolve():
-                    if sha256(snapshot) != sha256(original):
-                        raise ValueError(f"Existing source snapshot differs from {original}")
-                elif not snapshot.exists():
-                    temporary = root / ".source.pt.tmp"
-                    shutil.copyfile(original, temporary)
-                    temporary.chmod(0o444)
-                    temporary.replace(snapshot)
-                if snapshot != original:
-                    snapshot.chmod(snapshot.stat().st_mode & ~0o222)
-                source_record = {"path": str(snapshot), "original": str(original), "sha256": sha256(snapshot)}
+            if source and not Path(source).is_file():
+                raise FileNotFoundError(f"Missing source checkpoint: {source}")
+            source_record = {"path": source} if source else None
             check_trial_keys(configs, source_record)
             revision = source_revision(REPO)
             data = dict(version=1, allocation=os.environ.get("SLURM_JOB_ID"), root=str(root),
-                        git_commit=revision["commit"], git_dirty=revision["dirty"],
-                        source_code_sha256=source_code_sha256(),
+                        git_commit=revision["commit"],
                         source=source_record, items=configs)
             atomic_yaml(manifest, data)
-        validate_revision(data, allow_code_change=getattr(args, "allow_code_change", False))
         if data["root"] != str(root):
             raise ValueError("Recovery root moved; frozen checkpoint and output paths require the original location")
-        if data["source"] and sha256(Path(data["source"]["path"])) != data["source"]["sha256"]:
-            raise ValueError("Frozen source checkpoint content changed; restore the original snapshot")
         for name, config in data["items"].items():
             if args.resume or getattr(args, "deployment", None):
                 resolve_collectors(deepcopy(config), cpu_count, frozen=True)
             source = config["adaptation"].get("checkpoint")
             if source and (data["source"] is None or source != data["source"]["path"]):
-                raise ValueError(f"{name}: frozen source path differs from the root snapshot")
+                raise ValueError(f"{name}: source path differs from saved settings")
         allocation = root / ".allocation.json"
         previous = json.loads(allocation.read_text()) if allocation.exists() else {}
         prior_job = previous.get("job_id", data.get("allocation"))
@@ -437,8 +398,7 @@ def run_item(args, name, config, identity, *, device_check=None, inputs=None):
         record = dict(work_item=name, task=rank, tasks=size, cpu_affinity=affinity,
                       gpu=environment.get("CUDA_VISIBLE_DEVICES"), node=os.environ.get("SLURMD_NODENAME"),
                       slurm_job_id=os.environ.get("SLURM_JOB_ID"), started_unix=time.time(), status="running",
-                      configuration=str(frozen), command=command, source_code_sha256=source_code_sha256(),
-                      allow_code_change=getattr(args, "allow_code_change", False))
+                      configuration=str(frozen), command=command)
         atomic_json(attempt / "attempt.json", record)
         log_path = attempt / "train.log"
         print(f"Task {rank}/{size}: training {name}; log={log_path}", flush=True)
@@ -476,15 +436,23 @@ def assignments(items, tasks):
 
 def verify_inputs(name, config, source_id):
     from agents.common.checkpoints import read_checkpoint
-    from core.provenance import collect_map_protocols
+    from utils.map_loader import load_map_yaml, resolve_bundle_yaml, resolve_map_asset_paths
 
     maps = config["maps"]
     if (not maps.get("shared_evaluation_maps", False)
             and not set(maps["selection"]).isdisjoint(maps.get("final_test", []))):
         raise ValueError(f"{name}: checkpoint selection and final-test maps overlap")
-    protocols = collect_map_protocols(config["environment"])
-    missing = [bundle for bundle in maps["available"]
-               if bundle not in protocols or not protocols[bundle]["assets"]["image"]["sha256"]]
+    env = config["environment"]
+    root = Path(env["map_dir"])
+    missing = []
+    for bundle in maps["available"]:
+        try:
+            path = resolve_bundle_yaml(root, bundle)
+            assets = resolve_map_asset_paths(root, path, load_map_yaml(path.read_bytes()), env)
+            if not assets["image"].is_file():
+                missing.append(bundle)
+        except FileNotFoundError:
+            missing.append(bundle)
     if missing:
         raise ValueError(f"{name}: missing map files on this node: {', '.join(missing)}")
     if config["adaptation"]["mode"] == "lora" and config["algorithm"]["name"] == "ppo":
@@ -576,10 +544,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenario", help="Required for new runs; recovery reads the root manifest")
     parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--source", type=Path, help="Source to freeze; defaults to the scenario checkpoint")
+    parser.add_argument("--source", type=Path, help="Pretrained checkpoint file or run directory")
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--allow-code-change", action="store_true",
-                        help="Explicitly accept unproven training-code compatibility on recovery; preserves frozen settings")
+    parser.add_argument("--allow-code-change", action="store_true", help=argparse.SUPPRESS)  # Old jobs
     parser.add_argument("--set", dest="overrides", action="append", default=[])
     parser.add_argument("--seed", type=int)
     parser.add_argument("--workers", type=int)
@@ -605,8 +572,6 @@ def main(argv=None):
         parser.error("--max-failures must be nonnegative")
     if not args.scenario and not args.resume:
         parser.error("New experiments require --scenario")
-    if args.allow_code_change and not args.resume:
-        parser.error("--allow-code-change requires --resume")
     if args.resume and (cli_overrides(args) or args.source):
         parser.error("Recovery uses frozen settings; omit source, seed and configuration overrides")
     identity = task_identity(independent_cpu=True) if args.independent_cpu else task_identity()
@@ -630,7 +595,6 @@ def main(argv=None):
     if args.plan:
         if args.resume:
             data = yaml.safe_load((args.root / "launch_manifest.yaml").read_text())
-            validate_revision(data, allow_code_change=args.allow_code_change)
             configs = data["items"]
             check_trial_keys(configs, data["source"])
             for config in configs.values():

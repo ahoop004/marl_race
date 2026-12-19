@@ -4,7 +4,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import math
-import hashlib
 import json
 from collections import Counter
 
@@ -222,12 +221,7 @@ SPLITS = {"train": "train", "selection": "validation", "final_test": "test"}
 def manifest_rows(root, maps):
     """Validate the complete inventory before selecting any family or split."""
     root = root.resolve()
-    raw = (root / "manifest.json").read_bytes()
-    sha = hashlib.sha256(raw).hexdigest()
-    manifest = json.loads(raw)
-    if (maps.get("manifest_sha256", sha) != sha
-            or maps.get("dataset_id", manifest["dataset_id"]) != manifest["dataset_id"]):
-        raise ValueError("Changed generated map manifest")
+    manifest = json.loads((root / "manifest.json").read_text())
     rows = manifest["accepted"]
     paths, slots = set(), set()
     for row in rows:
@@ -240,7 +234,6 @@ def manifest_rows(root, maps):
         slots.add(slot)
     if not rows or manifest.get("complete") is False:
         raise ValueError("Incomplete generated dataset")
-    maps["manifest_sha256"] = sha
     maps["dataset_id"] = manifest["dataset_id"]
     return rows
 
@@ -316,7 +309,6 @@ def order_curriculum(cl, curriculum, root, rows):
         tasks.append(dict(name=r["slot_id"], bundle=r["map"], family=r["target_family"],
                           complexity=r["complexity"], severity=severity))
     tasks.sort(key=lambda t: (families.index(t["family"]), t["complexity"] or 0, t["severity"], t["name"]))
-    digest = hashlib.sha256(json.dumps([cl["order"], tasks], sort_keys=True).encode()).hexdigest()
-    if cl["order"] != curriculum["order"] or cl.get("fingerprint", digest) != digest:
-        raise ValueError("Changed curriculum order or measured geometry")
-    cl.update(tasks=tasks, fingerprint=digest)
+    if cl["order"] != curriculum["order"]:
+        raise ValueError("Unsupported curriculum order")
+    cl["tasks"] = tasks

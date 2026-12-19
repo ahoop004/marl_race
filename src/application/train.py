@@ -1,7 +1,6 @@
 """Assemble one task and learner, then run training with owned resources."""
 from contextlib import ExitStack
 import time
-from pathlib import Path
 
 from application.training_setup import prepare_training, training_hooks, training_provenance
 from training.algorithms import create_trainer
@@ -28,7 +27,7 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     training_episodes = 0 if total_steps is not None else int(exp_cfg.get("episodes", 1000))
     setup = prepare_training(scenario, args, console, scenario_dir, roles, resources, distributed,
                              total_steps, training_episodes)
-    algorithm, output_dir = setup.algorithm, setup.output_dir
+    algorithm = setup.algorithm
     hooks = []
     if primary:
         provenance = training_provenance(setup, scenario, args.scenario, roles, distributed, console)
@@ -48,7 +47,6 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
         trainer.checkpoint_ready = True
         if selection is not None:
             selection.on_update({"train/environment_steps": 0, "train/updates": 0})
-        recovery_checkpoint._save(Path(output_dir) / "initial.pt", resumable=True)
         recovery_checkpoint.save_recovery()
         if selection is not None:
             selection.on_checkpoint_boundary()

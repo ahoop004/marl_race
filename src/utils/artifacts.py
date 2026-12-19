@@ -21,15 +21,6 @@ def verify_artifacts(result):
             raise ValueError(f'Missing or changed artifact {path}')
 
 
-def source_hash(repo: Path) -> str:
-    """Hash ordered relative names and bytes of the launcher and training sources."""
-    digest = hashlib.sha256()
-    for path in sorted([repo / "run.py", *(repo / "src").rglob("*.py")]):
-        digest.update(path.relative_to(repo).as_posix().encode() + b"\0")
-        digest.update(path.read_bytes() + b"\0")
-    return digest.hexdigest()
-
-
 def json_digest(value) -> str:
     """Preserve the default JSON separators used by saved experiment identities."""
     return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()

@@ -29,9 +29,9 @@ from .ray_artifacts import checkpoint_payload, verify_native_completion
 from .ray_recovery import copy_checkpoint, restore_native
 from utils.artifacts import atomic_json, file_sha256, json_digest as digest
 from marl_race.execution.ray_tune_sweeps import (read_spec, generate_plan, trial_settings, preflight, ranking,
-                             identifier, sampled_value, uses_model_groups)
+                             identifier, uses_model_groups)
 from marl_race.execution.jobs import configuration_digest, verify_manifest_digest, verify_trial_results
-from marl_race.execution.ray_tune_sources import verify_source, inspect_model
+from marl_race.execution.ray_tune_sources import verify_source
 SCENARIOS = {
     "ppo": "configs/scenarios/ppo_lap_completion_pretrain.yaml",
     "mappo": "configs/scenarios/mappo_2v2_completion_scratch.yaml",
@@ -249,7 +249,7 @@ def trainer_command(settings, identity, out):
     wandb = settings["wandb"]
     metadata = {"experiment_id": settings["experiment_id"], "trial_id": identity["trial_id"],
                 "algorithm": identity["algorithm"], "scenario": settings["scenarios"][identity["algorithm"]],
-                "git_sha": settings["git_sha"]}
+                "git_sha": settings.get("git_sha")}
     if settings.get("sweep"):
         metadata.update(search_method=settings["sweep"]["search"]["method"], sweep_seed=settings["sweep"]["sweep_seed"],
                         training_seed=settings["seed"], total_steps=settings["total_steps"],
@@ -350,11 +350,7 @@ def trial(config):
     settings = trial_settings(config["settings"], config.get("sweep_trial"))
     entry = settings.get("sweep_trial", {})
     if entry.get("source"):
-        # Runs on the allocated node, including every recovery attempt. The
-        # frozen record, rather than a mutable external manifest, is authoritative.
         verify_source(entry["source"])
-        from core.scenario import load_and_expand_scenario
-        inspect_model(load_and_expand_scenario(entry["input_path"]), entry["source"])
     label, trial_id = config["algorithm"], tune.get_context().get_trial_id()
     out = Path(settings["root"]) / "trial_runs" / f"{label}_{trial_id}"
     identity = {"algorithm": label, "trial_id": trial_id, "settings": settings,
@@ -388,9 +384,6 @@ def trial(config):
             if resolved.returncode:
                 raise RuntimeError(f"Native configuration resolution failed:\n{resolved.stderr}")
             input_path.write_text(resolved.stdout)
-            atomic_json(out / "input_identity.json", {"sha256": file_sha256(input_path)})
-        if file_sha256(input_path) != json.loads((out / "input_identity.json").read_text())["sha256"]:
-            raise ValueError("Original resolved trial configuration was modified")
         # Reuse the frozen native resolved configuration, including all budgets
         # and transfer sources. Only attempt-specific tracking metadata changes.
         command = [sys.executable, str(REPO / "run.py"), "--scenario", str(input_path),
@@ -649,31 +642,27 @@ def arguments():
 def current_revision():
     from core.provenance import source_revision
 
-    return source_revision(REPO, require_clean=True)["commit"]
+    return source_revision(REPO)["commit"]
 
 
 def validate_restoration(settings, spec, experiment_id, root):
-    if settings["git_sha"] != current_revision():
-        raise ValueError("Git revision differs from the saved experiment; restore with the original source revision")
     if settings["experiment_id"] != experiment_id or settings["root"] != str(root):
         raise ValueError("Restore identity/path differs from the saved experiment")
     if spec is not None and settings.get("sweep") != spec:
         raise ValueError("Sweep specification differs from the saved experiment; sampled configurations cannot change")
     if "manifest_digest" in settings:
         verify_manifest_digest(settings)
-    if settings.get("source_manifest_sha256"):
-        path = Path(settings["sweep"]["source_manifest"])
-        if not path.is_file() or file_sha256(path) != settings["source_manifest_sha256"]:
-            raise ValueError("Source manifest changed from the frozen experiment")
+    # The plan already contains the selected sources. Check each distinct file once.
+    verified = set()
     for entry in settings.get("trial_plan", []):
         if file_sha256(entry["input_path"]) != entry["input_sha256"]:
             raise ValueError("Frozen sweep configuration was modified")
-        if entry.get("source"):
-            verify_source(entry["source"])
-        if entry.get("benchmark_source"):
-            source = entry["benchmark_source"]
-            if file_sha256(source["checkpoint"]) != source["sha256"]:
-                raise ValueError("Benchmark source checkpoint differs from the frozen experiment")
+        source = entry.get("source") or entry.get("benchmark_source")
+        if source:
+            key = (source["checkpoint"], source["sha256"])
+            if key not in verified:
+                verify_source(source)
+                verified.add(key)
 
 
 def prepare_settings(args, spec, root, tune, git_sha):

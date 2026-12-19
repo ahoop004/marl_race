@@ -16,8 +16,6 @@ import os
 from pathlib import Path
 import platform
 import resource
-import shutil
-import subprocess
 import sys
 from time import perf_counter, process_time
 
@@ -236,7 +234,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, default=ROOT)
-    parser.add_argument("--source-revision", default=None, help="Required for an archived source without .git")
+    parser.add_argument("--source-revision", default=None, help="Optional label for an archived source")
     parser.add_argument("--scenarios", nargs="+", choices=[f"B{i}" for i in range(1, 7)],
                         default=[f"B{i}" for i in range(1, 7)])
     parser.add_argument("--steps", type=int, default=40)
@@ -252,28 +250,11 @@ def main():
     os.chdir(source_root)
     os.environ.setdefault("PYGLET_HEADLESS", "true")
     args.output.mkdir(parents=True, exist_ok=True)
-    def git(*command):
-        return subprocess.check_output(["git", "-C", str(source_root), *command], text=True).strip()
-    revision = args.source_revision or git("rev-parse", "HEAD")
-    metadata = dict(source_revision=revision, branch=git("branch", "--show-current") if (source_root / ".git").exists() else None,
+    metadata = dict(source_revision=args.source_revision,
                     source_root=str(source_root), python=sys.version, platform=platform.platform(),
                     cpu_affinity=sorted(os.sched_getaffinity(0)), steps=args.steps, repeats=args.repeats,
-                    command=sys.argv, harness_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                    command=sys.argv,
                     methodology="alternating disabled/enabled; compilation/warmup/reset/capture excluded from throughput; exclusive stages")
-    # Save the exact instrumentation patch and hashes: HEAD alone is insufficient.
-    if (source_root / ".git").exists():
-        metadata["git_status"] = git("status", "--short")
-        patch = git("diff", "--binary", "HEAD")
-        (args.output / "instrumentation.patch").write_text(patch + "\n")
-        for relative in git("ls-files", "--modified", "--others", "--exclude-standard").splitlines():
-            path = source_root / relative
-            if path.is_file() and path.suffix == ".py":
-                destination = args.output / "source_snapshot" / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, destination)
-    metadata["source_file_sha256"] = {
-        str(path.relative_to(source_root)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in sorted((source_root / "src").rglob("*.py"))}
     import numba
     import scipy
     metadata["versions"] = dict(numpy=np.__version__, numba=numba.__version__, scipy=scipy.__version__)

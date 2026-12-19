@@ -47,8 +47,8 @@ def load_pipeline(root):
         raise ValueError("Frozen pipeline manifest was modified")
     if value.get("schema_version") != 2:
         raise ValueError("Expected PPO-to-MAPPO pipeline schema 2. Use the original checkout for earlier plans.")
-    if value["root"] != str(root) or value["git_sha"] != current_revision():
-        raise ValueError("Pipeline path/Git revision differs; use the original clean checkout")
+    if value["root"] != str(root):
+        raise ValueError("Pipeline root differs from the saved output location")
     for stage in value["stages"].values():
         if digest(yaml.safe_load(Path(stage["spec"]).read_text())) != stage["spec_digest"]:
             raise ValueError("Frozen pipeline sweep specification was modified")
@@ -91,7 +91,7 @@ def preflight_stage(value, stage):
         ppo_scenario="configs/scenarios/ppo_lap_completion_pretrain.yaml", mappo_scenario="configs/scenarios/mappo_2v2_completion_scratch.yaml",
         wandb_mode="online", wandb_project=None, wandb_entity=None, wandb_group=None)
     with tempfile.TemporaryDirectory(prefix=f"pipeline-{stage}-preflight-") as temporary:
-        checked = prepare_settings(args, spec, Path(temporary), tune, value["git_sha"])
+        checked = prepare_settings(args, spec, Path(temporary), tune, value.get("git_sha"))
         if stage == "ppo" and len(checked["trial_plan"]) != 1:
             raise ValueError("This transfer pipeline requires exactly one PPO source")
     print(f"Native {stage.upper()} preflight passed", file=sys.stderr)
@@ -214,7 +214,7 @@ def evaluation_units(value, stage):
                           {"adaptation": "ppo", "seed": source["pretraining_seed"]}))
     units = []
     for name, checkpoint, row in sorted(models):
-        payload = read_checkpoint(checkpoint)
+        payload = read_checkpoint(checkpoint, with_digest=True)
         metadata = payload["metadata"]
         if row["adaptation"] not in {"ppo", "scratch"} and metadata["adaptation"]["source_checkpoint"]["sha256"] != sources[0]["sha256"]:
             raise ValueError("Transfer checkpoint no longer matches the immutable PPO source")

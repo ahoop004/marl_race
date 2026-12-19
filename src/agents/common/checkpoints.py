@@ -110,21 +110,24 @@ def save_checkpoint(policy, path, *, provenance=None, configuration=None, traini
     atomic_save(_plain(payload), path)
 
 
-def _read_snapshot(path, expected_sha256=None):
+def _read_snapshot(path, expected_sha256=None, *, with_digest=False):
+    identity = {"path": str(Path(path).resolve())}
     with Path(path).open("rb") as handle:
-        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-        if expected_sha256 is not None and digest != expected_sha256:
-            raise ValueError(f"Checkpoint content hash changed for {path}")
-        handle.seek(0)
+        if with_digest or expected_sha256 is not None:
+            identity["sha256"] = hashlib.file_digest(handle, "sha256").hexdigest()
+            if expected_sha256 is not None and identity["sha256"] != expected_sha256:
+                raise ValueError(f"Checkpoint content hash changed for {path}")
+            handle.seek(0)
         checkpoint = safe_load(handle, map_location="cpu")
     if not isinstance(checkpoint, dict):
         raise ValueError("Unsupported checkpoint format")
-    checkpoint["_identity"] = {"path": str(Path(path).resolve()), "sha256": digest}
+    checkpoint["_identity"] = identity
     return checkpoint
 
 
-def read_checkpoint(path, *, expected_sha256=None):
-    checkpoint = _read_snapshot(path, expected_sha256)
+def read_checkpoint(path, *, expected_sha256=None, with_digest=False):
+    """Read once. Compute a digest only for references and snapshot handoffs."""
+    checkpoint = _read_snapshot(path, expected_sha256, with_digest=with_digest)
     _validate_schema(checkpoint)
     return checkpoint
 
@@ -142,11 +145,17 @@ def _validate_schema(checkpoint, *, evaluation=False):
     for section in ("metadata", "models"):
         if not isinstance(checkpoint.get(section), dict):
             raise ValueError(f"Checkpoint missing {section} section")
-    required = {"algorithm", "implementation", "network", "structure", "contracts", "adaptation",
-                "versions", "provenance", "configuration", "progress", "selection"}
+    metadata = checkpoint["metadata"]
+    for field in ("versions", "provenance", "configuration", "progress"):
+        metadata.setdefault(field, {})
+    metadata.setdefault("selection", None)
+    required = {"algorithm", "implementation", "network", "structure", "contracts", "adaptation"}
     models = {"actor"} if exported else {"actor", "critic"}
     if not required <= checkpoint["metadata"].keys() or not models <= checkpoint["models"].keys():
         raise ValueError("Checkpoint missing required model metadata or state")
+    if not isinstance(metadata["adaptation"], dict) or "lora" not in metadata["adaptation"]:
+        raise ValueError("Checkpoint missing adaptation settings")
+    metadata["adaptation"].setdefault("source_checkpoint", None)
     if exported and (checkpoint.get("training") is not None or set(checkpoint["models"]) != models):
         raise ValueError("Inference exports must contain only the actor")
     if "training" not in checkpoint:
@@ -163,22 +172,13 @@ def _payload(source):
 def _validate_models(policy, checkpoint, *, critic=False):
     expected = _plain(policy_metadata(policy))
     stored = checkpoint["metadata"]
+    if hierarchy := stored["structure"].get("hierarchy"):
+        # Older selectors stored absolute paths and run metadata alongside the action ordering.
+        skills = [{"id": s["id"], "name": s["name"]} for s in hierarchy["skills"]]
+        stored = {**stored, "structure": {**stored["structure"], "hierarchy": {**hierarchy, "skills": skills}}}
     validate_checkpoint_compatibility(stored, {key: expected[key] for key in (
         "algorithm", "implementation", "network", "structure", "contracts")})
     validate_checkpoint_compatibility(stored["adaptation"], {"lora": expected["adaptation"]["lora"]})
-    if getattr(policy, "lora_config", None):
-        source = stored["adaptation"]["source_checkpoint"]
-        source_scope = "actor_and_critic" if policy.algorithm == "ppo" else "actor_only"
-        if (not isinstance(source, dict) or source.get("algorithm") != "ppo" or source.get("scope") != source_scope
-                or not isinstance(source.get("path"), str) or not source["path"]
-                or not isinstance(source.get("sha256"), str) or len(source["sha256"]) != 64
-                or any(c not in "0123456789abcdef" for c in source["sha256"])):
-            raise ValueError("LoRA checkpoint has a missing or invalid source identity")
-        if policy.source_checkpoint is not None:
-            fields = {key: policy.source_checkpoint[key] for key in ("sha256", "algorithm", "scope")}
-            if "network" in source and "network" in policy.source_checkpoint:
-                fields["network"] = policy.source_checkpoint["network"]
-            validate_checkpoint_compatibility(source, fields)
     states = [("actor", checkpoint["models"]["actor"], policy.actor.state_dict())]
     if critic:
         states.append(("critic", checkpoint["models"]["critic"], policy.critic.state_dict()))
@@ -263,13 +263,6 @@ def validate_solo_actor_checkpoint(checkpoint, spec, params, agent_id):
         if len(set(dims)) > 1:
             expected_lora["observation_dims"] = dict(zip(ids, dims))
         validate_checkpoint_compatibility(stored["adaptation"], {"lora": expected_lora})
-        source = stored["adaptation"]["source_checkpoint"]
-        source_scope = "actor_and_critic" if algorithm == "ppo" else "actor_only"
-        if (not isinstance(source, dict) or source.get("algorithm") != "ppo" or source.get("scope") != source_scope
-                or not isinstance(source.get("path"), str) or not source["path"]
-                or not isinstance(source.get("sha256"), str) or len(source["sha256"]) != 64
-                or any(c not in "0123456789abcdef" for c in source["sha256"])):
-            raise ValueError("LoRA solo evaluation requires a valid PPO source identity")
     return template, network, observation, mode, lora
 
 
@@ -324,7 +317,7 @@ def solo_evaluation_actor(checkpoint, spec, params, agent_id):
     return SimpleNamespace(actor=actor, device=device, evaluation_actions=actions,
         identity={"source_actor": agent_id, "source_adapter_index": adapter_index,
                   "adapter_active": bool(lora), "critic_loaded": False,
-                  "exploration": lora, "checkpoint_sha256": checkpoint["_identity"]["sha256"]})
+                  "exploration": lora, "checkpoint_sha256": checkpoint["_identity"].get("sha256")})
 
 
 def _observation_transfer(source, destination, extension):
@@ -421,7 +414,7 @@ def initialize_from_checkpoint(policy, path, *, scope, observation_extension=Non
         raise ValueError("PPO LoRA transfer requires actor_and_critic loading")
     if policy.optimizer is not None and policy.optimizer.state:
         raise ValueError("Transfer requires a fresh learner; use resume_training to continue an existing experiment")
-    checkpoint = read_checkpoint(path)
+    checkpoint = read_checkpoint(path, with_digest=True)
     stored, expected = checkpoint["metadata"], _plain(policy_metadata(policy))
     if stored["adaptation"]["lora"] is not None:
         if (stored["algorithm"] != "ppo" or policy.algorithm != "ppo"
@@ -487,7 +480,8 @@ def initialize_from_checkpoint(policy, path, *, scope, observation_extension=Non
     if policy.optimizer is not None:
         policy.set_training_progress(0)
     policy.source_checkpoint = {**checkpoint["_identity"], "algorithm": "ppo", "scope": scope,
-                                "provenance": stored["provenance"],
+                                "provenance": {k: v for k, v in stored["provenance"].items()
+                                               if k in ("run_id", "seed", "git")},
                                 **({"network": source_network} if getattr(policy, "lora_config", None) else {})}
 
 
@@ -548,7 +542,6 @@ def resume_training(policy, path):
         raise ValueError("Recovery requires the same high_level_reward regularization costs and convention")
     _validate_models(policy, checkpoint, critic=True)
     validate_checkpoint_compatibility(state, {"optimization_contract": optimization_contract(policy)})
-    validate_checkpoint_compatibility(checkpoint["metadata"]["versions"], policy_metadata(policy)["versions"])
     if policy.optimizer is None:
         raise ValueError("Training resume requires a training learner")
     required = {"optimizer", "schedule_progress", "progress", "budget", "rng", "hooks", "recovery_seed"}

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from utils.artifacts import atomic_json, file_sha256, json_digest
+from utils.artifacts import atomic_json, json_digest
 
 NAMES = ("base", "acceleration", "braking", "sustained", "tight", "reversal")
 SKILLS = "ABSTR"
@@ -51,26 +51,17 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
     import torch
 
     from agents.common.checkpoints import read_checkpoint, solo_evaluation_actor
-    from application.behavioral import verify_p0
     from core.scenario import load_and_expand_scenario
     from core.task_builder import create_race_task
     from hierarchical.bank import AdapterBank
     from training.algorithms import resolve_training_params
     from training.selection import verify_selected_checkpoint
 
-    if not smoke:
-        from hierarchical.behavioral_revision import training_checker
-
-        check_revision = training_checker()
     path = root / "bank/manifest.json"
-    base = root / "P0.pt"
+    base = root / "P0/train/best.pt"
     cfg = load_and_expand_scenario(
         "configs/scenarios/ppo_behavioral_p0.yaml", overrides=[f"experiment.seed={seed}"]
     )
-    verify_p0(base, cfg)
-
-    if file_sha256(root / "P0/train/best.pt") != file_sha256(base):
-        raise ValueError("Pinned P0 differs from validation winner")
     manifest = {
         "schema": "behavioral-bank.v1",
         "seed": seed,
@@ -88,7 +79,7 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
             stage = f"L{i}" if i else "P0"
             run = root / (stage + "-extended" if stage in extended else stage) / "train"
             file = run / "best.pt" if i else base
-            cp = read_checkpoint(file)
+            cp = read_checkpoint(file, with_digest=True)
             m = cp["metadata"]
             prov = m["provenance"]
             config = m["configuration"]
@@ -96,12 +87,8 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
                 raise ValueError(f"{stage} is not a continuation")
             if prov["seed"] != seed or config["experiment"]["seed"] != seed:
                 raise ValueError(f"{name}: incorrect seed")
-            if not smoke:
-                check_revision(prov, run)
             if not i:
-                manifest.update(commit=prov["git"]["commit"], backbone=cp["_identity"]["sha256"])
-            if prov["git"]["commit"] != manifest["commit"]:
-                raise ValueError(f"{name}: incompatible source revision")
+                manifest.update(commit=(prov.get("git") or {}).get("commit"), backbone=cp["_identity"]["sha256"])
             verify_selected_checkpoint(run, {**config, "_launch": {"run_id": prov["run_id"]}})
             summary = json.loads((run / "run_summary.json").read_text())
             steps = summary["environment_steps"]
@@ -117,7 +104,6 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
                     "sha256": cp["_identity"]["sha256"],
                     "selected_steps": m["progress"]["environment_steps"],
                     "consumed_steps": steps,
-                    "configuration": prov["resolved_config_sha256"],
                 }
             )
             actor = solo_evaluation_actor(cp, task.spec, params, "car_0").actor
@@ -129,7 +115,8 @@ def prepare(root, seed, inventory, *, validate=False, smoke=False, extended=()):
         for i, actions in enumerate(expected):
             torch.testing.assert_close(bank(obs, torch.full((len(obs),), i)), actions, rtol=0, atol=0)
         if validate:
-            if manifest != load_bank(path, seed):
+            saved = load_bank(path, seed)
+            if [e["sha256"] for e in saved["skills"]] != [e["sha256"] for e in manifest["skills"]]:
                 raise ValueError("Bank membership changed")
         else:
             path.parent.mkdir(parents=True, exist_ok=True)

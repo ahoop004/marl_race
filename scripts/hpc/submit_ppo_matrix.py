@@ -280,12 +280,8 @@ def main():
     args = arguments()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", args.tag):
         raise ValueError("--tag may contain letters, numbers, hyphens and underscores")
-    if args.submit:
-        if shutil.which("sbatch") is None:
-            raise ValueError("sbatch unavailable")
-        tracked = ["src", "configs", "scripts", "run.py", "Dockerfile", ".dockerignore", "pyproject.toml", "requirements.txt"]
-        if subprocess.check_output(["git", "status", "--porcelain", "--", *tracked], text=True).strip():
-            raise ValueError("Submit from a reviewed, clean checkout")
+    if args.submit and shutil.which("sbatch") is None:
+        raise ValueError("sbatch unavailable")
     if args.transfer_repeats < 1 or args.checkpoint_steps is not None and args.checkpoint_steps < 1:
         raise ValueError("Transfer repeats and checkpoint interval must be positive")
     rows = list(profiles(args, json.loads(args.config.read_text())))

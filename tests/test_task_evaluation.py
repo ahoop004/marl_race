@@ -92,6 +92,7 @@ def test_standalone_team_evaluation_writes_summary_from_final_checkpoint_directo
     run_evaluation(scenario, args, ConsoleLogger(verbose=False), source.parent)
     report = json.loads((output / "evaluation_report.json").read_text())
     assert report["checkpoint"] == str(checkpoint)
+    assert not (output / "resolved_config.yaml").exists()
     assert report["summary"]["race_count"] == 1
     assert report["summary"]["team_result_means"] == report["summary"]["team_results_by_episode"][0]
 
@@ -140,7 +141,7 @@ def test_solo_actor_extraction_preserves_identity_and_native_deterministic_actio
             task.close()
 
         ids = ["car_0", "car_1"]
-    payload = read_checkpoint(checkpoint)
+    payload = read_checkpoint(checkpoint, with_digest=True)
     for aid in ids:
         solo = solo_scenario(config, aid)
         assert solo["environment"]["max_steps"] == 16000

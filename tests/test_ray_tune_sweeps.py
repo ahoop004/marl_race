@@ -185,10 +185,8 @@ def test_fifo_plan_concurrency_and_restore_without_resampling(tmp_path, tune, mo
     assert json.loads((root / "experiment.json").read_text())["trial_plan"] == plan
     assert restores[0]["resume_unfinished"] and restores[0]["resume_errored"]
     assert not restores[0]["restart_errored"] and "param_space" not in restores[0]
-    monkeypatch.setattr(adapter, "current_revision", lambda: "unexpected")
-    with pytest.raises(ValueError, match="Git revision"):
-        adapter.main()
-    monkeypatch.setattr(adapter, "current_revision", lambda: "revision")
+    monkeypatch.setattr(adapter, "current_revision", lambda: pytest.fail("Restore consulted Git"))
+    adapter.validate_restoration(saved, None, saved["experiment_id"], root)
     changed = deepcopy(saved["sweep"])
     changed["total_steps"] += 1
     with pytest.raises(ValueError, match="Sweep specification differs"):
@@ -286,19 +284,6 @@ def test_ranking_uses_native_best_and_handles_missing_and_nonfinite_results(tmp_
     atomic_save(payload, other / "best.pt")
     (other / "evaluation_history.jsonl").write_text(json.dumps(record) + "\n")
     assert not sweeps.ranking([{**results[2], "training_output_dir": str(other)}])["ranked_trials"]
-
-
-@pytest.mark.parametrize("status", [" M src/train.py", "?? scripts/new.py"])
-def test_revision_guard_rejects_unrecorded_source(monkeypatch, status):
-    def git(command, **kwargs):
-        if command[1] == "rev-parse":
-            return "a" * 40
-        assert command[1:4] == ["status", "--porcelain", "--untracked-files=all"]
-        return status
-
-    monkeypatch.setattr(adapter.subprocess, "check_output", git)
-    with pytest.raises(ValueError, match="Uncommitted experiment source"):
-        adapter.current_revision()
 
 
 def architecture_settings(tmp_path, tune, *, parameters=None, algorithm="ppo", fixed=(), **updates):
@@ -439,11 +424,8 @@ def test_three_adaptation_arms_share_verified_source_and_protocol(tmp_path, tune
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(adapter, "current_revision", lambda: cfg["git_sha"])
         adapter.validate_restoration(cfg, cfg["sweep"], cfg["experiment_id"], tmp_path)
-        original = manifest.read_bytes()
-        manifest.write_bytes(original + b"# changed manifest\n")
-        with pytest.raises(ValueError, match="Source manifest changed"):
-            adapter.validate_restoration(cfg, cfg["sweep"], cfg["experiment_id"], tmp_path)
-        manifest.write_bytes(original)
+        manifest.unlink()
+        adapter.validate_restoration(cfg, cfg["sweep"], cfg["experiment_id"], tmp_path)
         checkpoint = Path(records[0]["checkpoint"])
         checkpoint.write_bytes(checkpoint.read_bytes() + b"changed")
         with pytest.raises(ValueError, match="SHA-256 changed"):
@@ -580,13 +562,6 @@ def test_native_cpu_architecture_trial_checkpoint_ranking_and_recovery(tmp_path,
     with pytest.raises(ValueError, match="frozen architecture/adaptation"):
         adapter.checkpoint_payload(out / "latest.pt", altered)
     if algorithm == "mappo":
-        import subprocess
-        wrong = subprocess.run([sys.executable, str(adapter.REPO / "run.py"), "--scenario", str(out / "trial_input.yaml"),
-            "--output-dir", str(tmp_path / "wrong-source"), "--run-id", "wrong-source", "--set",
-            '++wandb.tune.source_sha256="' + "0" * 64 + '"'], cwd=adapter.REPO, text=True, capture_output=True, timeout=60)
-        assert wrong.returncode != 0
-        assert "Loaded PPO source differs from the frozen sweep SHA-256" in wrong.stderr + wrong.stdout
-        assert not (tmp_path / "wrong-source/latest.pt").exists()
         source = Path(sources[0]["checkpoint"])
         source.write_bytes(source.read_bytes() + b"changed after preflight")
         with pytest.raises(ValueError, match="SHA-256 changed"):

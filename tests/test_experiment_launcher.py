@@ -148,14 +148,29 @@ def test_scenario_budget_and_continual_conditions(tmp_path):
         assert all(c["experiment"]["total_steps"] == steps * len(c["continual"]["families"]) for c in configs.values())
 
 
-def test_freezing_recovery_completion_and_source_identity(tmp_path, monkeypatch):
+@pytest.mark.parametrize("algorithm", ["ppo", "mappo"])
+def test_source_directory_initializes_local_presets(tmp_path, algorithm):
+    source = tmp_path / "final.pt"
+    source.touch()
+    args = arguments(tmp_path / "run", scenario=f"configs/scenarios/{algorithm}.yaml",
+                     source=tmp_path, workers=2, envs_per_worker=2)
+    items, path = launch.prepare_configs(args, 8)
+    config = items["train"]
+    assert config["experiment"]["parallel_envs"] == 2
+    assert config["adaptation"]["mode"] == "full_finetune"
+    actual = (config["experiment"]["checkpoint"] if algorithm == "ppo"
+              else config["training_defaults"]["pretrained_actor_checkpoint"])
+    assert actual == path == str(source)
+
+
+def test_queue_recovery_and_completion_reuse_source_path(tmp_path, monkeypatch):
     source = tmp_path / "base.pt"
     source.write_bytes(b"immutable source fixture")
     args = arguments(tmp_path / "run", source=source, prepare_only=True)
     data = launch.prepare_manifest(args, 16)
     config = data["items"]["straight"]
-    assert data["git_commit"] and data["source"]["sha256"] == launch.sha256(source)
-    assert (args.root / "source.pt").stat().st_mode & 0o222 == 0
+    assert data["source"] == {"path": str(source)}
+    assert not (args.root / "source.pt").exists()
     assert set(data["items"]) == {"straight", "sweeper", "hairpin", "chicane", "s_curve"}
     launch.run_item(args, "straight", config, (0, 4, list(range(16))))
     out = args.root / "straight"
@@ -169,13 +184,8 @@ def test_freezing_recovery_completion_and_source_identity(tmp_path, monkeypatch)
     assert launch.prepare_manifest(args, 32) == data
     manifest = args.root / "launch_manifest.yaml"
     original_manifest = manifest.read_bytes()
-    with monkeypatch.context() as changed_code:
-        changed_code.setattr(launch, "source_code_sha256", lambda: "different training code")
-        with pytest.raises(ValueError, match="revision compatibility cannot be proven"):
-            launch.prepare_manifest(args, 32)
-        args.allow_code_change = True
-        assert launch.prepare_manifest(args, 32) == data
-        args.allow_code_change = False
+    monkeypatch.setattr(launch, "source_revision", lambda repo: pytest.fail("Recovery consulted Git"))
+    assert launch.prepare_manifest(args, 32) == data
     assert manifest.read_bytes() == original_manifest
     monkeypatch.setattr(launch, "task_identity", lambda: (0, 1, list(range(32))))
     launch.main(["--root", str(args.root), "--resume", "--prepare-only"])
@@ -204,36 +214,12 @@ def test_freezing_recovery_completion_and_source_identity(tmp_path, monkeypatch)
         assert reloaded[field] == config[field]
     launch.run_item(args, "straight", config, (0, 5, list(range(32))))
     assert len(commands) == 1  # Verified completed items never launch again.
-    snapshot = args.root / "source.pt"
-    snapshot.chmod(0o644)
-    snapshot.write_bytes(b"changed source")
-    with pytest.raises(ValueError, match="content changed"):
-        launch.prepare_manifest(args, 32)
 
 
-def test_resume_requires_frozen_manifest_and_source_hash(tmp_path):
-    args = arguments(tmp_path, resume=True)
-    args.allow_code_change = True
+def test_scheduler_resume_does_not_invent_missing_job_settings(tmp_path):
     with pytest.raises(ValueError, match="launch_manifest.yaml"):
-        launch.prepare_manifest(args, 16)
+        launch.prepare_manifest(arguments(tmp_path, resume=True), 16)
     assert not (tmp_path / "launch_manifest.yaml").exists()
-    with pytest.raises(ValueError, match="source_code_sha256"):
-        launch.validate_revision({}, allow_code_change=True)
-
-
-def test_training_source_identity_includes_uncommitted_files(tmp_path, monkeypatch):
-    (tmp_path / "src").mkdir()
-    (tmp_path / "run.py").write_text("# entry point\n")
-    source = tmp_path / "src/model.py"
-    source.write_text("# original\n")
-    monkeypatch.setattr(launch, "REPO", tmp_path)
-    original = launch.source_code_sha256()
-    source.write_text("# changed\n")
-    assert launch.source_code_sha256() != original
-    source.write_text("# original\n")
-    assert launch.source_code_sha256() == original
-    (tmp_path / "src/new.py").write_text("# untracked training code\n")
-    assert launch.source_code_sha256() != original
 
 
 def test_task_gpu_visibility_is_relative_and_preserved(family_configs, monkeypatch):
@@ -283,7 +269,7 @@ def test_cpu_preflight_checks_every_assigned_item(tmp_path, monkeypatch, capsys)
             assert f"Verified {family}: rank={rank} node=simulated-{rank} cpus=32 collectors=24x4" in output
         assert "eval_workers=1 device=cpu" in output
     manifest = yaml.safe_load((root / "launch_manifest.yaml").read_text())
-    assert manifest["source"]["sha256"] == launch.sha256(source)
+    assert manifest["source"]["path"] == str(source)
     assert preview["trial_keys"] == {n: c["_launch"]["trial_key"] for n, c in manifest["items"].items()}
     assert len(set(preview["trial_keys"].values())) == len(manifest["items"])
     assert all(config["experiment"]["episodes"] == 30000 for config in manifest["items"].values())

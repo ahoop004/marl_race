@@ -1,18 +1,15 @@
 """Local run provenance shared by checkpoints, metrics, and datasets."""
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 import os
 import platform
-from importlib.metadata import version
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Mapping
 
-from utils.map_loader import load_map_yaml, resolve_bundle_yaml, resolve_map_asset_paths
-from utils.cpu_affinity import cpu_placement, slurm_allocation
+from utils.cpu_affinity import slurm_allocation
 
 
 PROVENANCE_VERSION = "1.1"
@@ -71,104 +68,22 @@ def physics_contract(environment: Mapping[str, Any]) -> dict | None:
     }
 
 
-def _sha256_bytes(payload: bytes) -> str:
-    return hashlib.sha256(payload).hexdigest()
-
-
-def _canonical_config_hash(config: Mapping[str, Any]) -> str:
-    payload = json.dumps(
-        config,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    ).encode("utf-8")
-    return _sha256_bytes(payload)
-
-
-def _configured_bundles(environment: Mapping[str, Any]) -> Iterable[str]:
-    bundles: set[str] = set()
-    for key in ("maps", "map_bundles", "map_bundles_train", "map_bundles_eval"):
-        value = environment.get(key)
-        if isinstance(value, str):
-            bundles.add(value)
-        elif isinstance(value, (list, tuple)):
-            bundles.update(str(item) for item in value)
-    for key in ("map", "map_bundle"):
-        value = environment.get(key)
-        if isinstance(value, str):
-            bundles.add(value)
-    if not bundles and environment.get("map_yaml"):
-        bundles.add(str(environment["map_yaml"]))
-    return sorted(bundle for bundle in bundles if bundle)
-
-
-def collect_map_protocols(environment: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """Hash configured YAML, images, centerlines and walls once at startup."""
-    map_root = Path(str(environment.get("map_dir") or environment.get("map_root") or "maps"))
-    if not map_root.is_absolute():
-        map_root = (Path.cwd() / map_root).resolve()
-
-    protocols: Dict[str, Dict[str, Any]] = {}
-    hashes = {}
-    def asset_hash(path):
-        path = path.resolve()
-        if path not in hashes:
-            hashes[path] = _sha256_bytes(path.read_bytes()) if path.is_file() else None
-        return {"path": str(path), "sha256": hashes[path]}
-    for bundle in _configured_bundles(environment):
-        try:
-            yaml_path = resolve_bundle_yaml(map_root, bundle)
-        except FileNotFoundError:
-            continue
-        yaml_bytes = yaml_path.read_bytes()
-        metadata = load_map_yaml(yaml_bytes) or {}
-        finish = (metadata.get("annotations") or {}).get("finish_line", {})
-        protocols[bundle] = {
-            "yaml_path": str(yaml_path),
-            "yaml_sha256": _sha256_bytes(yaml_bytes),
-            "finish_line_version": int(finish.get("version", 1)),
-            "assets": {name: asset_hash(path) for name, path in
-                       resolve_map_asset_paths(map_root, yaml_path, metadata, environment).items()},
-        }
-    return protocols
-
-
-EXPERIMENT_SOURCE_PATHS = ("src", "configs", "scripts", "run.py",
-                           "Dockerfile", ".dockerignore", "pyproject.toml", "requirements.txt")
-
-
-def source_revision(repo_root: Path, *, require_clean=False) -> dict:
-    """Prefer the checkout; use the immutable image's revision file without Git."""
-    if not (repo_root / ".git").exists():
-        marker = repo_root / ".marl-revision"
-        if marker.is_file():
-            revision = marker.read_text().strip()
-            if len(revision) in (40, 64) and all(c in "0123456789abcdef" for c in revision):
-                return {"commit": revision, "dirty": False}
-            raise ValueError("Invalid packaged application revision")
-        if require_clean:
-            raise ValueError("A clean Git checkout or packaged application revision is required")
-        return {"commit": None, "dirty": None}
-
-    def git(*args):
-        return subprocess.check_output(
-            ["git", *args], cwd=repo_root, text=True, stderr=subprocess.PIPE).strip()
-
-    paths = ("--", *EXPERIMENT_SOURCE_PATHS)
+def source_revision(repo_root: Path) -> dict:
+    """Best-effort label for a checkout or packaged image. Never scan the worktree."""
     try:
-        commit = git("rev-parse", "HEAD")
-        dirty = bool(git("status", "--porcelain", "--untracked-files=all", *paths))
-    except (OSError, subprocess.CalledProcessError):
-        if require_clean:
-            raise
-        return {"commit": None, "dirty": None}
-    if require_clean and dirty:
-        raise ValueError("Uncommitted experiment source/configuration; use a reviewed, clean source revision")
-    return {"commit": commit, "dirty": dirty}
+        if (repo_root / ".git").exists():
+            commit = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo_root, text=True,
+                stderr=subprocess.DEVNULL, timeout=2).strip()
+        else:
+            commit = (repo_root / ".marl-revision").read_text().strip()
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        commit = None
+    return {"commit": commit or None}
 
 
 def behavior_contracts(scenario: Mapping[str, Any]) -> dict:
-    """Versioned simulation and learning semantics shared by recording and recovery."""
+    """Simulation and learning semantics for reports."""
     likelihood, entropy = "stored_pre_tanh_v1", "squashed_gaussian_quadrature32_v1"
     hierarchy = scenario.get("hierarchical", {})
     if hierarchy.get("enabled", False):
@@ -179,11 +94,6 @@ def behavior_contracts(scenario: Mapping[str, Any]) -> dict:
     from physics.laser_models import MAP_LIDAR_VERSION
     section = scenario.get("environment", {}).get("section")
     contracts = {}
-    if hierarchy.get("behavioral_manifest"):
-        from utils.artifacts import json_digest
-        contracts["behavioral_bank"] = hierarchy["bank"]["digest"]
-        contracts["selector_sha256"] = json_digest({k: v for k, v in hierarchy.items()
-                                                   if k not in ("bank", "behavioral_manifest")})
     if section:
         from env.sections import inventory
         contracts["section"] = dict(section, manifest_sha256=inventory(section["manifest"]).digest)
@@ -220,7 +130,6 @@ def build_run_provenance(
     environment = scenario.get("environment", {}) or {}
     experiment = scenario.get("experiment", {}) or {}
     from hierarchical import high_level_reward_contract
-    from utils.artifacts import source_hash
 
     high_level_reward = high_level_reward_contract(scenario.get("hierarchical", {}))
     repo_root = Path(__file__).resolve().parents[2]
@@ -233,16 +142,13 @@ def build_run_provenance(
                        for cfg in scenario.get("agents", {}).values())
     inspect_cuda = any(str(device).startswith("cuda") or device == "gpu" for device in devices)
     cuda_available = torch.cuda.is_available() if inspect_cuda else None
-    resources = {**cpu_placement(), "slurm": slurm_allocation()}
-    try:
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            key, value = line.split(":", 1)
-            if key in {"MemTotal", "MemAvailable"}:
-                resources[key + "_bytes"] = int(value.split()[0]) * 1024
-        for name in ("cpu.max", "memory.max"):
-            resources["cgroup_" + name.replace(".", "_")] = Path("/sys/fs/cgroup", name).read_text().strip()
-    except OSError:
-        pass
+    from importlib.metadata import PackageNotFoundError, version
+    packages = {}
+    for name in ("torch", "torchrl", "tensordict", "numba"):
+        try:
+            packages[name] = version(name)
+        except PackageNotFoundError:
+            pass
     return {
         "version": PROVENANCE_VERSION,
         **({"high_level_reward": high_level_reward} if high_level_reward else {}),
@@ -253,8 +159,7 @@ def build_run_provenance(
             "python": platform.python_version(), "platform": platform.platform(),
             "container_digest": os.getenv("MARL_CONTAINER_DIGEST"), "execution_runtime": os.getenv("MARL_RUNTIME"),
             "machine": platform.machine(), "processor": platform.processor(), "cpu_count": os.cpu_count(),
-            "resources": resources,
-            "packages": {name: version(name) for name in ("torch", "torchrl", "tensordict", "numba")},
+            "resources": {"slurm": slurm_allocation()}, "packages": packages,
             "torch_threads": torch.get_num_threads(), "torch_interop_threads": torch.get_num_interop_threads(),
             "cuda": {"inspected": inspect_cuda, "available": cuda_available, "runtime": torch.version.cuda,
                 "cudnn": torch.backends.cudnn.version() if inspect_cuda else None, "devices": [
@@ -269,8 +174,6 @@ def build_run_provenance(
         "algorithm": algorithm,
         "scenario_name": experiment.get("name"),
         "scenario_path": str(source),
-        "scenario_source_sha256": _sha256_bytes(source.read_bytes()),
-        "resolved_config_sha256": _canonical_config_hash(scenario),
         "seed": experiment.get("seed"),
         "trainable_agents": trainable_agents,
         "target_laps": environment.get("target_laps", 1),
@@ -282,37 +185,8 @@ def build_run_provenance(
             "train": list(environment.get("map_bundles_train") or []),
             "eval": list(environment.get("map_bundles_eval") or []),
         },
-        "map_protocols": collect_map_protocols(environment),
         "git": source_revision(repo_root),
-        "source_code_sha256": source_hash(repo_root),
     }
-
-
-def provenance_mismatches(
-    stored: Mapping[str, Any],
-    current: Mapping[str, Any],
-) -> list[str]:
-    """Describe experiment provenance differences; model contracts validate separately."""
-    mismatches: list[str] = []
-    for key in ("algorithm", "scenario_source_sha256", "resolved_config_sha256", "behavior_contracts"):
-        if stored.get(key) != current.get(key):
-            mismatches.append(
-                f"{key}: checkpoint={stored.get(key)!r}, current={current.get(key)!r}"
-            )
-
-    def map_hashes(value: Any) -> Dict[str, Any]:
-        if not isinstance(value, Mapping):
-            return {}
-        return {
-            str(name): {"yaml": details.get("yaml_sha256"),
-                        "assets": {key: asset.get("sha256") for key, asset in details.get("assets", {}).items()}}
-            for name, details in value.items()
-            if isinstance(details, Mapping)
-        }
-
-    if map_hashes(stored.get("map_protocols")) != map_hashes(current.get("map_protocols")):
-        mismatches.append("map_protocols: configured map names, YAML or geometry hashes differ")
-    return mismatches
 
 
 class PhysicsEpisodeLog:

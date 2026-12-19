@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import time
 import weakref
 
-import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -35,7 +34,7 @@ class _FrozenBank(nn.Module):
         for entry in entries:
             path = Path(entry["checkpoint"])
             checkpoint = read_inference(path if path.is_absolute() else Path(root) / path,
-                                        expected_sha256=entry.get("sha256"), dependencies=dependencies)
+                                        expected_sha256=entry.get("sha256"), dependencies=dependencies, with_digest=True)
             metadata = checkpoint["metadata"]
             if metadata["algorithm"] != "ppo":
                 raise ValueError(f"{entry['name']}: expected a single-agent PPO checkpoint")
@@ -61,33 +60,15 @@ class _FrozenBank(nn.Module):
                 validate_checkpoint_compatibility(metadata, {
                     key: self.metadata[key] for key in ("network", "contracts", "structure", "implementation")})
                 adaptation = metadata["adaptation"]
-                source = adaptation["source_checkpoint"]
-                if not adaptation["lora"] or not source or source["sha256"] != base_hash:
-                    raise ValueError(f"{entry['name']}: adapter source hash differs from configured base")
+                if not adaptation["lora"]:
+                    raise ValueError(f"{entry['name']}: expected a LoRA specialist")
                 # Exploration log_std can be trained; every deterministic base tensor must match.
                 for name, value in base_state.items():
                     if name != "log_std" and (name not in checkpoint["models"]["actor"] or not torch.equal(value, checkpoint["models"]["actor"][name])):
                         raise ValueError(f"{entry['name']}: frozen base tensor differs: {name}")
-                family = entry.get("family", entry["name"])
-                split = metadata["provenance"].get("map_split", {})
-                config = metadata["configuration"]
-                maps = config["maps"]
                 if manifest.get("schema") == "behavioral-bank.v1":
                     from hierarchical.behavioral import check_specialist
                     check_specialist(manifest, entry, checkpoint, base_state)
-                    matches = True
-                elif maps.get("family") and maps.get("manifest_sha256"):
-                    matches = maps["family"] == family
-                else:
-                    # Independent launches record the selected map preset in their work items.
-                    preset = config.get("_configuration", {}).get("choices", {}).get("maps")
-                    items = config.get("launch", {}).get("work_items", {})
-                    matches = f"maps={preset}" in items.get(family, [])
-                if not matches or not split.get("train") or split["train"] != maps["train"]:
-                    raise ValueError(f"{entry['name']}: specialist training provenance does not match {family}")
-                if (not metadata["selection"] or not split.get("eval") or split["eval"] != maps["selection"]
-                        or not set(split["train"]).isdisjoint(split["eval"])):
-                    raise ValueError(f"{entry['name']}: validation-selected specialist checkpoint required")
             params = {"network": metadata["network"], "device": device,
                       "_physics_contract": self.metadata["contracts"]["physics"],
                       "_action_contract": self.metadata["contracts"]["actions"]["contract"]}

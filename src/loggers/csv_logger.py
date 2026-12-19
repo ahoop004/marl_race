@@ -1,8 +1,4 @@
-"""CSV and JSON export logging for training runs.
-
-Provides file-based logging for post-training analysis and reproducibility.
-Compatible with v1 PlotArtifactLogger format.
-"""
+"""Buffered local training metrics and run summaries."""
 
 import csv
 import json
@@ -13,26 +9,15 @@ from typing import Dict, Any, Optional
 from datetime import datetime
 
 
+def save_detailed_config(config, directory):
+    """Keep the full human-readable scenario for detailed and debug runs."""
+    if config.get("logging", {}).get("profile") in ("detailed", "debug"):
+        from omegaconf import OmegaConf
+        OmegaConf.save(OmegaConf.create(config), directory / "resolved_config.yaml")
+
+
 class CSVLogger:
-    """Logger for exporting metrics to CSV and JSON files.
-
-    Creates files in a structured output directory:
-        outputs/{scenario}/{run_id}/
-            - race_metrics.jsonl       # MAPPO episode and agent facts
-            - update_metrics.csv       # Optimizer diagnostics
-            - episode_metrics.csv      # PPO episodes; optional MAPPO export
-            - agent_metrics.csv        # Optional detailed CSV export
-            - config_snapshot.json     # Full scenario configuration
-            - run_summary.json         # Final training summary
-
-    Example:
-        >>> logger = CSVLogger(
-        ...     output_dir="outputs/gaplock_ppo/run_001",
-        ...     scenario_config=scenario,
-        ... )
-        >>> logger.log_training_episode(episode=0, reward=1.0, info={}, metrics={})
-        >>> logger.save_summary(summary_stats)
-    """
+    """Write only the tables requested by the training log policy."""
 
     def __init__(
         self,
@@ -42,13 +27,6 @@ class CSVLogger:
         enabled: bool = True,
         append: bool = False,
     ):
-        """Initialize CSV logger.
-
-        Args:
-            output_dir: Directory to save output files
-            scenario_config: Full scenario configuration dict (saved as config_snapshot.json)
-            enabled: Enable/disable logging (default: True)
-        """
         self.output_dir = Path(output_dir)
         self.enabled = enabled
         self.append = append
@@ -245,44 +223,19 @@ class CSVLogger:
         self._last_flush = time.monotonic()
 
     def save_config_snapshot(self, config: Dict[str, Any]):
-        """Save scenario configuration snapshot to JSON.
-
-        Args:
-            config: Full scenario configuration dict
-        """
         if not self.enabled:
             return
-
-        config_file = self.output_dir / "config_snapshot.json"
-
-        # Add metadata
-        snapshot = {
-            'timestamp': datetime.now().isoformat(),
-            'provenance': self.provenance,
-            'config': config,
-        }
-
-        with open(config_file, 'w') as f:
-            json.dump(snapshot, f, indent=2)
-        from omegaconf import OmegaConf
-        OmegaConf.save(OmegaConf.create(config), self.output_dir / "resolved_config.yaml")
+        if config.get("logging", {}).get("profile") == "off":
+            return
+        snapshot = {"timestamp": datetime.now().isoformat(), "provenance": self.provenance, "config": config}
+        with (self.output_dir / "config_snapshot.json").open("w") as stream:
+            json.dump(snapshot, stream)
+        save_detailed_config(config, self.output_dir)
 
     def save_summary(self, summary: Dict[str, Any]):
-        """Save final training summary to JSON.
-
-        Args:
-            summary: Summary statistics dict
-        """
-        if not self.enabled:
-            return
-
-        summary_file = self.output_dir / "run_summary.json"
-
-        # Add timestamp
-        summary['timestamp'] = datetime.now().isoformat()
-
-        with open(summary_file, 'w') as f:
-            json.dump(summary, f, indent=2)
+        if self.enabled:
+            from utils.artifacts import atomic_json
+            atomic_json(self.output_dir / "run_summary.json", {**summary, "timestamp": datetime.now().isoformat()})
 
     def close(self):
         """Close CSV files and flush buffers."""

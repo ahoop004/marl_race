@@ -5,19 +5,14 @@ import stat
 
 import pytest
 
-from utils.artifacts import atomic_json, file_sha256, json_digest, source_hash
+from utils.artifacts import atomic_json, file_sha256, json_digest
 
 
-def test_file_and_experiment_hashes_use_the_original_bytes(tmp_path):
+def test_file_and_json_hashes_use_the_original_bytes(tmp_path):
     payload = b"\0\xffabc" * 300_000
     path = tmp_path / "run.py"
     path.write_bytes(payload)
     assert file_sha256(str(path)) == sha256(payload).hexdigest()
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src/a.py").write_bytes(b"a\n")
-    (tmp_path / "src/ignored.pt").write_bytes(b"other")
-    expected = b"run.py\0" + payload + b"\0src/a.py\0a\n\0"
-    assert source_hash(tmp_path) == sha256(expected).hexdigest()
     value = {"z": 1, "a": ["é", None, True]}
     assert json_digest(value) == sha256(b'{"a": ["\\u00e9", null, true], "z": 1}').hexdigest()
     with pytest.raises(ValueError):

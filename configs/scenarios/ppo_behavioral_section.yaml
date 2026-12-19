@@ -6,12 +6,11 @@ defaults:
 - override /execution: single_node_gpu
 - _self_
 paths:
-  pretrained_checkpoint: ${paths.output_root}/ppo-behavioral-v2/seed-${experiment.seed}/P0.pt
+  pretrained_checkpoint: ${paths.output_root}/ppo-behavioral-v2/seed-${experiment.seed}/P0/train/best.pt
 experiment:
   name: section-${environment.section.skill}-s${experiment.seed}
   extend_from: null
-  extend_sha256: null
-  require_p0_pin: true
+  section_calibration: true
   total_steps: 1228800
 algorithm:
   params:

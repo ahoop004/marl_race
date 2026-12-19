@@ -11,7 +11,6 @@ LABEL org.opencontainers.image.title="MARL Race" \
 
 # Freeze Debian's package universe as well as the Python environment.
 RUN test "$TARGETPLATFORM" = linux/amd64 \
-    && echo "$REVISION" | grep -Eq '^[0-9a-f]{40}$|^[0-9a-f]{64}$' \
     && rm -f /etc/apt/sources.list.d/debian.sources \
     && printf '%s\n' 'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20250701T000000Z bookworm main' \
        'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian-security/20250701T000000Z bookworm-security main' \

@@ -37,7 +37,6 @@ from env.spaces_builder import build_action_spaces, build_observation_spaces
 from env.state_views import (
     FrozenSnapshotMapping, build_agent_state, build_global_state, central_state_tensor,
 )
-from utils.artifacts import file_sha256
 from utils.map_loader import MapLoader
 from utils.track_preview import (
     TrackPreviewGeometry,
@@ -831,10 +830,6 @@ class RaceEnv:
         map_data: Optional[Any] = None,
     ) -> None:
         config = None if self.relative_lap else resolve_finish_line_config(self._finish_line_override, metadata)
-        try:
-            map_hash = file_sha256(self.yaml_path)[:16]
-        except OSError:
-            map_hash = None
         if config is None:
             if self._require_finish_line:
                 raise ValueError(f"Lap counting requires a finish_line annotation or override: {self.yaml_path}")
@@ -842,7 +837,6 @@ class RaceEnv:
             self._lap_tracker = None
             self._finish_crossed.fill(False)
             self.map_protocol_metadata = {
-                "map_hash": map_hash,
                 "finish_line_version": None,
             }
             return
@@ -868,7 +862,6 @@ class RaceEnv:
         )
         self._finish_crossed.fill(False)
         self.map_protocol_metadata = {
-            "map_hash": map_hash,
             "finish_line_version": int(config.get("version", 1)),
             "count_initial_crossing_as_lap": self._count_initial_crossing_as_lap,
         }

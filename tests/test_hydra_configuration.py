@@ -1,6 +1,5 @@
 """Hydra composition, frozen configurations, and current experiment contracts."""
 from copy import deepcopy
-import hashlib
 import json
 from pathlib import Path
 
@@ -25,7 +24,6 @@ def test_historical_reproduction_configuration_tasks_and_lr_horizon():
     from training.selection import create_selection_evaluator
     from loggers.metric_policy import MetricPolicy
     from application.checkpoints import validate_resume_experiment
-    from core.provenance import behavior_contracts, collect_map_protocols
     from support.ppo import agent
 
     config = load_and_expand_scenario(REPRODUCTION, overrides=["reward=solo_completion_historical"])
@@ -95,8 +93,7 @@ def test_historical_reproduction_configuration_tasks_and_lr_horizon():
     policy = MetricPolicy(config["wandb"]["logging"], config)
     assert policy.accepts("episode/environment_steps") and policy.accepts("train/approx_kl")
     assert not policy.accepts("train/last_checked_kl")
-    metadata = {"configuration": config, "provenance": {
-        "behavior_contracts": behavior_contracts(config), "map_protocols": collect_map_protocols(config["environment"])}}
+    metadata = {"configuration": config}
     for limit in (None, 16384000):
         override = "null" if limit is None else str(limit)
         resumed = load_and_expand_scenario(REPRODUCTION, overrides=[f"experiment.stop_after_steps={override}"])
@@ -146,12 +143,6 @@ def test_historical_reward_preset_is_explicit_and_only_changes_rewards():
     assert load_and_expand_scenario(PRETRAIN) == baseline
 
 
-def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-# The retired migration fingerprints belong to 8e325d0 (available through Git).
-# Current configurations intentionally include subsequent vehicle and LoRA changes.
 COMPLETION_PRESETS = [
     "configs/scenarios/mappo_2v2_completion_lora.yaml",
     "configs/scenarios/mappo_2v2_completion_pretrained.yaml",
@@ -400,14 +391,13 @@ def test_resolved_config_and_choices_are_saved_with_experiments(tmp_path):
         algorithm="mappo", trainable_agents=contracts, observation_contracts=contracts)
     logger = CSVLogger(tmp_path, config, provenance=provenance)
     logger.close()
-    snapshot = yaml.safe_load((tmp_path / "resolved_config.yaml").read_text())
-    assert snapshot == config and "${" not in (tmp_path / "resolved_config.yaml").read_text()
+    snapshot = json.loads((tmp_path / "config_snapshot.json").read_text())["config"]
+    assert snapshot == config and not (tmp_path / "resolved_config.yaml").exists()
     assert snapshot["_configuration"]["choices"]["adaptation"] == "lora"
     assert snapshot["adaptation"]["lora"]["rank"] == 2
-    assert json.loads((tmp_path / "config_snapshot.json").read_text())["config"] == config
     saved = json.loads((tmp_path / "config_snapshot.json").read_text())["provenance"]
     assert saved == provenance and config == original
-    assert saved["resolved_config_sha256"] == digest(config)
+    assert "map_protocols" not in saved and "source_code_sha256" not in saved
     assert saved["observation_contracts"] == contracts and saved["physics_contract"]["version"] == 1
     assert saved["behavior_contracts"]["vehicle_geometry_collision"] == 2
     assert saved["behavior_contracts"]["swept_collision"] == 1
@@ -415,17 +405,13 @@ def test_resolved_config_and_choices_are_saved_with_experiments(tmp_path):
     assert saved["behavior_contracts"]["resolved_simulation_state"] == "2.0"
     assert saved["behavior_contracts"]["map_lidar"] == 4
     assert saved["physics_contract"]["vehicle_params"]["model_version"] == 2
-    assert saved["seed"] == 42 and len(saved["git"]["commit"]) == 40
+    assert saved["seed"] == 42
     runtime = saved["runtime"]
     assert runtime["python"] and runtime["packages"]["tensordict"] and runtime["packages"]["torchrl"]
     assert runtime["torch_threads"] == torch.get_num_threads()
     assert runtime["cuda"]["inspected"] is False
     assert runtime["cuda"]["available"] is None
     assert runtime["cuda"]["devices"] == []
-    for details in saved["map_protocols"].values():
-        assert set(details["assets"]) == {"image", "centerline", "walls"}
-        for asset in details["assets"].values():
-            assert asset["sha256"] == hashlib.sha256(Path(asset["path"]).read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("algorithm,target,rate", [("ppo", 4096, .001), ("mappo", 2048, .0001)])
@@ -473,15 +459,26 @@ def test_serial_profiling_presets_keep_production_settings_separate(algorithm, t
     assert load_and_expand_scenario(production_path) == production
 
 
-def test_map_provenance_uses_explicit_geometry_paths(tmp_path):
-    from core.provenance import collect_map_protocols
-    config = load_and_expand_scenario(PRETRAIN)
-    centerline = tmp_path / "custom_centerline.csv"
-    centerline.write_text("custom geometry fingerprint\n")
-    config["environment"].update(centerline_csv=str(centerline), walls_autoload=False)
-    assets = collect_map_protocols(config["environment"])["circle_map"]["assets"]
-    assert assets["centerline"] == dict(path=str(centerline), sha256=hashlib.sha256(centerline.read_bytes()).hexdigest())
-    assert "walls" not in assets
+@pytest.mark.parametrize("name,learners", [("ppo", 1), ("mappo", 2)])
+def test_local_training_defaults(name, learners):
+    config = load_and_expand_scenario(f"configs/scenarios/{name}.yaml")
+    validate_experiment_scenario(config)
+    assert config["algorithm"]["name"] == name
+    assert sum(a["trainable"] for a in config["agents"].values()) == learners
+    assert config["training_defaults"]["device"] == "cpu"
+    assert config["logging"]["profile"] == "minimal"
+    assert not config["wandb"]["enabled"] and not config["evaluation"]["enabled"]
+
+
+def test_source_revision_is_optional(tmp_path, monkeypatch):
+    from core.provenance import source_revision
+
+    assert source_revision(tmp_path)["commit"] is None
+    (tmp_path / ".marl-revision").write_text("local-build")
+    assert source_revision(tmp_path)["commit"] == "local-build"
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("PATH", "")
+    assert source_revision(tmp_path)["commit"] is None
 
 
 @pytest.mark.parametrize("path", COMPLETION_PRESETS)

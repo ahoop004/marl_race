@@ -37,8 +37,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="PyTorch CPU threads for training and evaluation")
     p.add_argument("--eval", action="store_true", help="Run evaluation instead of training")
     p.add_argument("--checkpoint", type=str, default=None,
-                   help="Checkpoint file or run directory. Evaluation prefers best.pt and falls back "
-                        "to final.pt. PPO transfer from a directory requires best.pt. "
+                   help="Checkpoint file or run directory. Evaluation and transfer prefer best.pt and fall back "
+                        "to final.pt. "
                         "Overrides experiment.checkpoint in the scenario")
     p.add_argument("--resume", type=str, default=None,
                    help="Recover training from latest.pt or a run directory; restart a fresh episode")
@@ -148,6 +148,8 @@ def main() -> None:
     resume = scenario.get("checkpoint", {}).get("resume")
     if resume and (args.eval or args.checkpoint or args.pretrained_actor):
         raise ValueError("Training resume is separate from evaluation and transfer; use --resume alone")
+    if scenario["experiment"].get("extend_from") and not args.eval and (args.checkpoint or args.pretrained_actor):
+        raise ValueError("Use extend_from alone to continue a completed run without reinitializing the model")
     if args.checkpoint is None and not resume:
         final = (scenario.get("evaluation", {}).get("final_test") or {}) if args.eval_protocol == "final" else {}
         configured_checkpoint = final.get("checkpoint") or scenario["experiment"].get("checkpoint")

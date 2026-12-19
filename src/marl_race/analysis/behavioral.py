@@ -174,8 +174,8 @@ def costs(root, seed, out, frame, bank):
                 seconds = json.loads((run / "run_summary.json").read_text())["perf/elapsed_seconds"]
                 run = selected
         p = json.loads((run / "config_snapshot.json").read_text())["provenance"]
-        if p["seed"] != seed or p["git"]["commit"] != bank["commit"]:
-            raise ValueError(f"{name} costs from different seed or revision")
+        if p["seed"] != seed:
+            raise ValueError(f"{name} costs from different seed")
         summary = json.loads((run / "run_summary.json").read_text())
         costs.append(
             dict(
@@ -228,7 +228,7 @@ def costs(root, seed, out, frame, bank):
 
 def aggregate(base, seeds, protocol, *, wandb=False):
     frames = []
-    revisions = set()
+    revisions = {}
     banks = {}
     for seed in seeds:
         root = base / f"seed-{seed}"
@@ -236,14 +236,13 @@ def aggregate(base, seeds, protocol, *, wandb=False):
         bank = load_bank(root / "bank/manifest.json", seed)
         if bank["inventory"] != protocol["inventory"] or bank["smoke"] != protocol["smoke"]:
             raise ValueError("Protocol incompatible with bank")
-        revisions.add(bank["commit"])
+        revisions[seed] = bank.get("commit")
         banks[seed] = bank["digest"]
         records = []
         for group in POLICIES:
             info = json.loads((folder / f"{group}.json").read_text())
             if (
                 info["protocol"] != json_digest(protocol)
-                or info["revision"] != bank["commit"]
                 or info["bank"] != bank["digest"]
                 or info["group"] != group
                 or info["seed"] != seed
@@ -259,15 +258,15 @@ def aggregate(base, seeds, protocol, *, wandb=False):
         costs(root, seed, out, data, bank)
         atomic_json(
             out / "identity.json",
-            {"bank": bank["digest"], "revision": bank["commit"], "protocol": json_digest(protocol)},
+            {"bank": bank["digest"], "revision": bank.get("commit"), "protocol": json_digest(protocol)},
         )
         try:
             data.to_parquet(out / "episodes.parquet", index=False, compression="zstd")
         except ImportError:
             pass  # The four compact journals remain the authoritative rows.
         frames.append(data)
-    if len(revisions) != 1 or len(set(banks.values())) != len(seeds):
-        raise ValueError("Mixed revisions or duplicate replication")
+    if len(set(banks.values())) != len(seeds):
+        raise ValueError("Duplicate replication")
     if len(frames) > 1:
         out = base / ("analysis-" + "-".join(map(str, seeds)))
         report(pd.concat(frames, ignore_index=True), out)
@@ -275,7 +274,7 @@ def aggregate(base, seeds, protocol, *, wandb=False):
         out / "identity.json",
         {
             "banks": banks,
-            "revision": revisions.pop(),
+            "revisions": revisions,
             "protocol": json_digest(protocol),
             "smoke": protocol["smoke"],
         },

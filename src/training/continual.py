@@ -16,7 +16,6 @@ import torch
 from agents.common.checkpoints import capture_rng, checkpoint_sha256, restore_rng
 from core.configuration import source_path
 from core.map_selection import manifest_rows, resolve_bundle_yaml, specialist_rows, split_maps
-from core.provenance import collect_map_protocols
 from core.task_builder import create_race_task
 from training.algorithms import check_evaluation_spec
 from training.hooks import CheckpointHook, TrainingHook
@@ -196,13 +195,6 @@ class ContinualHook(TrainingHook):
         if not self.explicit_tasks and not set(self.validation.values()) <= set(scenario["maps"]["selection"]):
             raise ValueError("Routine continual evaluation must use validation maps only")
         self.composites = [f"{prefix}_{i + 1}" for i in range(len(composites))]
-        self.map_provenance = None
-        if self.explicit_tasks:
-            environment = deepcopy(scenario["environment"])
-            environment["map_bundles"] = [bundle for task in self.tasks for bundle in task["train"]]
-            environment["map_bundles_train"] = environment["map_bundles"]
-            environment["map_bundles_eval"] = list(self.validation.values())
-            self.map_provenance = collect_map_protocols(environment)
         self.index = self.stage_start = 0
         self.stage_start_counters = dict(agent_steps=0, updates=0, optimizer_steps=0)
         self.stages, self.evaluations, self.curves = [], [], []
@@ -245,15 +237,12 @@ class ContinualHook(TrainingHook):
                     evaluations=self.evaluations, curves=self.curves, elapsed_seconds=self.wall_seconds(),
                     update_seconds=self.update_seconds, collection_seconds=self.collection_seconds,
                     task_protocol=self.tasks, validation_protocol=self.validation,
-                    **({"task_map_provenance": self.map_provenance,
-                        "pending_evaluations": self.pending_evaluations,
+                    **({"pending_evaluations": self.pending_evaluations,
                         "stage_start_counters": self.stage_start_counters} if self.explicit_tasks else {}))
 
     def load_state_dict(self, state):
         if state["task_protocol"] != self.tasks or state["validation_protocol"] != self.validation:
             raise ValueError("Continual map protocol changed since the recovery checkpoint")
-        if self.explicit_tasks and state.get("task_map_provenance") != self.map_provenance:
-            raise ValueError("Continual task map assets changed since the recovery checkpoint")
         self.index, self.stage_start = state["task_index"], state["stage_start_steps"]
         self.stages, self.evaluations, self.curves = (
             deepcopy(state["completed_stages"]), deepcopy(state["evaluations"]), deepcopy(state["curves"]))

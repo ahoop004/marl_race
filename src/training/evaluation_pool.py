@@ -38,7 +38,7 @@ def configure_cpu():
 
 
 def load_policy(agent, checkpoint):
-    snapshot = read_inference(checkpoint)
+    snapshot = read_inference(checkpoint, with_digest=True)
     agent.load_for_evaluation(snapshot)
     return snapshot["_identity"]["sha256"], snapshot["metadata"]["progress"]["updates"]
 

@@ -202,9 +202,9 @@ def evaluation_workers(config):
         hierarchy = config.get("hierarchical", {})
         if hierarchy.get("enabled"):
             skills = hierarchy.get("bank", {}).get("skills", [])
-            if (not skills or any(not s.get("sha256") for s in skills)
+            if (not skills or any(not s.get("checkpoint") for s in skills)
                     or hierarchy.get("selector", {}).get("type", "learned") != "learned"):
-                raise ValueError("Parallel hierarchical selection needs a learned policy and a pinned bank")
+                raise ValueError("Parallel hierarchical selection needs a learned policy and skill checkpoints")
         if (not exp.get("async_evaluation") or exp.get("async_evaluation_device", "cpu") != "cpu"
                 or exp.get("distributed")
                 or config.get("diagnostics", {}).get("evaluation_traces")

@@ -16,8 +16,7 @@ mkdir -p "$OUT"
 
 trap 'echo "FAILED near line $LINENO; see $OUT and ddp-${SLURM_JOB_ID}.log" >&2' ERR
 
-echo "Git commit: $(git rev-parse --short HEAD)"
-git status --short
+echo "Git commit: $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 echo "Results: $OUT"
 
 run_ddp() {

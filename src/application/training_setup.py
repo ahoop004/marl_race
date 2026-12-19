@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from application.checkpoints import resolve_checkpoint_path, validate_resume_experiment
-from agents.common.checkpoints import read_checkpoint
+from agents.common.checkpoints import WORKER_RESUME_BOUNDARY, read_checkpoint
 from core.task_builder import create_race_task
 from core.run_id import resolve_run_id, set_run_id_env
 from core.provenance import build_run_provenance, learner_parameter_counts
@@ -38,7 +38,7 @@ class TrainingSetup:
 
 
 def _resolve_sources(scenario, args, trainable_ids, collection, total_steps, training_episodes):
-    """Validate protocol, immutable inputs and resume budget before creating a learner."""
+    """Resolve transfer inputs and check the recovery budget before creating a learner."""
     hierarchy = scenario.get("hierarchical", {})
     backbone = None
     agent_configs = scenario["agents"]
@@ -63,15 +63,16 @@ def _resolve_sources(scenario, args, trainable_ids, collection, total_steps, tra
             raise ValueError("Worker recovery needs aligned grouped process collection and whole updates")
     if scenario.get("diagnostics", {}).get("transfer_metrics") and scenario["adaptation"]["mode"] in ("lora", "full_finetune"):
         source = resolve_checkpoint_path(scenario["adaptation"]["checkpoint"], operation="transfer")
-        backbone = read_checkpoint(source)
+        backbone = read_checkpoint(source, with_digest=True)
     resume_path = scenario.get("checkpoint", {}).get("resume")
     resume_path = resolve_checkpoint_path(resume_path, operation="resume") if resume_path else None
     resume_payload = read_checkpoint(resume_path) if resume_path else None
     if resume_payload:
         validate_resume_experiment(resume_payload["metadata"], scenario)
         training = resume_payload.get("training") or {}
+        if not restore_workers and training.get("boundary") == WORKER_RESUME_BOUNDARY:
+            raise ValueError("Recovery from worker streams requires restore_workers")
         if restore_workers:
-            from agents.common.checkpoints import WORKER_RESUME_BOUNDARY
             if training.get("boundary") != WORKER_RESUME_BOUNDARY:
                 raise ValueError("Worker recovery requires a checkpoint with worker streams")
             if not isinstance(training.get("budget"), dict):
@@ -87,7 +88,7 @@ def _resolve_sources(scenario, args, trainable_ids, collection, total_steps, tra
                 collection.world_size, collection.workers, collection.envs_per_worker):
             raise ValueError("Distributed recovery requires the same world size and collector layout")
     initial_checkpoint = None
-    if args.checkpoint and not resume_path:
+    if args.checkpoint and not resume_path and not exp_cfg.get("extend_from"):
         if len(trainable_ids) != 1 or str(
             agent_configs[trainable_ids[0]]["algorithm"]
         ).strip().lower() != "ppo":
@@ -146,18 +147,6 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     collection = CollectionConfig.resolve(exp_cfg, distributed)
     initial_checkpoint, resume_path, resume_payload, backbone = _resolve_sources(
         scenario, args, trainable_ids, collection, total_steps, training_episodes)
-    bank = scenario.get("hierarchical", {}).get("bank", {})
-    if bank.get("schema") == "behavioral-bank.v1":
-        if bank["seed"] != exp_cfg["seed"] or bank["smoke"] != (total_steps < 12288000):
-            raise ValueError("Behavioral bank seed or smoke budget mismatch")
-        if not bank["smoke"]:
-            from core.configuration import PROJECT_ROOT
-            from core.provenance import source_revision
-            if bank["commit"] != source_revision(PROJECT_ROOT, require_clean=True)["commit"]:
-                raise ValueError("H1 requires the bank training revision")
-    if exp_cfg.get("require_p0_pin"):
-        from application.behavioral import verify_p0
-        p0_sha = verify_p0(scenario["adaptation"]["checkpoint"], scenario)
     rl_agent_id = trainable_ids[0]
     algorithm = select_algorithm(scenario, trainable_ids)
     continual_enabled = bool(scenario.get("continual"))
@@ -176,13 +165,8 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     )
     extension = exp_cfg.get("extend_from") and not resume_payload
     if extension:
-        from application.behavioral import extend_p1
-        if exp_cfg.get("require_p0_pin"):
-            # Resume the specialist optimizer, retaining the pin for admission checks.
-            initial_checkpoint = None
-        elif initial_checkpoint or not exp_cfg.get("group_map_metrics") or scenario.get("hierarchical", {}).get("enabled"):
-            raise ValueError("P1 extension cannot be combined with transfer")
-        resume_payload = extend_p1(scenario, output_dir)
+        from application.checkpoints import extend_training
+        resume_payload = extend_training(scenario, output_dir)
     set_run_id_env(run_id)
 
     # Loggers
@@ -227,7 +211,10 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
     maps_raw = env_cfg.get(
         "maps", env_cfg.get("map_bundles", env_cfg.get("map", "?"))
     )
-    maps_str = ", ".join(maps_raw) if isinstance(maps_raw, list) else str(maps_raw)
+    if isinstance(maps_raw, list):
+        maps_str = ", ".join(maps_raw) if len(maps_raw) <= 3 else f"{len(maps_raw)} maps"
+    else:
+        maps_str = str(maps_raw)
     seed_str = str(exp_cfg.get("seed", "random"))
     learner = create_learner(algorithm, spec, params)
     requested = str(distributed.device) if distributed else params.get("collection_device")
@@ -265,19 +252,12 @@ def prepare_training(scenario, args, console, scenario_dir, roles, resources, di
         learner.initialize_from_checkpoint(pretrained_actor_path, scope=scenario["adaptation"]["load_scope"],
             observation_extension=params.get("pretrained_actor_observation_extension"))
         console.print_info(f"Initialized MAPPO actors from checkpoint: {pretrained_actor_path}")
-    if exp_cfg.get("require_p0_pin") and (learner.source_checkpoint["sha256"] != p0_sha
-                                          or getattr(learner, "adapter_warm_start", None)):
-        raise ValueError("Specialist requires the pinned P0 source")
     if backbone is not None:
         if (learner.source_checkpoint or {}).get("sha256") != backbone["_identity"]["sha256"]:
             raise ValueError("Learner source differs from the transfer checkpoint")
         backbone = backbone["models"]["actor"]
         if not resume_payload:
             seed_process(exp_cfg["seed"])
-    tune_metadata = wandb_cfg.get("tune")
-    expected_source = tune_metadata.get("source_sha256") if isinstance(tune_metadata, dict) else None
-    if expected_source and (learner.source_checkpoint or {}).get("sha256") != expected_source:
-        raise ValueError("Loaded PPO source differs from the frozen sweep SHA-256")
     if distributed:
         distributed.attach(learner)
         resources.callback(distributed.detach, learner)

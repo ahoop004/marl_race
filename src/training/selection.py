@@ -50,7 +50,7 @@ def create_selection_evaluator(algorithm, scenario, scenario_dir, training_spec,
 
 
 def verify_selected_checkpoint(output, config):
-    from agents.common.checkpoints import checkpoint_sha256, read_checkpoint
+    from agents.common.checkpoints import read_checkpoint
 
     best = read_checkpoint(output / "best.pt")
     metadata = best["metadata"]
@@ -77,9 +77,8 @@ def verify_selected_checkpoint(output, config):
         raise ValueError("best.pt was not selected exclusively on the validation maps")
     if config["adaptation"]["mode"] == "lora":
         adaptation = metadata["adaptation"]
-        if (adaptation["method"] != "lora" or adaptation["lora"]["rank"] != config["adaptation"]["lora"]["rank"]
-                or adaptation["source_checkpoint"]["sha256"] != checkpoint_sha256(config["adaptation"]["checkpoint"])):
-            raise ValueError("best.pt has the wrong LoRA configuration or pretrained source")
+        if adaptation["method"] != "lora" or adaptation["lora"]["rank"] != config["adaptation"]["lora"]["rank"]:
+            raise ValueError("best.pt has the wrong LoRA configuration")
     with (output / "evaluation_history.jsonl").open(encoding="utf-8") as stream:
         records = [json.loads(line) for line in stream]
     winner = next((row for row in reversed(records) if row["is_best"]), None)
@@ -111,7 +110,7 @@ def _evaluate_and_save(algorithm, scenario, scenario_dir, spec, params, checkpoi
     try:
         policy = create_learner(algorithm, spec, params, training=False)
         loading = time.perf_counter()
-        snapshot = read_checkpoint(checkpoint)
+        snapshot = read_checkpoint(checkpoint, with_digest=True)
         policy.load_for_evaluation(snapshot)
         if getattr(evaluator, "trace_context", None):
             evaluator.trace_context.setdefault("output", checkpoint.parent.parent)

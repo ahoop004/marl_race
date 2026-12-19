@@ -1,45 +1,33 @@
-"""Immutable PPO source records shared by sweep preflight and remote trial starts.
+"""PPO source records shared by sweep preflight and remote trial starts.
 
 Print a manifest from a real, natively selected PPO checkpoint with:
   PYTHONPATH=src python3 scripts/ray_tune_sources.py CHECKPOINT --network mlp_base --pretraining-seed 42
 Paths in manifests are relative to the manifest file; exported paths are absolute.
 """
 from pathlib import Path
-import re
 
 import yaml
 
-from utils.artifacts import file_sha256, json_digest as fingerprint
+from utils.artifacts import file_sha256
 
 NETWORKS = {"mlp_small", "mlp", "mlp_base", "mlp_wide", "mlp_deep", "resmlp_base", "cnn1d_base", "rescnn1d_base"}
 ADAPTATIONS = {"scratch", "full_finetune", "lora"}
 
 
 def source_record(path, network, pretraining_seed):
-    """Derive identity from bytes and native PPO selection, never MAPPO results."""
+    """Identify a PPO source. The native learner checks the model against its task."""
     from agents.common.checkpoints import read_checkpoint
+    from application.checkpoints import resolve_checkpoint_path
     if not isinstance(network, str) or network not in NETWORKS:
         raise ValueError(f"Unknown network preset: {network}")
     if type(pretraining_seed) is not int or not 0 <= pretraining_seed < 2**32:
         raise ValueError("pretraining_seed must be an integer in the NumPy seed range")
-    payload = read_checkpoint(path)
+    payload = read_checkpoint(resolve_checkpoint_path(path, operation="transfer"), with_digest=True)
     meta = payload["metadata"]
     if meta["algorithm"] != "ppo" or meta["adaptation"]["lora"] is not None:
         raise ValueError("Source must be a complete PPO checkpoint")
-    config = meta["configuration"]
-    if config.get("experiment", {}).get("seed") != pretraining_seed:
-        raise ValueError("Source pretraining seed differs from checkpoint configuration")
-    selected = meta["selection"]
-    if (not isinstance(selected, dict) or selected.get("selection_strategy") != "completion_progress"
-            or selected.get("evaluation_protocol", {}).get("name") != "selection" or not selected.get("is_best")):
-        raise ValueError("Source requires a native PPO selection identity (use selected best.pt, never final-test results)")
-    recorded = config.get("wandb", {}).get("tune", {}).get("network_preset")
-    if recorded is not None and recorded != network:
-        raise ValueError("Source network preset differs from checkpoint provenance")
     return {"network": network, "pretraining_seed": pretraining_seed,
-            "checkpoint": payload["_identity"]["path"], "sha256": payload["_identity"]["sha256"],
-            "source_git": (meta["provenance"].get("git") or {}).get("commit"),
-            "architecture_sha256": fingerprint(meta["network"]), "selection_sha256": fingerprint(selected)}
+            "checkpoint": payload["_identity"]["path"], "sha256": payload["_identity"]["sha256"]}
 
 
 def read_sources(path):
@@ -53,23 +41,21 @@ def read_sources(path):
     if not isinstance(value["sources"], list):
         raise ValueError("Source manifest sources must be a list")
     records = {}
-    fields = {"network", "pretraining_seed", "checkpoint", "sha256", "source_git", "architecture_sha256", "selection_sha256"}
+    fields = {"network", "pretraining_seed", "checkpoint"}
     for record in value["sources"]:
-        if not isinstance(record, dict) or set(record) != fields:
+        if not isinstance(record, dict) or not fields <= record.keys():
             raise ValueError(f"Source record requires {sorted(fields)}; generate records with scripts/ray_tune_sources.py")
         key = (record["network"], record["pretraining_seed"])
         if (not isinstance(record["network"], str) or record["network"] not in NETWORKS or type(record["pretraining_seed"]) is not int
                 or not 0 <= record["pretraining_seed"] < 2**32 or key in records):
             raise ValueError(f"Invalid or duplicate source key: {key}")
-        for field in ("sha256", "architecture_sha256", "selection_sha256"):
-            if not isinstance(record[field], str) or not re.fullmatch("[0-9a-f]{64}", record[field]):
-                raise ValueError(f"Source {key} needs a real {field}")
         if not isinstance(record["checkpoint"], str) or not record["checkpoint"].strip():
             raise ValueError(f"Source {key} needs an existing checkpoint path")
-        if record["source_git"] is not None and not isinstance(record["source_git"], str):
-            raise ValueError(f"Source {key} source_git must be a Git revision or null")
-        resolved = Path(record["checkpoint"]).expanduser()
-        record = {**record, "checkpoint": str((manifest.parent / resolved).resolve())}
+        resolved = (manifest.parent / Path(record["checkpoint"]).expanduser()).resolve()
+        if resolved.is_dir() or not record.get("sha256"):
+            record = source_record(resolved, *key)
+        else:
+            record = {**record, "checkpoint": str(resolved)}
         records[key] = record
     return records
 
@@ -80,9 +66,6 @@ def verify_source(record):
         raise ValueError(f"Missing PPO source: {path}")
     if file_sha256(path) != record["sha256"]:
         raise ValueError(f"PPO source SHA-256 changed: {path}")
-    actual = source_record(path, record["network"], record["pretraining_seed"])
-    if actual != record:
-        raise ValueError(f"PPO source metadata/selection differs from manifest: {path}")
 
 
 def inspect_model(config, source=None, *, benchmark_source=None):
@@ -104,19 +87,13 @@ def inspect_model(config, source=None, *, benchmark_source=None):
         params.update(device="cpu", compile_networks=False)
         with torch.random.fork_rng(devices=[]):
             learner = create_learner(algorithm, task.spec, params, training=False)
-            if source:
-                verify_source(source)
-                if config["adaptation"]["observation_extension"] != "frenet_neighbors":
-                    raise ValueError("MAPPO sweep transfer requires explicit frenet_neighbors extension")
-                learner.initialize_from_checkpoint(source["checkpoint"], scope=config["adaptation"]["load_scope"],
+            if source and config["adaptation"]["observation_extension"] != "frenet_neighbors":
+                raise ValueError("MAPPO sweep transfer requires explicit frenet_neighbors extension")
+            if origin := source or benchmark_source:
+                learner.initialize_from_checkpoint(origin["checkpoint"], scope=config["adaptation"]["load_scope"],
                     observation_extension=config["adaptation"]["observation_extension"])
-                if learner.source_checkpoint["sha256"] != source["sha256"]:
+                if learner.source_checkpoint["sha256"] != origin["sha256"]:
                     raise ValueError("Loaded PPO source SHA-256 changed during validation")
-            if benchmark_source:
-                learner.initialize_from_checkpoint(benchmark_source["checkpoint"], scope=config["adaptation"]["load_scope"],
-                    observation_extension=config["adaptation"]["observation_extension"])
-                if learner.source_checkpoint["sha256"] != benchmark_source["sha256"]:
-                    raise ValueError("Loaded benchmark checkpoint SHA-256 changed during validation")
             if getattr(task, "hierarchical", False):
                 learner.frozen_bank_accounting = task.bank.accounting()
             counts = learner_parameter_counts(learner)

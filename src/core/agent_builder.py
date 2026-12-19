@@ -1,7 +1,7 @@
 """Build trainable-agent lists and fixed controllers from scenario config."""
 from __future__ import annotations
 
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Mapping
 
 from core.agent_roles import resolve_agent_roles
 

@@ -86,13 +86,9 @@ def test_ppo_lora_evaluation_and_actor_only_extraction_roundtrip(tmp_path):
     np.testing.assert_array_equal(extracted.evaluation_actions(["policy"], {"policy": observation})["policy"],
                                   learner.predict(observation))
     assert extracted.identity["adapter_active"] and not extracted.identity["critic_loaded"]
-    bad = deepcopy(checkpoint)
-    bad["metadata"]["adaptation"]["source_checkpoint"]["scope"] = "actor_only"
-    with pytest.raises(ValueError, match="source identity"):
-        restored.load_for_evaluation(bad)
-    with pytest.raises(ValueError, match="source identity"):
-        solo_evaluation_actor(bad, spec, {"network": learner.network_config, "device": "cpu",
-            "_action_contract": learner.action_contract, "_physics_contract": learner.physics_contract}, "policy")
+    del checkpoint["metadata"]["adaptation"]["source_checkpoint"]
+    restored.load_for_evaluation(checkpoint)
+    np.testing.assert_array_equal(restored.predict(observation), learner.predict(observation))
 
 
 @pytest.mark.slow
@@ -189,7 +185,7 @@ def test_ppo_lora_warm_start_preserves_actor_critic_and_base_provenance(tmp_path
             torch.testing.assert_close(new.state_dict()[key], value, rtol=0, atol=0)
     assert not resumed.optimizer.state
     assert resumed.source_checkpoint["sha256"] == trained.source_checkpoint["sha256"]
-    assert resumed.adapter_warm_start == read_checkpoint(path)["_identity"]
+    assert resumed.adapter_warm_start == read_checkpoint(path, with_digest=True)["_identity"]
     assert all(not p.requires_grad for p in resumed.actor.net.parameters())
     saved = tmp_path / "continued.pt"
     resumed.save_checkpoint(saved, provenance={"adapter_warm_start": resumed.adapter_warm_start})

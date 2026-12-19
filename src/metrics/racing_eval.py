@@ -426,6 +426,7 @@ def aggregate_eval_episodes(
     focal_agent_id: Optional[str] = None,
     opponent_agent_id: Optional[str] = None,
     timestep: Optional[float] = None,
+    include_rewards: bool = True,
 ) -> Dict[str, Any]:
     total = len(episodes)
     if total == 0:
@@ -443,21 +444,22 @@ def aggregate_eval_episodes(
     }
 
     all_agent_ids = list(episodes[0].agents)
-    summary["per_agent_rewards_mean"] = {
-        aid: _mean(ep.agents[aid].reward_total for ep in episodes if aid in ep.agents)
-        for aid in all_agent_ids
-    }
-    summary["per_agent_individual_rewards_mean"] = {
-        aid: _mean(
-            ep.agents[aid].individual_reward_total
-            for ep in episodes
-            if aid in ep.agents
+    if include_rewards:
+        summary["per_agent_rewards_mean"] = {
+            aid: _mean(ep.agents[aid].reward_total for ep in episodes if aid in ep.agents)
+            for aid in all_agent_ids
+        }
+        summary["per_agent_individual_rewards_mean"] = {
+            aid: _mean(
+                ep.agents[aid].individual_reward_total
+                for ep in episodes
+                if aid in ep.agents
+            )
+            for aid in all_agent_ids
+        }
+        summary["per_agent_reward_components_mean"] = _aggregate_reward_components(
+            episodes, all_agent_ids
         )
-        for aid in all_agent_ids
-    }
-    summary["per_agent_reward_components_mean"] = _aggregate_reward_components(
-        episodes, all_agent_ids
-    )
     summary["per_agent_outcomes"] = {
         aid: dict(Counter(ep.agents[aid].outcome for ep in episodes if aid in ep.agents))
         for aid in all_agent_ids
@@ -474,11 +476,12 @@ def aggregate_eval_episodes(
         for aid in all_agent_ids
     }
 
-    trainable_rewards = [
-        sum(ep.agents[aid].reward_total for aid in trainable_ids if aid in ep.agents)
-        for ep in episodes
-    ]
-    summary["mean_episode_reward"] = _mean(trainable_rewards)
+    if include_rewards:
+        trainable_rewards = [
+            sum(ep.agents[aid].reward_total for aid in trainable_ids if aid in ep.agents)
+            for ep in episodes
+        ]
+        summary["mean_episode_reward"] = _mean(trainable_rewards)
     summary["completion_rate"] = _rate(
         any(ep.agents[aid].completed for aid in trainable_ids if aid in ep.agents)
         for ep in episodes

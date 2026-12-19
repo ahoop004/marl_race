@@ -30,7 +30,7 @@ def test_protocol(configs):
         assert s["agents"]["car_0"]["reward"] == configs[0]["reward"]
         assert s["evaluation"]["episodes"] == (80 if i else 20)
         assert s["environment"]["terminate_on_collision"] and s["environment"]["track_limits"]["terminate"]
-    assert len({s["continual"]["fingerprint"] for s in configs[2:]}) == 1
+    assert all(s["continual"]["tasks"] == configs[2]["continual"]["tasks"] for s in configs[3:])
     maps = configs[1]["maps"]
     train = set(maps["train"])
     assert train == {r["bundle"] for r in configs[2]["continual"]["tasks"]}

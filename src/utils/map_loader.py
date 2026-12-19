@@ -57,7 +57,7 @@ def relative_yaml_name(map_dir: Path, yaml_path: Path) -> str:
 
 
 def resolve_map_asset_paths(map_dir: Path, yaml_path: Path, metadata: Dict, env_cfg: Dict) -> Dict[str, Path]:
-    """Resolve the same image/geometry assets for loading and provenance."""
+    """Resolve the same image/geometry assets for loading and launch preflight."""
     image = metadata.get("image")
     fallback = env_cfg.get("map_image")
     paths = {"image": ((yaml_path.parent / image).expanduser().resolve() if image else

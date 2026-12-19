@@ -8,7 +8,6 @@ import torch
 from agents.common.checkpoints import read_checkpoint
 from application.checkpoints import validate_resume_experiment
 from core.configuration import PROJECT_ROOT
-from core.provenance import behavior_contracts, collect_map_protocols
 from core.scenario import load_and_expand_scenario
 from core.task_builder import create_race_task
 from loggers.metric_policy import MetricPolicy
@@ -70,8 +69,7 @@ def test_small_sequence_recovery_and_collector_overshoot(tmp_path, condition):
             learner.initialize_from_checkpoint(tmp_path / 'source.pt', scope='actor_and_critic')
         else:
             state, _ = learner.resume_training(resume)
-        checkpoint = CheckpointHook(learner, output, configuration=config, save_every_updates=1,
-            provenance={'version': '2.0', 'behavior_contracts': behavior_contracts(config), 'map_protocols': collect_map_protocols(config['environment'])})
+        checkpoint = CheckpointHook(learner, output, configuration=config, save_every_updates=1)
         continual = ContinualHook(config, PROJECT_ROOT / 'configs' / 'scenarios', task.spec, params, output)
         capture = Capture()
         training = create_trainer('ppo', task, learner, hooks=[continual, checkpoint, capture],
