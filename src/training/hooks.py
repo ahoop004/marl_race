@@ -154,6 +154,8 @@ class EvaluationCheckpointHook(_CheckpointWriter):
         self._console = console
         self._wandb = wandb_logger
         self._best_score: Optional[tuple[float, ...]] = None
+        self._stop = (self._configuration.get("evaluation") or {}).get("early_stopping", {})
+        self._durations = deque(maxlen=self._stop.get("window", 3))
         self._history_path = self._dir / "evaluation_history.jsonl"
         self._evaluation_count = 0
         self._blocked = 0.0
@@ -203,8 +205,30 @@ class EvaluationCheckpointHook(_CheckpointWriter):
             self._start_evaluation()
         elif state.get("pending_evaluations"):
             raise ValueError("Resume with asynchronous evaluation enabled to finish pending checkpoints")
+        # Replay the small journal, including evaluations committed after latest.pt.
+        if self._stop.get("enabled") and self._history_path.exists():
+            with self._history_path.open() as stream:
+                for line in stream:
+                    self._check_plateau(json.loads(line))
         if self._evaluate_every_steps is not None:
             self._next_evaluation_step = (self._environment_steps // self._evaluate_every_steps + 1) * self._evaluate_every_steps
+
+    def _check_plateau(self, record):
+        cfg = self._stop
+        if not cfg.get("enabled") or self._selection_strategy != "handoff":
+            return
+        duration = record.get("successful_traversal_time_s")
+        if (not record["handoff_success_rate"] >= cfg["success_threshold"]
+                or duration is None or not np.isfinite(duration) or duration <= 0):
+            self._durations.clear()
+            return
+        self._durations.append(duration)
+        maximum = self._configuration["experiment"]["total_steps"]
+        if (len(self._durations) == self._durations.maxlen
+                and record["environment_steps"] >= maximum * cfg["min_fraction"]
+                and self._environment_steps < maximum
+                and min(self._durations) > self._durations[0] * (1 - cfg["min_improvement"])):
+            self._trainer.early_stopping_reason = "handoff_plateau"
 
     def _restore_evaluation_outputs(self):
         # The journal commits results before best.pt or CSV can be published.
@@ -473,6 +497,7 @@ class EvaluationCheckpointHook(_CheckpointWriter):
             if self._background is not None:
                 stream.flush()
                 os.fsync(stream.fileno())
+        self._check_plateau(record)
         if is_best:
             self._best_score = score
             if self._background is None:

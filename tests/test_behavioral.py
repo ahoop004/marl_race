@@ -1,4 +1,4 @@
-"""Behavioral v3 controls, spawn-relative laps and matched selection panels."""
+"""Behavioral v4 controls, spawn-relative laps and matched selection panels."""
 
 from collections import Counter
 from types import SimpleNamespace
@@ -24,31 +24,28 @@ def scenario(name, *overrides):
 
 
 def test_behavioral_run_defaults(monkeypatch):
-    monkeypatch.setattr("hierarchical.behavioral.load_bank", lambda path, seed: {"skills": []})
-    for name in ("p0", "p1", "p2", "p3", "section", "h1"):
+    monkeypatch.setattr("hierarchical.behavioral.load_bank", lambda path, seed: {"skills": [], "h1_steps": 1597440})
+    for name in ("p0", "p1", "p2", "section", "h1"):
         cfg = scenario(name, "experiment.seed=43")
-        assert cfg["wandb"]["project"] == "marl-behavioral-v3"
-        assert cfg["wandb"]["group"] == cfg["launch"]["wandb_group"] == "ppo-behavioral-v3"
-        assert cfg["paths"]["output_root"].endswith("/outputs/ppo-behavioral-v3")
+        assert cfg["wandb"]["project"] == "marl-behavioral-v4"
+        assert cfg["wandb"]["group"] == cfg["launch"]["wandb_group"] == "ppo-behavioral-v4"
+        assert cfg["paths"]["output_root"].endswith("/outputs/ppo-behavioral-v4")
         root = f"{cfg['paths']['output_root']}/seed-43"
-        assert not cfg["checkpoint"]["milestones"]
-        if name in ("p2", "p3", "h1"):
-            assert cfg["experiment"]["total_steps"] == 12288000
+        assert cfg["checkpoint"]["milestones"] == ([1843200] if name in ("p0", "p1") else [])
+        if name in ("p2", "h1"):
+            assert cfg["experiment"]["total_steps"] == (1597440 if name == "h1" else 6144000)
             assert [len(cfg["maps"][k]) for k in ("train", "selection", "final_test")] == [32, 12, 12]
             assert resolve_evaluation_protocol(cfg, "selection")["map_bundles"] == cfg["maps"]["selection"]
             assert resolve_evaluation_protocol(cfg, "final")["episodes"] == 36
-        if name == "p3":
-            assert cfg["adaptation"]["mode"] == "full_finetune"
-            assert cfg["experiment"]["checkpoint"] == f"{root}/P1/train/best.pt"
         if name == "section":
-            assert cfg["paths"]["pretrained_checkpoint"] == f"{root}/P0/train/best.pt"
+            assert cfg["paths"]["pretrained_checkpoint"] == f"{root}/P0/train/step_1843200.pt"
         if name == "h1":
             h = cfg["hierarchical"]
             assert h["behavioral_manifest"] == f"{root}/bank-P0/manifest.json"
             assert (h["gamma"], h["interval"], h["rollout_ll_steps"]) == (0.9995, 5, 61440)
             assert cfg["training_defaults"]["minibatches"] == 12
     cfg = scenario("section", "experiment.seed=44", "experiment.backbone=P1")
-    assert cfg["experiment"]["checkpoint"].endswith("/seed-44/P1/train/best.pt")
+    assert cfg["experiment"]["checkpoint"].endswith("/seed-44/P1/train/step_1843200.pt")
     cfg = scenario("h1", "experiment.seed=44", "experiment.backbone=P1")
     assert cfg["hierarchical"]["behavioral_manifest"].endswith("/seed-44/bank-P1/manifest.json")
 
@@ -89,7 +86,7 @@ def test_matched_profiles():
         ) == (24, 192, 30)
         assert layout.effective_frames(params["frames_per_batch"]) == 6144
         assert params["n_steps"] == 61440 == 60 * params["batch_size"]
-        assert exp["total_steps"] == (100 if i == 1 else 50) * 61440
+        assert exp["total_steps"] == [100, 100, 10, 10, 4, 14, 6][i] * 61440
         assert cfg["evaluation"]["every_steps"] % 61440 == 0
 
 
@@ -309,3 +306,142 @@ def test_behavioral_preview_geometry_and_contract():
         assert features["preview_distance_m"] == 10 and features["sample_spacing_m"] == 0.5
     finally:
         task.close()
+
+
+def test_behavioral_handoff_plateau(tmp_path):
+    from training.hooks import EvaluationCheckpointHook
+
+    cfg = scenario("section")
+    cadence = cfg["evaluation"]["every_steps"]
+    assert cadence == 61440
+    trainer = SimpleNamespace(early_stopping_reason=None)
+
+    def make_hook():
+        hook = EvaluationCheckpointHook(None, tmp_path, None, 1, configuration=cfg, selection_strategy="handoff")
+        hook.bind_trainer(trainer)
+        return hook
+
+    hook = make_hook()
+
+    def observe(update, seconds, success=0.95):
+        # The evaluator is one update behind collection.
+        hook._environment_steps = (update + 1) * cadence
+        hook._check_plateau({
+            "environment_steps": update * cadence,
+            "handoff_success_rate": success,
+            "successful_traversal_time_s": seconds,
+        })
+
+    for i in range(1, 5):
+        observe(i, 10)
+    assert trainer.early_stopping_reason is None
+    observe(5, 9.9)  # Exactly 1% improvement.
+    assert trainer.early_stopping_reason is None
+    observe(6, 9.9, 0.94)
+    observe(7, 9.9)
+    observe(8, 9.9)
+    assert trainer.early_stopping_reason is None
+    observe(9, 9.9)
+    assert trainer.early_stopping_reason is None  # Last update was already collected.
+    hook = make_hook()
+    for i in range(3, 6):
+        observe(i, 10)
+    assert trainer.early_stopping_reason == "handoff_plateau"
+    assert hook._environment_steps == 6 * cadence
+    cfg["evaluation"]["early_stopping"]["enabled"] = False
+    trainer.early_stopping_reason = None
+    for i in range(6, 9):
+        observe(i, 10)
+    assert trainer.early_stopping_reason is None
+
+
+def test_behavioral_transfer_and_collection_limit():
+    from hierarchical.behavioral import bank_budget
+    from training.on_policy import OnPolicyTrainer
+
+    budget = scenario("p0")["behavioral"]
+    skills = [{"consumed_steps": s} for s in [1843200, 614400, 614400, 245760, 860160, 368640]]
+    allocation = bank_budget(budget, skills)
+    assert allocation == {"prior_steps": 4546560, "h1_steps": 1597440, "transferred_h1_steps": 0}
+    skills[1]["consumed_steps"] = 368640
+    allocation = bank_budget(budget, skills)
+    assert allocation["transferred_h1_steps"] == 245760
+    trainer = SimpleNamespace(continual=None, total_steps=allocation["h1_steps"], early_stopping_reason=None,
+                              _max_collection_steps=384 * 5, collected_steps=allocation["h1_steps"] - 1920)
+    assert not OnPolicyTrainer.budget_reached(trainer)
+    trainer.collected_steps += 1801
+    assert OnPolicyTrainer.budget_reached(trainer)
+    assert trainer.collected_steps + allocation["prior_steps"] == 6144000 - 119
+
+
+def test_milestone_and_specialist_source(tmp_path, monkeypatch):
+    import json
+
+    from hierarchical.behavioral import short_checkpoint, training_allocation
+
+    cfg = scenario("section", f"paths.output_root={tmp_path}", "experiment.backbone=P1")
+    path = tmp_path / "seed-42/P1/train/step_1843200.pt"
+    assert training_allocation(cfg, path) == (1843200, 0)
+    with pytest.raises(ValueError, match="milestone"):
+        training_allocation(cfg, path.with_name("best.pt"))
+
+    path.parent.mkdir(parents=True)
+    (path.parent / "config_snapshot.json").write_text(json.dumps({"config": cfg}))
+    progress = {"environment_steps": 1843200}
+
+    def read(file, **kwargs):
+        assert file == path
+        return {"metadata": {"progress": progress}}
+
+    monkeypatch.setattr("agents.common.checkpoints.read_checkpoint", read)
+    assert short_checkpoint(path.parent)[0] == path
+    progress["environment_steps"] += 61440
+    with pytest.raises(ValueError, match="exactly"):
+        short_checkpoint(path.parent)
+
+
+def test_delayed_selection_charges_executed_steps_and_recovers(tmp_path):
+    from support.ppo import Capture, trainer
+
+    from agents.common.checkpoints import checkpoint_sha256, read_checkpoint
+    from training.hooks import CheckpointHook, EvaluationCheckpointHook
+
+    class Delayed:
+        def snapshot(self, version):
+            return tmp_path / f"{version}.pt"
+
+        def start(self, version):
+            pass
+
+        def result(self, version, *, wait):
+            if wait:  # Force two evaluations to queue before reporting the oldest.
+                return {
+                    "evaluation_started_unix": 0.0,
+                    "snapshot_sha256": checkpoint_sha256(self.snapshot(version)),
+                    "handoff_success_rate": 1.0,
+                    "successful_traversal_time_s": 2.0,
+                    "normalized_progress": 1.0,
+                }, 1.0
+
+        def prune(self, versions):
+            pass
+
+    cfg = scenario("section")
+    cfg["experiment"]["total_steps"] = 40
+    training, controller = trainer(Capture(False), n_epochs=1)
+    recovery = CheckpointHook(training.agent, tmp_path)
+    selection = EvaluationCheckpointHook(
+        training.agent, tmp_path, None, 1, evaluate_every_steps=4, background=Delayed(),
+        configuration=cfg, recovery_checkpoint=recovery, selection_strategy="handoff",
+    )
+    training.hooks.extend([recovery, selection])
+    training.train(total_steps=40)
+    assert training.early_stopping_reason == "handoff_plateau"
+    assert training.collected_steps == controller.calls == 28  # Snapshot at 20, plus two pending updates.
+    assert read_checkpoint(tmp_path / "best.pt")["metadata"]["progress"]["environment_steps"] == 4
+    assert read_checkpoint(tmp_path / "final.pt")["metadata"]["progress"]["environment_steps"] == 28
+    training.early_stopping_reason = None
+    training.restore_training_state(read_checkpoint(tmp_path / "latest.pt")["training"])
+    training.train(total_steps=40)
+    assert training.early_stopping_reason == "handoff_plateau"
+    assert controller.calls == 28

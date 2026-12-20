@@ -24,6 +24,9 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     primary = distributed is None or distributed.primary
     exp_cfg = scenario["experiment"]
     total_steps = exp_cfg.get("total_steps")
+    if "behavioral" in scenario:
+        from hierarchical.behavioral import training_allocation
+        prior, transferred = training_allocation(scenario, args.checkpoint)
     training_episodes = 0 if total_steps is not None else int(exp_cfg.get("episodes", 1000))
     setup = prepare_training(scenario, args, console, scenario_dir, roles, resources, distributed,
                              total_steps, training_episodes)
@@ -59,8 +62,21 @@ def _run_training(scenario, args, console, scenario_dir, roles, resources, distr
     if primary:
         # Include end-of-run service work, especially latest/final checkpoint saves.
         csv_logger.flush()
+        accounting = {}
+        if "behavioral" in scenario:
+            actual = trainer.collected_steps
+            unused = total_steps - actual
+            accounting = {
+                "allocated_steps": total_steps,
+                "actual_steps": actual,
+                "early_stopping_reason": trainer.early_stopping_reason,
+                "unused_steps": unused,
+                "cumulative_steps": prior + actual,
+                "unused_specialist_steps": unused if scenario["environment"].get("section") else transferred,
+                "transferred_h1_steps": transferred,
+            }
         csv_logger.save_summary({**trainer.checkpoint_progress(), **trainer.service_metrics(),
-                                 **trainer.performance_metrics(),
+                                 **trainer.performance_metrics(), **accounting,
                                  "training_elapsed_seconds": trainer.training_elapsed_seconds(),
                                  **({"mpc_profile": trainer.mpc_summary()} if trainer.measure_mpc else {}),
                                  **({"hybrid_profile": trainer.hybrid_summary()} if trainer.measure_hybrid else {})})

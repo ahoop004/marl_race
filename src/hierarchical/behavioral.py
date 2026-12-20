@@ -10,6 +10,46 @@ SKILLS = "ABSTR"
 BACKBONES = ("P0", "P1")
 
 
+def short_checkpoint(run, *, with_digest=False):
+    from agents.common.checkpoints import read_checkpoint
+
+    budget = json.loads((run / "config_snapshot.json").read_text())["config"]["behavioral"]
+    step = budget["backbone_steps"]
+    path = run / f"step_{step}.pt"
+    checkpoint = read_checkpoint(path, with_digest=with_digest)
+    if checkpoint["metadata"]["progress"]["environment_steps"] != step:
+        raise ValueError(f"Backbone milestone must be exactly {step} decisions")
+    return path, checkpoint
+
+
+def bank_budget(budget, skills):
+    prior = sum(entry["consumed_steps"] for entry in skills)
+    unused = sum(budget["specialist_steps"].values()) - (prior - budget["backbone_steps"])
+    remaining = budget["total_steps"] - prior
+    if remaining <= 0 or unused < 0:
+        raise ValueError("Invalid cumulative behavioral budget")
+    return {"prior_steps": prior, "transferred_h1_steps": unused, "h1_steps": remaining}
+
+
+def training_allocation(scenario, source):
+    """Resolve the charge preceding this learner and reject conflicting CLI overrides."""
+    budget = scenario["behavioral"]
+    exp = scenario["experiment"]
+    hierarchy = scenario.get("hierarchical", {})
+    bank = hierarchy["bank"] if hierarchy.get("behavioral_manifest") else {}
+    maximum = bank.get("h1_steps", budget["total_steps"])
+    prior = bank.get("prior_steps", 0)
+    if section := scenario["environment"].get("section"):
+        maximum = budget["specialist_steps"][section["skill"]]
+        prior = budget["backbone_steps"]
+        expected = Path(scenario["paths"]["seed_root"]) / exp["backbone"] / "train" / f"step_{prior}.pt"
+        if source and Path(source).resolve() != expected.resolve():
+            raise ValueError(f"Specialists require the backbone milestone {expected}")
+    if exp.get("total_steps") != maximum or prior + maximum > budget["total_steps"]:
+        raise ValueError("Training budget differs from the behavioral allocation")
+    return prior, bank.get("transferred_h1_steps", 0)
+
+
 def load_bank(path, seed):
     data = json.loads(Path(path).read_text())
     if (
@@ -78,8 +118,11 @@ def prepare(root, seed, inventory, *, backbone="P0", validate=False, smoke=False
         for i, name in enumerate(NAMES):
             stage = f"L{i}-{backbone}" if i else backbone
             run = root / stage / "train"
-            file = run / "best.pt"
-            cp = read_checkpoint(file, with_digest=True)
+            if i:
+                file = run / "best.pt"
+                cp = read_checkpoint(file, with_digest=True)
+            else:
+                file, cp = short_checkpoint(run, with_digest=True)
             m = cp["metadata"]
             prov = m["provenance"]
             config = m["configuration"]
@@ -87,11 +130,16 @@ def prepare(root, seed, inventory, *, backbone="P0", validate=False, smoke=False
                 raise ValueError(f"{name}: incorrect seed")
             if not i:
                 manifest.update(commit=(prov.get("git") or {}).get("commit"), backbone=cp["_identity"]["sha256"])
-            verify_selected_checkpoint(run, {**config, "_launch": {"run_id": prov["run_id"]}})
-            summary = json.loads((run / "run_summary.json").read_text())
-            steps = summary["environment_steps"]
-            if steps != config["experiment"]["total_steps"]:
-                raise ValueError(f"{name}: incomplete training budget")
+                budget = config["behavioral"]
+                steps = budget["backbone_steps"]
+                manifest["backbone_seconds"] = cp["training"]["elapsed_seconds"]
+            else:
+                verify_selected_checkpoint(run, {**config, "_launch": {"run_id": prov["run_id"]}})
+                summary = json.loads((run / "run_summary.json").read_text())
+                steps = summary["environment_steps"]
+                maximum = budget["specialist_steps"][SKILLS[i - 1]]
+                if not 0 < steps <= maximum or (steps < maximum and not summary["early_stopping_reason"]):
+                    raise ValueError(f"{name}: incomplete or excessive specialist training")
             manifest["skills"].append(
                 {
                     "id": i,
@@ -104,6 +152,7 @@ def prepare(root, seed, inventory, *, backbone="P0", validate=False, smoke=False
             )
             actor = solo_evaluation_actor(cp, task.spec, params, "car_0").actor
             expected.append(actor.get_action(obs, deterministic=True)[0].detach())
+        manifest.update(bank_budget(budget, manifest["skills"]))
         manifest["digest"] = json_digest(manifest)
         bank = AdapterBank(manifest, spec=task.spec)
         if bank.accounting()["trainable"]:

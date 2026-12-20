@@ -6,8 +6,9 @@ defaults:
 - override /execution: single_node_gpu
 - _self_
 paths:
-  pretrained_checkpoint: ${paths.seed_root}/${experiment.backbone}/train/best.pt
+  pretrained_checkpoint: ${paths.seed_root}/${experiment.backbone}/train/step_${behavioral.backbone_steps}.pt
 experiment:
+  total_steps: ${behavioral.specialist_steps.${environment.section.skill}}
   backbone: P0
   name: section-${environment.section.skill}-${experiment.backbone}-s${experiment.seed}
   extend_from: null
@@ -17,7 +18,13 @@ algorithm:
     learning_rate: 0.0001
 evaluation:
   episodes: 64
-  every_steps: 122880
+  every_steps: 61440
+  early_stopping:
+    enabled: true
+    min_fraction: 0.5
+    success_threshold: 0.95
+    window: 3
+    min_improvement: 0.01
   selection_strategy: handoff
 checkpoint:
   every_updates: 2

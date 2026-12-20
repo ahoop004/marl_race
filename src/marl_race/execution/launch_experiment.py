@@ -274,6 +274,15 @@ def completed(out, config):
     summary = json.loads(summary.read_text())
     budget = config["experiment"].get("total_steps")
     key = "environment_steps" if budget is not None else "completed_episodes"
+    if "behavioral" in config:
+        actual = summary["environment_steps"]
+        if not 0 < actual <= budget:
+            return False
+        if config.get("hierarchical", {}).get("behavioral_manifest"):
+            frames = config["training_defaults"]["frames_per_batch"]
+            require_full_budget = budget - actual >= frames * config["hierarchical"]["interval"]
+        elif config["evaluation"].get("early_stopping", {}).get("enabled"):
+            require_full_budget = summary.get("early_stopping_reason") != "handoff_plateau"
     if require_full_budget and int(summary.get(key, 0)) < (budget or config["experiment"]["episodes"]):
         return False
     if config["experiment"].get("async_evaluation"):

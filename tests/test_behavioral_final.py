@@ -75,6 +75,7 @@ def test_matched_inference():
                             "training_seed": seed,
                             "map": m,
                             "trial": start,
+                            "initial": str(start),
                             "label": "balanced",
                             "success": success,
                             "time": (9 if policy == "H1-P0" else 10) if success else None,
@@ -84,6 +85,10 @@ def test_matched_inference():
     assert result["difference_pp"] == 50 and result["seed_sd_pp"] == 0
     assert result["map_lower_pp"] == 0 and result["map_upper_pp"] == 100
     assert result["paired_successes"] == 6 and result["relative_time_pct"] == pytest.approx(-10)
+    assert result["improvement_vs_p2_pct"] == pytest.approx(10)
+    rows[0]["initial"] = "different"
+    with pytest.raises(ValueError, match="Unpaired"):
+        next(comparisons(pd.DataFrame(rows)))
     rows = pd.DataFrame(
         [
             {

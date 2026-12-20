@@ -8,7 +8,7 @@ import torch
 
 from application.behavioral_trials import initial_digest, scenario
 from env.sections import extension, handoff
-from hierarchical.behavioral import SKILLS
+from hierarchical.behavioral import SKILLS, short_checkpoint
 from hierarchical.policy import CategoricalActor
 from hierarchical.task import HierarchicalTask
 from training.evaluation import run_evaluation_episode
@@ -17,7 +17,7 @@ from utils.artifacts import file_sha256, json_digest
 POLICIES = {
     "A": ["base", "L1", "L2", "L3", "L4", "L5"],
     "B": ["base", "pair"],
-    "C": ["P0", "P1", "P2", "P3"],
+    "C": ["P0-short", "P1-short", "P0", "P1", "P2"],
     "D": ["G0", "G1", "H1"],
 }
 AID = "car_0"
@@ -178,6 +178,7 @@ def episode(task, t, policy, bank, actors, inv, seed, g1, trace=None, routing_re
             progress=lap.distance / lap.length,
             time=task.env.current_time if clean else None,
             pace=record["reference_relative_pace"],
+            timeout=record["agents"][AID]["timeout"],
             collision=record["collision_observed"],
         )
         if routed:
@@ -194,7 +195,7 @@ def episode(task, t, policy, bank, actors, inv, seed, g1, trace=None, routing_re
 
 
 def endpoints(root, group, backbone):
-    """Load validation winners. The four flat policies are shared across both banks."""
+    """Share the two backbone milestones and three flat validation winners across banks."""
     from contextlib import closing
 
     from agents.common.checkpoints import read_checkpoint, solo_evaluation_actor
@@ -208,7 +209,8 @@ def endpoints(root, group, backbone):
         params["device"] = "cpu"
         with closing(create_race_task(cfg)) as task:
             for key in POLICIES[group]:
-                cp = read_checkpoint(root / key / "train/best.pt")
+                run = root / key.removesuffix("-short") / "train"
+                cp = short_checkpoint(run)[1] if key.endswith("-short") else read_checkpoint(run / "best.pt")
                 actors[key] = solo_evaluation_actor(cp, task.spec, params, AID).actor
     elif group == "D":
         cp = read_checkpoint(root / f"H1-{backbone}/train/best.pt")
@@ -302,7 +304,7 @@ def evaluate(root, protocol, group, seed, *, backbone="P0", traces=False, routin
                         t, policy = jobs[key], key[1]
                         trace = (
                             []
-                            if traces and t.get("representative") and policy in ("P3", "G1", "H1")
+                            if traces and t.get("representative") and policy in ("P2", "G1", "H1")
                             else None
                         )
                         row = episode(

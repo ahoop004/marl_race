@@ -50,6 +50,14 @@ class OnPolicyTrainer(TrainingProfile):
             if render:
                 raise ValueError("Process collection requires headless environments")
         self.scenario = scenario
+        self.early_stopping_reason = None
+        self._max_collection_steps = 1
+        hierarchy = (scenario or {}).get("hierarchical", {})
+        if hierarchy.get("behavioral_manifest"):
+            # Reserve the worst case before requesting another synchronous batch.
+            # Actual durations (including early terminations) advance the counter.
+            frames = collection.effective_frames(self.global_frames_per_batch) if self.process_collection else 1
+            self._max_collection_steps = frames * hierarchy["interval"]
         self.stop_after_steps = (scenario or {}).get("experiment", {}).get("stop_after_steps")
         if self.stop_after_steps is not None and (type(self.stop_after_steps) is not int
                                                  or self.stop_after_steps <= 0):
@@ -285,7 +293,8 @@ class OnPolicyTrainer(TrainingProfile):
         if self.continual is not None:
             return self.continual.complete or getattr(self.continual, "budget_exhausted", False)
         if self.total_steps is not None:
-            return self.checkpoint_progress()["environment_steps"] >= self.total_steps
+            return (self.early_stopping_reason is not None
+                    or self.collected_steps + self._max_collection_steps > self.total_steps)
         return self.n_episodes is not None and self.checkpoint_progress()["completed_episodes"] >= self.n_episodes
 
     def collection_budget_reached(self):

@@ -125,8 +125,8 @@ custom list. The supplied bank includes them for the bundled weights.
   [curriculum](../configs/scenarios/ppo_curriculum.yaml) presets use the
   generated dataset. Preserve task order when resuming a curriculum.
 - [Behavioral experiments](../scripts/behavioral.py) handle section panels,
-  specialist assembly, matched evaluation and aggregation. New runs use
-  `P0/train/best.pt` directly and generate trial panels on demand. Existing
+  specialist assembly, matched evaluation and aggregation. [V4](hpc.md#behavioral-v4-on-wahab) uses
+  the P0 and P1 milestones and generates trial panels on demand. Existing
   `protocol.json` panels remain readable. Use `evaluate --group A B C D`
   to share one panel across groups. Run `bash scripts/smoke_behavioral.sh`
   for a CPU integration check in a temporary directory.

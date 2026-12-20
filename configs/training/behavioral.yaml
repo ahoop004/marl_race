@@ -3,10 +3,14 @@ defaults:
 - recoverable_ppo
 - _self_
 paths:
-  output_root: ${paths.project_root}/outputs/ppo-behavioral-v3
+  output_root: ${paths.project_root}/outputs/ppo-behavioral-v4
   seed_root: ${paths.output_root}/seed-${experiment.seed}
 experiment:
-  total_steps: 3072000
+  total_steps: ${behavioral.total_steps}
+behavioral:
+  total_steps: 6144000
+  backbone_steps: 1843200
+  specialist_steps: {A: 614400, B: 614400, S: 245760, T: 860160, R: 368640}
 environment:
   max_speed: 9.28
   max_steps: 8000  # external safety cap, independent of the task deadline
@@ -26,7 +30,7 @@ logging: {episodes: false, physics_episodes: false}
 launch:
   wandb_group: ${wandb.group}
 wandb:
-  project: marl-behavioral-v3
-  group: ppo-behavioral-v3
+  project: marl-behavioral-v4
+  group: ppo-behavioral-v4
   logging:
     groups: {reward_components: false}

@@ -7,6 +7,8 @@ defaults:
 - override /execution: single_node_gpu
 - override /reward: reference_lap
 - _self_
+checkpoint:
+  milestones: ["${behavioral.backbone_steps}"]
 experiment:
   name: P0-s${experiment.seed}
 algorithm:

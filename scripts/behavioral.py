@@ -17,7 +17,7 @@ def main():
         "operation",
         choices=["preview", "inspect", "diagnose", "assemble", "validate", "evaluate", "aggregate", "status"],
     )
-    parser.add_argument("--base", type=Path, default=PROJECT_ROOT / "outputs/ppo-behavioral-v3")
+    parser.add_argument("--base", type=Path, default=PROJECT_ROOT / "outputs/ppo-behavioral-v4")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--seeds", type=int, nargs="+")
     parser.add_argument("--group", nargs="+", choices=list("ABCD"))
@@ -48,7 +48,7 @@ def main():
     if op == "status":
         status = {}
         stages = [f"{s}-{b}" for b in banks for s in ("L1", "L2", "L3", "L4", "L5", "H1")]
-        for name in ["P0", "P1", "P2", "P3", *stages]:
+        for name in ["P0", "P1", "P2", *stages]:
             summary = root / name / "train/run_summary.json"
             status[name] = json.loads(summary.read_text())["environment_steps"] if summary.exists() else None
         status["banks"] = {b: (root / f"bank-{b}/manifest.json").exists() for b in banks}

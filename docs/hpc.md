@@ -64,63 +64,46 @@ Set `VENV` for a shared environment, `MARL_MODULES` for site modules and
 The container builds with `docker build --platform linux/amd64 -t marl-race .`.
 An optional `--build-arg REVISION=...` labels the image.
 
-## Behavioral v3 on Wahab
+## Behavioral V4 on Wahab
 
-Use Bash from the repository root. Set `seed` to 42, 43 or 44 before defining
-`root`. Each command submits one independent job. Run each block only after
-its input runs finish. P2 can start alongside the backbones.
+Run from the checkout root with W&B authenticated on the compute nodes.
+The [submission script](../scripts/hpc/submit_behavioral.sh) prints Slurm IDs
+and uses `afterok` dependencies for the entire experiment.
 
 ```bash
 export MARL_RUNTIME=crun VENV="$HOME/envs/marl-race"
-unset RESUME SOURCE_CHECKPOINT WORKERS ENVS_PER_WORKER RESERVED_CPUS EVALUATION_WORKERS PREFLIGHT_ONLY
-seed=42
-root="$PWD/outputs/ppo-behavioral-v3/seed-$seed"
-mkdir -p "$root/logs"
-gpu=(--partition=reserved-q1wang --account=q1wang --qos=q1wang --nodes=1 --ntasks=1
-     --cpus-per-task=30 --gpus-per-task=1 --time=48:00:00 --output="$root/logs/%x-%j.out")
-batch=scripts/hpc/experiment.sbatch
-for id in P0 P1 P2; do
-  SEED="$seed" RUN_ROOT="$root/$id" SCENARIO="configs/scenarios/ppo_behavioral_${id,,}.yaml" \
-    sbatch "${gpu[@]}" -J "$id-s$seed" "$batch"
-done
+bash scripts/hpc/submit_behavioral.sh 42
 ```
 
-P3 uses P1's `train/best.pt`. Each specialist uses its own backbone's
-`train/best.pt` and trains independently.
+For independent replications, run the same command with 43 or 44. Each seed
+writes to `outputs/ppo-behavioral-v4/seed-<seed>` and logs to
+`marl-behavioral-v4`. Training uses one GPU and 30 CPUs with 24 workers
+and eight environments per worker.
 
-```bash
-SEED="$seed" RUN_ROOT="$root/P3" SCENARIO=configs/scenarios/ppo_behavioral_p3.yaml \
-  sbatch "${gpu[@]}" -J "P3-s$seed" "$batch"
-skills=(A B S T R)
-for b in P0 P1; do
-  for i in "${!skills[@]}"; do
-    id="L$((i+1))-$b"
-    SEED="$seed" RUN_ROOT="$root/$id" SCENARIO=configs/scenarios/ppo_behavioral_section.yaml \
-      sbatch "${gpu[@]}" -J "$id-s$seed" "$batch" --set experiment.backbone="$b" \
-        --set environment.section.skill="${skills[i]}"
-  done
-done
-```
+1. P0, P1 and P2 start independently and each train for 6,144,000 decisions.
+   P0 and P1 retain `train/step_1843200.pt` for the short evaluations and banks.
+2. Each family waits for its backbone job to finish. Five independent LoRA jobs
+   load only that milestone. The [allocation](../configs/training/behavioral.yaml)
+   caps A/B/S/T/R at 10/10/4/14/6 updates of 61,440 decisions.
+   [Early stopping](../configs/scenarios/ppo_behavioral_section.yaml) requires
+   three consecutive handoff rates of at least 95%. Once the evaluated policy
+   has trained for at least half its allocation, stop if the best traversal time
+   in that window improved by less than 1% over the first. Set
+   `evaluation.early_stopping.enabled=false` on specialist jobs to disable it.
+3. Each bank assembles after its five jobs. Its H1 job gets 1,597,440 decisions
+   plus all unspent specialist steps in that family. Collection stops if a
+   full batch could exceed the remaining budget, leaving at most 1,919
+   decisions unused. Resume from `latest.pt` as described above.
+4. After P2 and both H1 jobs, the CPU evaluation runs A (handoffs), B (pairs),
+   C (flat policies) and D (routing) on the matched panels. Aggregation writes
+   `analysis/*.csv` and uploads the summary to W&B. In `comparisons.csv`,
+   filter to `b=P2`. Positive `improvement_vs_p2_pct` means faster laps over
+   `paired_successes` mutually successful starts. In `cost.csv`, `steps` counts
+   executed decisions and `cumulative_seconds` sums training time across
+   dependencies, even when specialist jobs overlap.
 
-Run assembly and evaluation on an allocated CPU node. Assembly checks each
-frozen actor against its selected checkpoint before H1 training.
-
-```bash
-for b in P0 P1; do
-  bash scripts/hpc/runtime.sh python scripts/behavioral.py assemble --seed "$seed" --backbone "$b" &&
-    SEED="$seed" RUN_ROOT="$root/H1-$b" SCENARIO=configs/scenarios/ppo_behavioral_h1.yaml \
-      sbatch "${gpu[@]}" -J "H1-$b-s$seed" "$batch" --set experiment.backbone="$b"
-done
-```
-
-After training, evaluate sections (A), flat policies (C), and selectors
-(D) on matched starts. Add B for optional paired maneuvers. The CSV summaries
-in `$root/analysis` count F110 Single decisions as target-domain experience.
-
-```bash
-bash scripts/hpc/runtime.sh python scripts/behavioral.py evaluate --seed "$seed" --group A C D
-bash scripts/hpc/runtime.sh python scripts/behavioral.py aggregate --seed "$seed"
-```
+To combine completed seeds on an allocated CPU node, run
+`bash scripts/hpc/runtime.sh python scripts/behavioral.py aggregate --seeds 42 43 44 --wandb`.
 
 ## Ray and benchmark tools
 

@@ -123,6 +123,9 @@ def main() -> None:
         # Apply speed choices before expansion so a CLI override can replace or
         # remove a YAML speed limit before it changes the physical/controller limits.
         load_overrides = [*args.parameter_overrides, *args.overrides]
+        # Resolve seed-dependent input paths (including behavioral banks) before loading.
+        if args.seed is not None:
+            load_overrides.append(f"++experiment.seed={args.seed}")
         if args.max_speed is not None:
             load_overrides.append(f"++environment.max_speed={args.max_speed}")
         scenario = load_and_expand_scenario(args.scenario, validate=False, overrides=load_overrides)

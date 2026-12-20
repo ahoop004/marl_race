@@ -77,6 +77,7 @@ def materialize_configuration(config):
     if manifest := hierarchy.get("behavioral_manifest"):
         from hierarchical.behavioral import load_bank
         hierarchy["bank"] = load_bank(source_path(manifest), config["experiment"]["seed"])
+        config["experiment"]["total_steps"] = hierarchy["bank"]["h1_steps"]
     name = algorithm["name"]
     config["experiment"][f"{name}_backend"] = algorithm["backend"]
     explicit_params = config.get("training_defaults", {})

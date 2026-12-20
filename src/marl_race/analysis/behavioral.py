@@ -13,19 +13,21 @@ from utils.artifacts import json_digest
 
 def comparisons(laps):
     for dataset, rows in laps.groupby("label"):
-        keys = ["training_seed", "map", "trial"]
+        keys = ["training_seed", "map", "trial", "initial"]
         success = rows.pivot(index=keys, columns="policy", values="success").astype(float)
         times = rows.pivot(index=keys, columns="policy", values="time").astype(float)
         if success.isna().any().any():
             raise ValueError("Unpaired outcomes")
-        for a, b in combinations(success.columns, 2):
+        # Keep pairwise contrasts, with P2 always in the denominator.
+        for a, b in combinations([*success.columns.drop("P2"), "P2"], 2):
             paired = 100 * (success[a] - success[b])
             maps = paired.groupby(level=[0, 1]).mean()
             seeds = maps.groupby(level=0).mean()
             sample = maps.groupby(level=1).mean().to_numpy()
             rng = np.random.default_rng(42)
             lo, hi = np.quantile(rng.choice(sample, (10000, len(sample))).mean(axis=1), [0.025, 0.975])
-            relative = 100 * (times[a] / times[b] - 1).dropna()
+            matched = success[a].eq(1) & success[b].eq(1)
+            relative = 100 * (times.loc[matched, a] / times.loc[matched, b] - 1).dropna()
             yield {
                 "dataset": dataset,
                 "a": a,
@@ -38,6 +40,7 @@ def comparisons(laps):
                 "map_upper_pp": hi,
                 "paired_successes": len(relative),
                 "relative_time_pct": relative.mean(),
+                "improvement_vs_p2_pct": -relative.mean() if b == "P2" else None,
             }
 
 
@@ -106,6 +109,7 @@ def report(frame, out):
         successful_lap_time_s=("time", "mean"),
         reference_relative_pace=("pace", "mean"),
         collision_rate=("collision", "mean"),
+        timeout_rate=("timeout", "mean"),
     ).to_csv(out / "laps.csv")
     pd.DataFrame(routing(laps)).to_csv(out / "routing.csv", index=False)
 
@@ -119,9 +123,11 @@ def costs(root, out):
         summary = json.loads((run / "run_summary.json").read_text())
         p = json.loads((run / "config_snapshot.json").read_text())["provenance"]["parameter_counts"]
         steps = summary["environment_steps"]
-        seconds = summary.get("training_elapsed_seconds", summary["perf/elapsed_seconds"])
+        seconds = summary["training_elapsed_seconds"]
         rows[name] = {
             "steps": steps,
+            **{key: summary[key] for key in ("allocated_steps", "early_stopping_reason", "unused_steps",
+                                             "unused_specialist_steps", "transferred_h1_steps")},
             "target_domain_steps": steps if target else 0,
             "cumulative_steps": steps + sum(rows[d]["steps"] for d in dependencies),
             "seconds": seconds,
@@ -132,11 +138,17 @@ def costs(root, out):
 
     for base in BACKBONES:
         add(base)
+        bank = json.loads((root / f"bank-{base}/manifest.json").read_text())
+        short = f"{base}-short"
+        steps = bank["skills"][0]["consumed_steps"]
+        seconds = bank["backbone_seconds"]
+        rows[short] = dict(rows[base], steps=steps, allocated_steps=steps, cumulative_steps=steps,
+                           seconds=seconds, cumulative_seconds=seconds)
         specialists = [f"L{i}-{base}" for i in range(1, 6)]
         for name in specialists:
-            add(name, [base])
+            add(name, [short])
         hierarchy = f"H1-{base}"
-        add(hierarchy, [base, *specialists], target=True)
+        add(hierarchy, [short, *specialists], target=True)
         for router in ("G0", "G1"):
             row = rows[hierarchy]
             rows[f"{router}-{base}"] = {
@@ -149,12 +161,13 @@ def costs(root, out):
                 "frozen": row["frozen"],
             }
     add("P2", target=True)
-    add("P3", ["P1"], target=True)
-    pd.DataFrame.from_dict(rows, orient="index").to_csv(out / "cost.csv", index_label="policy")
+    table = pd.DataFrame.from_dict(rows, orient="index").rename_axis("policy")
+    table.to_csv(out / "cost.csv")
+    return table
 
 
 def aggregate(base, seeds, protocol, *, wandb=False):
-    frames = []
+    frames, training = [], {}
     for seed in seeds:
         root = base / f"seed-{seed}"
         folder = root / "evaluation"
@@ -164,8 +177,6 @@ def aggregate(base, seeds, protocol, *, wandb=False):
             for backbone in banks:
                 name = f"{group}-{backbone}" if backbone else group
                 meta = folder / f"{name}.json"
-                if group == "B" and not meta.exists():
-                    continue
                 info = json.loads(meta.read_text())
                 if info["protocol"] != json_digest(protocol) or info["group"] != name or info["seed"] != seed:
                     raise ValueError(f"Incompatible group {name}")
@@ -173,16 +184,17 @@ def aggregate(base, seeds, protocol, *, wandb=False):
                 for row in rows.values():
                     if backbone:
                         policy = row["policy"]
-                        row["policy"] = backbone if policy == "base" else f"{policy}-{backbone}"
+                        row["policy"] = f"{backbone}-short" if policy == "base" else f"{policy}-{backbone}"
                     records.append(row)
         data = pd.DataFrame(records)
         out = root / "analysis"
         report(data, out)
-        costs(root, out)
+        training[seed] = costs(root, out)
         frames.append(data)
     if len(frames) > 1:
         out = base / ("analysis-" + "-".join(map(str, seeds)))
         report(pd.concat(frames, ignore_index=True), out)
+        pd.concat(training, names=["seed"]).to_csv(out / "cost.csv")
     if wandb:
         import yaml
 
@@ -199,10 +211,25 @@ def aggregate(base, seeds, protocol, *, wandb=False):
             logging_config={"metrics": ["eval/*"]},
         )
         try:
-            completion = pd.concat(frames).query("suite == 'C'").groupby(["label", "policy"]).success.mean()
-            logger.log_metrics(
-                {f"eval/{label}/{name}/clean_completion": rate for (label, name), rate in completion.items()}
-            )
+            metrics = {}
+            for seed, table in training.items():
+                for policy, row in table.iterrows():
+                    for key, value in row.dropna().items():
+                        metrics[f"eval/seed-{seed}/{policy}/{key}"] = value
+            for report_name, label in (("laps", "label"), ("sections", "label"),
+                                       ("continuation", "pair"), ("routing", "dataset")):
+                table = pd.read_csv(out / f"{report_name}.csv")
+                if report_name == "routing":
+                    table = table[table.family == "all"].drop(columns="family")
+                for (panel, policy), row in table.set_index([label, "policy"]).iterrows():
+                    for key, value in row.dropna().items():
+                        metrics[f"eval/{panel}/{policy}/{key}"] = value
+            for row in pd.read_csv(out / "comparisons.csv").query("b == 'P2'").itertuples():
+                prefix = f"eval/{row.dataset}/{row.a}"
+                metrics[f"{prefix}/paired_successes"] = row.paired_successes
+                if pd.notna(row.improvement_vs_p2_pct):
+                    metrics[f"{prefix}/improvement_vs_p2_pct"] = row.improvement_vs_p2_pct
+            logger.log_metrics(metrics)
         finally:
             logger.finish()
     return out
