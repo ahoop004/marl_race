@@ -15,12 +15,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "operation",
-        choices=["preview", "inspect", "diagnose", "assemble", "validate", "evaluate", "aggregate", "status"],
+        choices=["preview", "inspect", "diagnose", "assemble", "validate", "evaluate", "aggregate", "adapter-report", "status"],
     )
     parser.add_argument("--base", type=Path, default=PROJECT_ROOT / "outputs/ppo-behavioral-v4")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--seeds", type=int, nargs="+")
-    parser.add_argument("--group", nargs="+", choices=list("ABCD"))
+    parser.add_argument("--group", nargs="+", choices=list("ABCDE"))
     parser.add_argument("--backbone", choices=BACKBONES)
     parser.add_argument("--traces", action="store_true")
     parser.add_argument("--routing-rep", type=int, default=0)
@@ -80,6 +80,10 @@ def main():
             for b in ([None] if group == "C" else banks)
         ]
         return results[0] if len(results) == 1 else results
+    if op == "adapter-report":
+        from marl_race.analysis.behavioral import adapter_report
+
+        return str(adapter_report(root, args.seed, p))
     from marl_race.analysis.behavioral import aggregate
 
     return str(aggregate(base, args.seeds or [args.seed], p, wandb=args.wandb))

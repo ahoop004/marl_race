@@ -6,7 +6,7 @@ from itertools import combinations
 import numpy as np
 import pandas as pd
 
-from application.behavioral_eval import POLICIES, expected, read_rows
+from application.behavioral_eval import completed_group
 from hierarchical.behavioral import BACKBONES, NAMES
 from utils.artifacts import json_digest
 
@@ -100,6 +100,11 @@ def report(frame, out):
         pd.DataFrame(continuation(pairs)).to_csv(out / "continuation.csv", index=False)
 
     laps = frame[frame.suite == "C"].copy()
+    lap_report(laps, out)
+    pd.DataFrame(routing(laps)).to_csv(out / "routing.csv", index=False)
+
+
+def lap_report(laps, out):
     laps[["time", "pace"]] = laps[["time", "pace"]].astype(float)
     pd.DataFrame(comparisons(laps)).to_csv(out / "comparisons.csv", index=False)
     laps.groupby(["label", "policy"]).agg(
@@ -111,7 +116,6 @@ def report(frame, out):
         collision_rate=("collision", "mean"),
         timeout_rate=("timeout", "mean"),
     ).to_csv(out / "laps.csv")
-    pd.DataFrame(routing(laps)).to_csv(out / "routing.csv", index=False)
 
 
 def costs(root, out):
@@ -166,27 +170,36 @@ def costs(root, out):
     return table
 
 
+def results(root, seed, protocol, groups):
+    records = []
+    for group in groups:
+        for backbone in ([None] if group == "C" else BACKBONES):
+            rows = completed_group(root, protocol, group, seed, backbone)
+            for row in rows.values():
+                if backbone:
+                    policy = row["policy"]
+                    row["policy"] = f"{backbone}-short" if policy == "base" else f"{policy}-{backbone}"
+                records.append(row)
+    return pd.DataFrame(records)
+
+
+def adapter_report(root, seed, protocol):
+    laps = results(root, seed, protocol, "CDE")
+    out = root / "adapter-analysis"
+    out.mkdir(exist_ok=True)
+    lap_report(laps, out)
+    laps.groupby(["label", "map", "policy"]).agg(
+        starts=("trial", "size"), successes=("success", "sum"), progress=("progress", "mean"),
+        successful_lap_time_s=("time", "mean"),
+    ).to_csv(out / "by_map.csv")
+    return out
+
+
 def aggregate(base, seeds, protocol, *, wandb=False):
     frames, training = [], {}
     for seed in seeds:
         root = base / f"seed-{seed}"
-        folder = root / "evaluation"
-        records = []
-        for group in POLICIES:
-            banks = [None] if group == "C" else BACKBONES
-            for backbone in banks:
-                name = f"{group}-{backbone}" if backbone else group
-                meta = folder / f"{name}.json"
-                info = json.loads(meta.read_text())
-                if info["protocol"] != json_digest(protocol) or info["group"] != name or info["seed"] != seed:
-                    raise ValueError(f"Incompatible group {name}")
-                rows = read_rows(meta.with_suffix(".jsonl"), expected(protocol, group), info)
-                for row in rows.values():
-                    if backbone:
-                        policy = row["policy"]
-                        row["policy"] = f"{backbone}-short" if policy == "base" else f"{policy}-{backbone}"
-                    records.append(row)
-        data = pd.DataFrame(records)
+        data = results(root, seed, protocol, "ABCD")
         out = root / "analysis"
         report(data, out)
         training[seed] = costs(root, out)

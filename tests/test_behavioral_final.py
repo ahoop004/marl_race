@@ -124,3 +124,29 @@ def test_journal(tmp_path):
     path.write_text("")
     with pytest.raises(ValueError):
         read_rows(path, jobs, {})
+
+
+def test_independent_laps(tmp_path, monkeypatch):
+    from application.behavioral_eval import POLICIES, expected
+    from marl_race.analysis import behavioral
+
+    trial = dict(id="lap", suite="C", initial="start", label="blend", map="track")
+    protocol = {"trials": [trial, dict(trial, id="section", suite="A")]}
+    assert list(expected(protocol, "E")) == [("lap", f"L{i}") for i in range(1, 6)]
+    assert POLICIES["E"] == POLICIES["A"][1:]
+
+    def completed(root, panel, group, seed, backbone):
+        return {
+            key: dict(t, trial=t["id"], training_seed=seed, policy=policy, success=True,
+                      progress=1., time=12. if group == "E" else 9., pace=1., collision=False, timeout=False)
+            for key, t in expected(panel, group).items()
+            for policy in [key[1]]
+        }
+
+    monkeypatch.setattr(behavioral, "completed_group", completed)
+    out = behavioral.adapter_report(tmp_path, 42, protocol)
+    assert not (tmp_path / "analysis").exists()
+    assert len(pd.read_csv(out / "by_map.csv")) == 21
+    pairs = pd.read_csv(out / "comparisons.csv")
+    pair = pairs.query("a == 'H1-P1' and b == 'L5-P1'").iloc[0]
+    assert pair.paired_successes == 1 and pair.relative_time_pct == -25

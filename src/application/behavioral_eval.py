@@ -14,11 +14,13 @@ from hierarchical.task import HierarchicalTask
 from training.evaluation import run_evaluation_episode
 from utils.artifacts import file_sha256, json_digest
 
+SPECIALISTS = [f"L{i}" for i in range(1, len(SKILLS) + 1)]
 POLICIES = {
-    "A": ["base", "L1", "L2", "L3", "L4", "L5"],
+    "A": ["base", *SPECIALISTS],
     "B": ["base", "pair"],
     "C": ["P0-short", "P1-short", "P0", "P1", "P2"],
     "D": ["G0", "G1", "H1"],
+    "E": SPECIALISTS,
 }
 AID = "car_0"
 
@@ -221,7 +223,7 @@ def endpoints(root, group, backbone):
 
 
 def expected(protocol, group):
-    cases = [t for t in protocol["trials"] if t["suite"] == ("C" if group == "D" else group)]
+    cases = [t for t in protocol["trials"] if t["suite"] == ("C" if group in ("D", "E") else group)]
     jobs = {(t["id"], policy): t for t in cases for policy in POLICIES[group]}
     if len(jobs) != len(cases) * len(POLICIES[group]):
         raise ValueError("Duplicate protocol trial")
@@ -254,6 +256,20 @@ def read_rows(path, jobs, identity, *, partial=False):
     return rows
 
 
+def completed_group(root, protocol, group, seed, backbone=None):
+    name = f"{group}-{backbone}" if backbone else group
+    meta = root / "evaluation" / f"{name}.json"
+    info = json.loads(meta.read_text())
+    if info["protocol"] != json_digest(protocol) or info["group"] != name or info["seed"] != seed:
+        raise ValueError(f"Incompatible group {name}")
+    if group == "E":
+        from hierarchical.behavioral import load_bank
+
+        if info["bank"] != load_bank(root / f"bank-{backbone}/manifest.json", seed)["digest"]:
+            raise ValueError(f"Changed bank for {name}")
+    return read_rows(meta.with_suffix(".jsonl"), expected(protocol, group), info)
+
+
 def evaluate(root, protocol, group, seed, *, backbone="P0", traces=False, routing_rep=0):
     import fcntl
     from contextlib import closing
@@ -265,6 +281,11 @@ def evaluate(root, protocol, group, seed, *, backbone="P0", traces=False, routin
     from training.routing_export import _default
     from utils.artifacts import atomic_json
 
+    independent = group == "E"
+    if independent:
+        # Fail before simulation if the existing V4 panel cannot be paired.
+        completed_group(root, protocol, "C", seed)
+        completed_group(root, protocol, "D", seed, backbone)
     inv = catalog()
     bank = None
     if group != "C":
@@ -287,6 +308,8 @@ def evaluate(root, protocol, group, seed, *, backbone="P0", traces=False, routin
         "group": group,
         "traces": traces,
     }
+    if independent:
+        info["bank"] = manifest["digest"]
     path = folder / f"{group}.jsonl"
     meta = path.with_suffix(".json")
     with path.with_suffix(".lock").open("a") as lock:

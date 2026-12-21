@@ -105,6 +105,23 @@ and eight environments per worker.
 To combine completed seeds on an allocated CPU node, run
 `bash scripts/hpc/runtime.sh python scripts/behavioral.py aggregate --seeds 42 43 44 --wandb`.
 
+### Independent full-lap adapters on a completed V4 seed
+
+With the same runtime and working directory, run
+`bash scripts/hpc/submit_behavioral_adapters.sh 42`. Two CPU jobs reuse
+the frozen P0 and P1 banks and the group C starts. Each runs L1–L5
+(acceleration, braking, sustained cornering, tight cornering, reversal)
+deterministically for entire laps. Group E writes resumable
+`evaluation/E-P0.jsonl` and `evaluation/E-P1.jsonl` under the seed.
+Resubmit after interrupted jobs have stopped to skip verified rows.
+
+After both succeed, `adapter-report` joins C, D and E in a separate
+`adapter-analysis/` directory. See `laps.csv`, `by_map.csv` and
+`comparisons.csv`. For example, filter the latter to a=H1-P1 and b=L5-P1.
+Positive difference_pp favors H1 on completion. Negative relative_time_pct
+means H1 was faster on starts both finished cleanly. The original training,
+evaluation and aggregation jobs do not require E.
+
 ## Ray and benchmark tools
 
 ```bash
