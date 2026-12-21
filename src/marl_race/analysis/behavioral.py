@@ -6,7 +6,7 @@ from itertools import combinations
 import numpy as np
 import pandas as pd
 
-from application.behavioral_eval import completed_group
+from application.behavioral_eval import FLAT_GROUPS, MATCHED_STEPS, POLICIES, completed_group
 from hierarchical.behavioral import BACKBONES, NAMES
 from utils.artifacts import json_digest
 
@@ -173,7 +173,7 @@ def costs(root, out):
 def results(root, seed, protocol, groups):
     records = []
     for group in groups:
-        for backbone in ([None] if group == "C" else BACKBONES):
+        for backbone in ([None] if group in FLAT_GROUPS else BACKBONES):
             rows = completed_group(root, protocol, group, seed, backbone)
             for row in rows.values():
                 if backbone:
@@ -192,6 +192,34 @@ def adapter_report(root, seed, protocol):
         starts=("trial", "size"), successes=("success", "sum"), progress=("progress", "mean"),
         successful_lap_time_s=("time", "mean"),
     ).to_csv(out / "by_map.csv")
+    return out
+
+
+def paper_report(base, seeds, protocol):
+    if len(set(seeds)) != len(seeds):
+        raise ValueError("Duplicate training seed")
+    out = base / ("paper-" + "-".join(map(str, seeds)))
+    frames, budgets, per_seed = [], {}, []
+    for seed in seeds:
+        root = base / f"seed-{seed}"
+        frame = results(root, seed, protocol, "ABCDEF")
+        folder = out / f"seed-{seed}"
+        report(frame, folder)
+        frames.append(frame)
+        per_seed.append(pd.read_csv(folder / "laps.csv").assign(training_seed=seed))
+        table = costs(root, folder)
+        for policy in POLICIES["F"]:
+            source = table.loc[policy.removesuffix("-matched")]
+            table.loc[policy, ["steps", "allocated_steps", "cumulative_steps", "target_domain_steps",
+                               "trainable", "frozen"]] = [
+                MATCHED_STEPS, MATCHED_STEPS, MATCHED_STEPS,
+                MATCHED_STEPS if policy == "P2-matched" else 0, source.trainable, source.frozen,
+            ]
+        table.to_csv(folder / "cost.csv")
+        budgets[seed] = table
+    report(pd.concat(frames, ignore_index=True), out)
+    pd.concat(budgets, names=["seed"]).to_csv(out / "cost.csv")
+    pd.concat(per_seed, ignore_index=True).to_csv(out / "laps_by_seed.csv", index=False)
     return out
 
 

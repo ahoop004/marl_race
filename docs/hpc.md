@@ -105,6 +105,32 @@ and eight environments per worker.
 To combine completed seeds on an allocated CPU node, run
 `bash scripts/hpc/runtime.sh python scripts/behavioral.py aggregate --seeds 42 43 44 --wandb`.
 
+### Matched PPO and V4 replications on Wahab
+
+From the checkout with completed seed 42 (including group E), use the same
+runtime and W&B setup as above. Run `bash scripts/hpc/submit_behavioral.sh paper`
+once, before starting seeds 43 or 44. The plan uses up to three GPUs at a
+time. Submitted IDs are saved under
+`outputs/ppo-behavioral-v4/paper-submission/jobs.txt`. Check this file and
+Slurm before retrying a partial submission. Existing seed directories for
+43 and 44 or a previous submission marker prevent duplicate launches.
+
+Group F runs P0-matched (circle), P1-matched (balanced) and P2-matched
+(target domain) on the group C starts. These are exact 2,703,360-decision
+snapshots, not validation-selected checkpoints. This matches the allocated
+backbone plus tight-cornering specialist budget (1,843,200 + 860,160).
+Check actual specialist costs for early stops. The distributions differ.
+For seed 42 only, missing milestones trigger fresh training under
+`P0-matched`, `P1-matched` and `P2-matched`. Seeds 43 and 44 save milestones
+during their full PPO jobs and run all groups A–F.
+
+The last CPU job writes per-seed and pooled tables in
+`outputs/ppo-behavioral-v4/paper-42-43-44/`, including `laps_by_seed.csv`.
+Map bootstrap intervals describe map variation. Use `seed_sd_pp` for
+between-seed variation in paired completion differences. To regenerate
+only the CSVs on a CPU allocation after evaluations finish, run
+`bash scripts/hpc/runtime.sh python scripts/behavioral.py paper-report --seeds 42 43 44`.
+
 ### Independent full-lap adapters on a completed V4 seed
 
 With the same runtime and working directory, run

@@ -15,12 +15,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "operation",
-        choices=["preview", "inspect", "diagnose", "assemble", "validate", "evaluate", "aggregate", "adapter-report", "status"],
+        choices=["preview", "inspect", "diagnose", "assemble", "validate", "evaluate", "aggregate", "adapter-report", "paper-report", "status"],
     )
     parser.add_argument("--base", type=Path, default=PROJECT_ROOT / "outputs/ppo-behavioral-v4")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--seeds", type=int, nargs="+")
-    parser.add_argument("--group", nargs="+", choices=list("ABCDE"))
+    parser.add_argument("--group", nargs="+", choices=list("ABCDEF"))
     parser.add_argument("--backbone", choices=BACKBONES)
     parser.add_argument("--traces", action="store_true")
     parser.add_argument("--routing-rep", type=int, default=0)
@@ -72,14 +72,18 @@ def main():
     if p["smoke"] != args.smoke:
         raise ValueError("Smoke and full evaluation panels cannot be mixed")
     if op == "evaluate":
-        from application.behavioral_eval import evaluate
+        from application.behavioral_eval import FLAT_GROUPS, evaluate
 
         results = [
             evaluate(root, p, group, args.seed, backbone=b, traces=args.traces, routing_rep=args.routing_rep)
             for group in args.group
-            for b in ([None] if group == "C" else banks)
+            for b in ([None] if group in FLAT_GROUPS else banks)
         ]
         return results[0] if len(results) == 1 else results
+    if op == "paper-report":
+        from marl_race.analysis.behavioral import paper_report
+
+        return str(paper_report(base, args.seeds or [args.seed], p))
     if op == "adapter-report":
         from marl_race.analysis.behavioral import adapter_report
 

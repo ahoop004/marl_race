@@ -14,6 +14,8 @@ from hierarchical.task import HierarchicalTask
 from training.evaluation import run_evaluation_episode
 from utils.artifacts import file_sha256, json_digest
 
+MATCHED_STEPS = 2_703_360
+FLAT_GROUPS = ("C", "F")
 SPECIALISTS = [f"L{i}" for i in range(1, len(SKILLS) + 1)]
 POLICIES = {
     "A": ["base", *SPECIALISTS],
@@ -21,6 +23,7 @@ POLICIES = {
     "C": ["P0-short", "P1-short", "P0", "P1", "P2"],
     "D": ["G0", "G1", "H1"],
     "E": SPECIALISTS,
+    "F": ["P0-matched", "P1-matched", "P2-matched"],
 }
 AID = "car_0"
 
@@ -196,7 +199,28 @@ def episode(task, t, policy, bank, actors, inv, seed, g1, trace=None, routing_re
     return row
 
 
-def endpoints(root, group, backbone):
+def matched_path(root, policy):
+    # Prefer the full run's milestone. Older V4 seeds may require an isolated rerun.
+    step = f"step_{MATCHED_STEPS}.pt"
+    path = root / policy.removesuffix("-matched") / "train" / step
+    return path if path.exists() else root / policy / "train" / step
+
+
+def matched_identity(root):
+    return {key: file_sha256(matched_path(root, key)) for key in POLICIES["F"]}
+
+
+def validate_matched(metadata, key, seed):
+    config = metadata["configuration"]
+    base = key.removesuffix("-matched")
+    if (metadata["progress"]["environment_steps"] != MATCHED_STEPS
+            or metadata["provenance"]["seed"] != seed or config["experiment"]["seed"] != seed
+            or metadata["algorithm"] != "ppo" or metadata["adaptation"]["lora"] is not None
+            or config["maps"]["train"] != scenario(base.lower())["maps"]["train"]):
+        raise ValueError(f"Wrong policy, distribution, seed or budget for {key}")
+
+
+def endpoints(root, group, backbone, seed=None, identities=None):
     """Share the two backbone milestones and three flat validation winners across banks."""
     from contextlib import closing
 
@@ -205,14 +229,18 @@ def endpoints(root, group, backbone):
     from training.algorithms import resolve_training_params
 
     actors = {}
-    if group == "C":
+    if group in FLAT_GROUPS:
         cfg = scenario("p0")
         params = resolve_training_params(cfg["agents"][AID], cfg)
         params["device"] = "cpu"
         with closing(create_race_task(cfg)) as task:
             for key in POLICIES[group]:
                 run = root / key.removesuffix("-short") / "train"
-                cp = short_checkpoint(run)[1] if key.endswith("-short") else read_checkpoint(run / "best.pt")
+                if group == "F":
+                    cp = read_checkpoint(matched_path(root, key), expected_sha256=identities[key])
+                    validate_matched(cp["metadata"], key, seed)
+                else:
+                    cp = short_checkpoint(run)[1] if key.endswith("-short") else read_checkpoint(run / "best.pt")
                 actors[key] = solo_evaluation_actor(cp, task.spec, params, AID).actor
     elif group == "D":
         cp = read_checkpoint(root / f"H1-{backbone}/train/best.pt")
@@ -223,7 +251,7 @@ def endpoints(root, group, backbone):
 
 
 def expected(protocol, group):
-    cases = [t for t in protocol["trials"] if t["suite"] == ("C" if group in ("D", "E") else group)]
+    cases = [t for t in protocol["trials"] if t["suite"] == ("C" if group in ("D", "E", "F") else group)]
     jobs = {(t["id"], policy): t for t in cases for policy in POLICIES[group]}
     if len(jobs) != len(cases) * len(POLICIES[group]):
         raise ValueError("Duplicate protocol trial")
@@ -262,6 +290,8 @@ def completed_group(root, protocol, group, seed, backbone=None):
     info = json.loads(meta.read_text())
     if info["protocol"] != json_digest(protocol) or info["group"] != name or info["seed"] != seed:
         raise ValueError(f"Incompatible group {name}")
+    if group == "F" and info["checkpoints"] != matched_identity(root):
+        raise ValueError("Changed matched PPO checkpoints")
     if group == "E":
         from hierarchical.behavioral import load_bank
 
@@ -282,16 +312,18 @@ def evaluate(root, protocol, group, seed, *, backbone="P0", traces=False, routin
     from utils.artifacts import atomic_json
 
     independent = group == "E"
-    if independent:
+    if independent or group == "F":
         # Fail before simulation if the existing V4 panel cannot be paired.
         completed_group(root, protocol, "C", seed)
-        completed_group(root, protocol, "D", seed, backbone)
+        if independent:
+            completed_group(root, protocol, "D", seed, backbone)
     inv = catalog()
     bank = None
-    if group != "C":
+    if group not in FLAT_GROUPS:
         manifest = load_bank(root / f"bank-{backbone}/manifest.json", seed)
         bank = AdapterBank(manifest)
-    actors = endpoints(root, group, backbone)
+    identities = matched_identity(root) if group == "F" else None
+    actors = endpoints(root, group, backbone, seed, identities)
     folder = root / "evaluation"
     folder.mkdir(parents=True, exist_ok=True)
     jobs = expected(protocol, group)
@@ -308,6 +340,8 @@ def evaluate(root, protocol, group, seed, *, backbone="P0", traces=False, routin
         "group": group,
         "traces": traces,
     }
+    if identities:
+        info["checkpoints"] = identities
     if independent:
         info["bank"] = manifest["digest"]
     path = folder / f"{group}.jsonl"

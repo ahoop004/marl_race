@@ -150,3 +150,34 @@ def test_independent_laps(tmp_path, monkeypatch):
     pairs = pd.read_csv(out / "comparisons.csv")
     pair = pairs.query("a == 'H1-P1' and b == 'L5-P1'").iloc[0]
     assert pair.paired_successes == 1 and pair.relative_time_pct == -25
+
+
+def test_matched_ppo(tmp_path):
+    from application.behavioral_eval import MATCHED_STEPS, expected, matched_path, validate_matched
+    from application.behavioral_trials import scenario
+    from hierarchical.behavioral import training_allocation
+
+    trial = {"suite": "C", "id": "start"}
+    jobs = expected({"trials": [trial, dict(trial, suite="A")]}, "F")
+    assert list(jobs) == [("start", f"P{i}-matched") for i in range(3)]
+    for _, key in jobs:
+        name = key[:2].lower()
+        cfg = scenario(name, "behavioral.total_steps=2703360", "checkpoint.milestones=[2703360]",
+                       "experiment.seed=42", f"experiment.name={key}-s42")
+        assert cfg["experiment"]["total_steps"] == MATCHED_STEPS
+        assert training_allocation(cfg, None) == (0, 0)
+        budget = cfg["behavioral"]
+        assert budget["backbone_steps"] + budget["specialist_steps"]["T"] == MATCHED_STEPS
+        metadata = dict(configuration=cfg, algorithm="ppo", adaptation={"lora": None},
+                        provenance={"seed": 42}, progress={"environment_steps": MATCHED_STEPS})
+        validate_matched(metadata, key, 42)
+        with pytest.raises(ValueError):
+            validate_matched(metadata, key, 43)
+        metadata["progress"]["environment_steps"] += 1
+        with pytest.raises(ValueError):
+            validate_matched(metadata, key, 42)
+        assert matched_path(tmp_path, key) == tmp_path / key / "train/step_2703360.pt"
+        milestone = tmp_path / key[:2] / "train/step_2703360.pt"
+        milestone.parent.mkdir(parents=True)
+        milestone.touch()
+        assert matched_path(tmp_path, key) == milestone
