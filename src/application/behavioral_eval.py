@@ -7,6 +7,7 @@ import numpy as np
 import torch
 
 from application.behavioral_trials import initial_digest, scenario
+from env.rolling import RELATIVE_LAP_VERSION
 from env.sections import extension, handoff
 from hierarchical.behavioral import SKILLS, short_checkpoint
 from hierarchical.policy import CategoricalActor
@@ -284,12 +285,22 @@ def read_rows(path, jobs, identity, *, partial=False):
     return rows
 
 
+def group_identity(protocol, name, seed):
+    info = {"protocol": json_digest(protocol), "seed": seed, "group": name}
+    # Full laps, including routing repeats, share the same scoring contract.
+    # Section and handoff trials do not use RelativeLap.
+    if name.split("-", 1)[0] not in ("A", "B"):
+        info["relative_lap_version"] = RELATIVE_LAP_VERSION
+    return info
+
+
 def completed_group(root, protocol, group, seed, backbone=None):
     name = f"{group}-{backbone}" if backbone else group
     meta = root / "evaluation" / f"{name}.json"
     info = json.loads(meta.read_text())
-    if info["protocol"] != json_digest(protocol) or info["group"] != name or info["seed"] != seed:
-        raise ValueError(f"Incompatible group {name}")
+    expected_info = group_identity(protocol, name, seed)
+    if any(info.get(key) != value for key, value in expected_info.items()):
+        raise ValueError(f"Incompatible group {name}. Re-evaluate in a fresh output directory.")
     if group == "F" and info["checkpoints"] != matched_identity(root):
         raise ValueError("Changed matched PPO checkpoints")
     if group == "E":
@@ -334,12 +345,8 @@ def evaluate(root, protocol, group, seed, *, backbone="P0", traces=False, routin
         group = f"G0-{routing_rep}"
     if bank is not None:
         group = f"{group}-{backbone}"
-    info = {
-        "protocol": json_digest(protocol),
-        "seed": seed,
-        "group": group,
-        "traces": traces,
-    }
+    info = group_identity(protocol, group, seed)
+    info["traces"] = traces
     if identities:
         info["checkpoints"] = identities
     if independent:
@@ -351,7 +358,7 @@ def evaluate(root, protocol, group, seed, *, backbone="P0", traces=False, routin
         if not meta.exists():
             atomic_json(meta, info, freeze=True)
         if info != json.loads(meta.read_text()):
-            raise ValueError("Incompatible result group")
+            raise ValueError(f"Incompatible result group {group}. Use a fresh output directory.")
         prior = read_rows(path, jobs, info, partial=True)
         pending = [k for k in jobs if k not in prior]
         with path.open("a") as out:

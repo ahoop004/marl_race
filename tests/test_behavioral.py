@@ -182,10 +182,19 @@ def test_signed_circuit_and_jump_rejection(direction):
 
 
 def test_relative_lap_boundaries():
+    from core.provenance import behavior_contracts
+    from env.rolling import RELATIVE_LAP_VERSION
+
     cfg = scenario("p0")
+    assert behavior_contracts(cfg)["relative_lap_version"] == RELATIVE_LAP_VERSION
     task = create_race_task(cfg)
     try:
         env = task.env
+        # Leave a projection gap open before reset. A new spawn must discard it.
+        task.reset(seed=11)
+        lap = env.relative_lap
+        assert not lap.advance({"s": lap.s + 1}, env.sim.agents[0], env.timestep)
+        assert lap._projection_xy is not None
         for seed, reason, terminal in [
             (17, "race_complete", 2),
             (22, "timeout", -1),
@@ -193,6 +202,7 @@ def test_relative_lap_boundaries():
         ]:
             task.reset(seed=seed)
             lap = env.relative_lap
+            assert lap._projection_xy is None
             assert lap.spawn_s == env._last_centerline_facts["car_0"]["s"]
             assert lap.timeout == max(15.0, 5 * lap.reference)
             if terminal == 2:
@@ -224,6 +234,37 @@ def test_relative_lap_boundaries():
         shaping = (-0.02 - 0.75 * 0.05) / 20
         assert reward.compute(context)[0] == pytest.approx(-2 + shaping)
         assert reward.compute(context)[0] == pytest.approx(shaping)
+
+
+@pytest.mark.parametrize("ticks,reason", [(1, "timeout"), (2, "race_complete")])
+def test_relative_lap_dropout_at_deadline(monkeypatch, ticks, reason):
+    task = create_race_task(scenario("p0"))
+    try:
+        task.reset(seed=17)
+        lap = task.env.relative_lap
+        # A rolling start travels about 0.10 m per tick. Only the recovered
+        # two-tick displacement can reach this finish before the deadline.
+        lap.distance = lap.length - 0.15
+        lap.tau = lap.time_at(lap.spawn_s + lap.distance)
+        lap.timeout = ticks * task.env.timestep
+        advance = lap.advance
+
+        def dropout(facts, car, dt):
+            facts["s"] += 1.0
+            return advance(facts, car, dt)
+
+        action = {"car_0": np.zeros(2, np.float32)}
+        with monkeypatch.context() as patch:
+            patch.setattr(lap, "advance", dropout)
+            decision = task.step(action).decisions["car_0"]
+        assert decision.info["centerline"]["reference_delta_s"] == 0
+        if ticks == 2:
+            assert not decision.terminated and not decision.truncated
+            decision = task.step(action).decisions["car_0"]
+            assert lap.distance == lap.length
+        assert decision.info["terminal_reason"] == reason
+    finally:
+        task.close()
 
 
 @pytest.mark.parametrize("name", ["p0", "p1"])

@@ -8,12 +8,33 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from application.behavioral_eval import read_rows
+from application.behavioral_eval import completed_group, group_identity, read_rows
 from application.behavioral_trials import catalog, panels
 from hierarchical.behavioral_selector import BehavioralSelector
 from hierarchical.selectors import RandomSelector
 from marl_race.analysis.behavioral import comparisons, continuation
 from utils.artifacts import json_digest
+
+
+def test_relative_lap_results_require_current_scorer(tmp_path):
+    protocol = {"trials": []}
+    folder = tmp_path / "evaluation"
+    folder.mkdir()
+    for group in ("C", "D-P1", "E-P0", "F", "G0-1-P1", "A-P0", "B-P1"):
+        legacy = {"protocol": json_digest(protocol), "seed": 42, "group": group}
+        current = group_identity(protocol, group, 42)
+        if group in ("A-P0", "B-P1"):
+            assert current == legacy
+        else:
+            assert current != legacy
+    path = folder / "C.json"
+    info = group_identity(protocol, "C", 42)
+    path.write_text(json.dumps(info))
+    assert completed_group(tmp_path, protocol, "C", 42) == {}
+    del info["relative_lap_version"]
+    path.write_text(json.dumps(info))
+    with pytest.raises(ValueError, match="Incompatible group C"):
+        completed_group(tmp_path, protocol, "C", 42)
 
 
 def test_physical_routing():

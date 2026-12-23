@@ -7,6 +7,8 @@ import numpy as np
 
 from physics.collision_models import map_motion_trace, swept_map_contact
 
+RELATIVE_LAP_VERSION = 2
+
 
 def rolling_pose(geometry, s, lateral, heading):
     s %= geometry.total_length
@@ -60,6 +62,7 @@ class RelativeLap:
     def __init__(self, cfg):
         self.cfg = cfg
         self.profile = None
+        self._projection_xy = None
         timeout_scale = cfg.get("reference_multiplier", cfg.get("timeout_speed", 0))
         if not (
             0 <= cfg["lateral_fraction"] <= 1
@@ -120,6 +123,7 @@ class RelativeLap:
                 continue
             self.spawn_s = self.s = facts["s"]
             self.xy = tuple(car.physics_state[:2])
+            self._projection_xy = None
             self.speed = speed
             self.distance = 0.0
             if self.profile:
@@ -137,13 +141,22 @@ class RelativeLap:
         xy = tuple(car.physics_state[:2])
         motion = math.dist(xy, self.xy)
         speed = math.hypot(*car.body_velocity)
-        ds = signed_delta(facts["s"], self.s, self.length)
-        # Keep the last trusted anchor on a jump. Rebasing at the new pose
-        # would let a backward teleport earn the same road a second time.
-        if math.isfinite(speed) and motion <= max(speed, self.speed) * dt + 0.1 and abs(ds) <= 2 * motion + 0.03:
-            self.xy, self.speed, self.s = xy, speed, facts["s"]
-        else:
-            ds = 0.0
+        ds = 0.0
+        # Check physical motion one tick at a time. A teleport moves neither
+        # anchor, so jumping backwards cannot earn the same road twice.
+        if math.isfinite(speed) and motion <= max(speed, self.speed) * dt + 0.1:
+            # A rejected projection must not freeze the physical motion check.
+            # Compare s and straight-line displacement from the same last good
+            # projection. Oscillating during a gap cannot build up jump credit.
+            span = motion if self._projection_xy is None else math.dist(xy, self._projection_xy)
+            delta = signed_delta(facts["s"], self.s, self.length)
+            if abs(delta) < self.length / 2 and abs(delta) <= 2 * span + 0.03:
+                ds = delta
+                self.s = facts["s"]
+                self._projection_xy = None
+            elif self._projection_xy is None:
+                self._projection_xy = self.xy
+            self.xy, self.speed = xy, speed
         # Credit only the remaining distance on the terminal tick. This also
         # keeps higher crossing speed from winning progress ties.
         ds = min(ds, self.length - self.distance)
